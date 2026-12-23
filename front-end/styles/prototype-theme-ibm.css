@@ -436,3 +436,14 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .center-btns { justify-content: center; }
 @media (max-width: 767px) { .menu-group:last-child .submenu { left: auto; right: 0; } }
 .job-left .badge { white-space: normal; border-radius: 12px; }
+
+/* 서버 연결: 내용 확인·직접 수정 */
+@media (max-width: 767px) { .page.narrow .bottom-btns > * { white-space: normal; } }
+#step-editor textarea { min-height: 96px; max-height: 320px; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--field-line); background: var(--surface-1); color: var(--ink); font: inherit; font-size: 15px; line-height: 1.6; resize: vertical; field-sizing: content; }
+#step-editor label:has(> input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+#step-editor input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; flex: 0 0 auto; margin: 0; }
+video.video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; }
+.scenes button { min-width: 0; padding: 0; cursor: pointer; }
+.scenes:has(button:nth-child(30)) { gap: 1px; }
+.worker video#player { display: block; width: 100%; height: auto; max-height: calc(100vh - 290px); aspect-ratio: 16 / 9; background: #000; margin-bottom: 16px; }
+@media (max-width: 767px) { .quiz .row-between > strong, .quiz .dots .small { white-space: nowrap; } .quiz .dots { gap: 4px; min-width: 0; } .quiz .dots button { flex: 1 1 0; min-width: 0; width: auto; max-width: 24px; padding: 0; } }

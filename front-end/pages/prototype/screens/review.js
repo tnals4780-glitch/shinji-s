@@ -310,8 +310,7 @@ function emptyReview() {
       <h1>내용 확인</h1>
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
       ${doc.error ? `<div class="notice orange">${esc(doc.error)}</div>` : ''}
-      ${doc.mode === 'demo' ? '<p class="muted">시연 모드입니다. AI 자동 대조 없이 담당자가 원문을 확인합니다.</p>' : ''}
-      <div class="notice green">원문과 작업 단계를 대조한 뒤 승인하세요. 승인하면 검수 결과를 JSON으로 저장하고 콘텐츠 생성을 시작합니다.</div>
+      <div class="notice green">원문과 작업 단계를 대조한 뒤 승인하세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
       <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span><p>${esc(st.quote)}</p></li>`).join('')}</ol>
       ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인본 JSON 다운로드</a>` : ''}
       ${reviewLogLink(doc)}

@@ -1,7 +1,7 @@
 // 시제품 ↔ 백엔드(FastAPI) 연결
 // - 서버 주소(http://…/assets/pages/prototype/)로 열면 실제 API(/api/…)를 쓴다.
 // - index.html을 더블클릭(file://)하면 예전처럼 가짜 데이터로만 움직인다. 슬라이드 캡처도 이 방식.
-// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py. 나머지 API는 다음 단계에서 만든다.
+// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py. 매뉴얼은 manuals.py·reviews.py, 게시·학습·결과는 courses.py. 문서 정리와 영상·퀴즈 만들기는 LLM 담당의 기능을 llm.py가 불러온다.
 
 const LIVE = location.protocol === 'http:' || location.protocol === 'https:'
 
@@ -74,6 +74,9 @@ const Api = {
     xhr.onerror = () => reject(new Error('서버에 연결하지 못했어요. 서버가 켜져 있는지 확인해 주세요.'))
     xhr.send(form)
   }),
+  // LLM 담당의 기능이 연결됐는지({connected, sample}), 예시 자료 넣기
+  llm: () => Api.call('/llm'),
+  addSample: () => Api.call('/manuals/sample', { method: 'POST' }),
   removeManual: (id) => Api.call('/manuals/' + encodeURIComponent(id), { method: 'DELETE' }),
   // 확인 중인 작업만 받기 전에 한 번 7일 연장. 응답은 GET /manuals/{id}와 같은 모양(expires·days_left·can_extend 포함).
   extend: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/extend', { method: 'POST' }),
@@ -85,6 +88,9 @@ const Api = {
   course: (id) => Api.call('/courses/' + encodeURIComponent(id)),
   checks: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/checks'),
   publish: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/publish', { method: 'POST' }),
+  unpublish: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/unpublish', { method: 'POST' }),
+  // 퀴즈 점수. 관리자는 모두, 직원은 자기 기록만 온다
+  results: () => Api.call('/results'),
   packageUrl: (id) => '/api/courses/' + encodeURIComponent(id) + '/package',
   player: (id, kind) => `?course=${encodeURIComponent(id)}#/pkg/${kind}`,
   analysis: (id) => `/api/manuals/${encodeURIComponent(id)}/analysis.json`,
@@ -107,6 +113,7 @@ function issueType(text) {
 const MANUAL_STATUS = {
   waiting: { label: '대기 중', tone: 'blue', wait: '대기 중…' },
   converting: { label: '변환 중', tone: 'blue', wait: '변환 중…' },
+  llm_wait: { label: 'LLM 연결 대기', tone: 'gray' }, // 글자는 읽었고, LLM 담당의 기능이 연결되면 이어서 정리한다
   draft: { label: '검토 전', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   needs_review: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   approved: { label: '확인 완료', tone: 'green', next: '/preview', btn: '미리보기' },

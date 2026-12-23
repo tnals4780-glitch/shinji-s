@@ -188,7 +188,8 @@ Pages['/pkg/video'] = {
     const s = pkgState
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
       <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
-      <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button></main>`
+      <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
+      ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요.</p>'}</main>`
     const fill = s.watched ? 100 : 55
     const ticks = [20, 40, 60, 80]
     return `
@@ -224,7 +225,7 @@ Pages['/pkg/video'] = {
     const s = pkgState
     if (lesson) {
       const next = document.getElementById('next')
-      document.getElementById('player').onended = () => { s.watched = true; next.disabled = false }
+      document.getElementById('player').onended = () => { s.watched = true; next.disabled = false; document.getElementById('videoHint')?.remove() }
       next.onclick = goAfterVideo
       return
     }
@@ -398,7 +399,7 @@ Pages['/pkg/done'] = {
           <button class="btn primary big" id="nextCourse" ${pass || inLearn() ? '' : 'disabled'}>${inLearn() ? '퀴즈 목록' : pass ? '교육영상 목록 ›' : '🔒 교육영상 목록'}</button>
         </div>
         <div class="export-row"><button class="btn" id="export">학습 결과 내보내기 (CSV)</button><span class="muted small">사번·이름·매뉴얼·판·교육영상·사전/사후 점수·다시 푼 횟수·완료 일시를 파일로 저장해 담당자에게 내요.</span></div>
-        ${LIVE && inLearn() && Store.company?.role === 'admin' ? '<div class="notice orange small">서버 기능 없음: 관리자 계정으로 푼 점수는 저장되지 않아요.</div>' : ''}
+        ${LIVE && inLearn() && Store.company?.role === 'admin' ? '<div class="notice orange small">관리자 계정으로 푼 점수는 저장하지 않아요.</div>' : ''}
         ${pass || inLearn() ? '' : '<p class="hint center">퀴즈를 모두 맞히면 다음 교육영상 버튼이 켜져요.</p>'}
       </main>`
   },

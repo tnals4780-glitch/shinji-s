@@ -1,5 +1,5 @@
 // CVT_HOME_01 변환 작업 홈
-// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
+// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (LLM 담당의 기능이 연결되기 전에는 "LLM 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
 // 관리자만 연다. 올린 매뉴얼과 만든 자료는 관리자가 지울 때까지 남는다. 게시한 작업은 "게시 내리기"로 학습 메뉴에서 뺄 수 있다.
 // 작업마다 "삭제" 버튼 → 확인 창 → 원본 PDF와 만든 자료를 서버에서 바로 지운다.
 // 서버에 연결하면(LIVE) GET /api/manuals 목록을 보여 주고, 삭제는 DELETE /api/manuals/{id}로 지침서·교육영상·학습 기록·파일을 함께 지운다.
@@ -20,6 +20,7 @@ const pickBox = (id, name, on) => `<label class="pick" title="선택"><input typ
 const DOING = ['진행 중', 'blue'], CHECK = ['확인 필요', 'yellow'], DONE = ['완료', 'green'], FAILED = ['실패', 'red']
 const SHOWN = {
   waiting: DOING, converting: DOING, making: DOING,
+  llm_wait: ['LLM 연결 대기', 'gray'],
   review: CHECK, preview: CHECK, draft: CHECK, needs_review: CHECK,
   ready: DONE, published: DONE, downloaded: DONE, approved: DONE,
   failed: FAILED, makefail: FAILED, unreadable: FAILED,
@@ -182,10 +183,12 @@ Pages['/home'] = {
     const box = document.getElementById('jobs')
     let shown = null
     const load = async () => {
-      let rows, published
+      let rows, made, llm
       try {
-        const [list, courses] = await Promise.all([Api.manuals(), Api.courses().catch(() => [])])
-        rows = list; published = new Set(courses.filter((c) => c.status === 'published').map((c) => c.manual))
+        const [list, courses, state] = await Promise.all([Api.manuals(), Api.courses().catch(() => []), Api.llm().catch(() => null)])
+        rows = list; llm = state
+        // 지침서마다 가장 최근에 만든 자료(목록의 첫 번째)와 게시 중인 자료
+        made = (m) => ({ last: courses.find((c) => c.manual === m.id), live: courses.find((c) => c.manual === m.id && c.status === 'published') })
       } catch (err) {
         if (!document.body.contains(box)) return
         // 처음 불러오기에 실패했을 때만 알린다. 보던 목록이 있으면 그대로 두고 다음 차례에 다시 시도한다.
@@ -194,18 +197,37 @@ Pages['/home'] = {
         return
       }
       if (!document.body.contains(box)) return
-      if (rows.some((m) => MANUAL_STATUS[m.status]?.wait)) homeTimer = setTimeout(load, 5000)
+      if (rows.some((m) => MANUAL_STATUS[m.status]?.wait || made(m).last?.status === 'generating')) homeTimer = setTimeout(load, 5000)
       // 화면은 "지울 때까지 남는다"인데 서버는 아직 7일 뒤 지울 수 있어서 숨기지 않고 알린다
       document.getElementById('serverNote').innerHTML = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>서버의 7일 자동 삭제가 켜져 있어요.</b> 자료를 계속 두려면 서버 설정 WISYNC_AUTO_DELETE를 0으로 바꿔 주세요.</div>' : ''
+      const note = document.getElementById('serverNote')
+      if (llm && !llm.connected && !note.innerHTML) {
+        note.innerHTML = `<div class="notice blue small" id="llmNote"><b>LLM 연결 대기 중이에요.</b> 올린 PDF는 저장되고, LLM 담당의 기능이 연결되면 이어서 정리해요.
+          ${llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
+        const add = document.getElementById('addSample')
+        if (add) add.onclick = async () => {
+          add.disabled = true; homeState.done = ''; homeState.error = ''
+          try { await Api.addSample(); homeState.done = '예시 자료를 넣었어요. "이어서 하기"를 눌러 보세요.' } catch (err) { homeState.error = err.message }
+          if (location.hash === '#/home') rerender()
+        }
+      }
       rows.forEach((m) => (names[m.id] = { id: m.id, name: m.process, rev: m.version }))
       const html = rows.length ? jobList(rows.map((m) => {
-        const st = MANUAL_STATUS[m.status] || { next: '/review', btn: '열기' }
+        const { last, live } = made(m)
+        // 승인한 뒤에는 만든 자료의 상태를 보여 준다
+        const course = m.status !== 'approved' ? null : !last ? { status: 'review', next: '/review', btn: '이어서 하기' } : {
+          generating: { status: 'making', next: '/preview', btn: '진행 보기' },
+          review: { status: 'preview', next: '/preview', btn: '이어서 하기' },
+          failed: { status: 'makefail', next: '/review', btn: '다시 만들기', note: last.error },
+          published: { status: 'published', next: '/learn/video', btn: '학습에서 보기' },
+        }[last.status]
+        const st = course || MANUAL_STATUS[m.status] || { next: '/review', btn: '열기' }
         return {
-          id: m.id, name: m.process, status: m.status,
+          id: m.id, name: m.process, status: course ? course.status : m.status,
           info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}`,
-          note: m.status === 'unreadable' && m.error ? esc(m.error) : '',
-          side: published.has(m.id) ? noApi('게시 내리기') : '',
-          action: st.wait ? '' : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
+          note: esc(m.status === 'unreadable' ? m.error : course?.note || ''),
+          side: live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '',
+          action: st.wait || m.status === 'llm_wait' ? '' : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
           del: `<button class="link del-live" data-del="${esc(m.id)}" aria-label="${esc(m.process)} 삭제">삭제</button>`,
         }
       })) : '<p class="muted">아직 올린 매뉴얼이 없어요. 오른쪽 위 버튼으로 시작해 주세요.</p>'
@@ -218,6 +240,14 @@ Pages['/home'] = {
       if (mark) box.querySelector(`[${mark}="${CSS.escape(focused.getAttribute(mark))}"]`)?.focus()
       homeState.selected = homeState.selected.filter((id) => names[id])
       bindPicks()
+      box.querySelectorAll('[data-unpub-live]').forEach((b) => (b.onclick = async () => {
+        b.disabled = true; homeState.done = ''; homeState.error = ''
+        try {
+          await Api.unpublish(b.dataset.unpubLive)
+          homeState.done = `"${esc(b.dataset.name)}" 게시를 내렸어요. 자료는 남아 있어서 다시 게시할 수 있어요.`
+        } catch (err) { homeState.error = err.message }
+        if (location.hash === '#/home') rerender()
+      }))
       box.querySelectorAll('[data-del]').forEach((b) => {
         const m = rows.find((r) => r.id === b.dataset.del)
         b.onclick = () => {

@@ -1,4 +1,5 @@
 """WI-Sync 서버. API(/api)와 화면(/assets)을 한 주소에서 내보낸다. 켤 때는 start.py를 쓴다."""
+import logging
 import os
 import threading
 import webbrowser
@@ -11,13 +12,25 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 import auth
+import courses
+import manuals
 import members
+import reviews
 from store import has_admin
 
 FRONTEND = Path(__file__).resolve().parents[1] / 'front-end'
 HOST = os.environ.get('WISYNC_HOST') or '127.0.0.1'
 PORT = int(os.environ.get('WISYNC_PORT') or 8000)
 
+
+class HideDisconnects(logging.Filter):
+    """영상을 보다가 창을 닫으면 윈도우의 asyncio가 남기는 연결 끊김 기록을 서버 창에 보이지 않게 한다."""
+
+    def filter(self, record):
+        return not (record.exc_info and isinstance(record.exc_info[1], ConnectionError))
+
+
+logging.getLogger('asyncio').addFilter(HideDisconnects())
 app = FastAPI(title='WI-Sync', docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -38,6 +51,9 @@ async def protect(request, call_next):
 
 app.include_router(auth.router, prefix='/api')
 app.include_router(members.router, prefix='/api')
+app.include_router(manuals.router, prefix='/api')
+app.include_router(reviews.router, prefix='/api')
+app.include_router(courses.router, prefix='/api')
 
 
 @app.api_route('/api/{path:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
@@ -64,4 +80,5 @@ if __name__ == '__main__':
     print('끄려면 이 창에서 Ctrl+C를 누르거나 창을 닫으세요.\n', flush=True)
     if os.environ.get('WISYNC_OPEN') != '0':
         threading.Timer(1.5, webbrowser.open, [opened]).start()
+    manuals.start()
     uvicorn.run(app, host=HOST, port=PORT, access_log=False)
