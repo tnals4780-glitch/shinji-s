@@ -119,3 +119,73 @@ Pages['/results'] = {
     }
   },
 }
+
+// 서버에 연결하면(LIVE) 직원이 학습 메뉴에서 푼 퀴즈 점수를 서버가 모아 준다 (GET /api/results)
+// 한 사람이 같은 자료를 여러 번 풀면 한 줄로 합친다: 첫 점수, 가장 높은 점수, 푼 횟수.
+if (LIVE) {
+  const HEAD = ['이름', '이메일', '매뉴얼 · 판', '첫 점수', '가장 높은 점수', '푼 횟수', '완료', '마지막으로 푼 때']
+  const live = { rows: null, error: '', manual: 'all', copied: false }
+  const when = (seconds) => shortTime(new Date(seconds * 1000).toISOString())
+  // 서버는 최근 것부터 준다
+  const merge = (list) => {
+    const people = new Map()
+    for (const r of list) {
+      const key = r.email + '|' + r.course
+      const row = people.get(key) || { name: r.name, email: r.email, manual: `${r.process} · ${r.version}`, last: r.created, best: 0, tries: 0 }
+      Object.assign(row, { first: r.score, total: r.total, best: Math.max(row.best, r.score), tries: row.tries + 1 })
+      people.set(key, row)
+    }
+    return [...people.values()]
+  }
+  const cells = (r) => [r.name, r.email, r.manual, `${r.first}/${r.total}`, `${r.best}/${r.total}`, `${r.tries}번`, r.best === r.total ? '예' : '아니요', when(r.last)]
+  const shown = () => live.rows.filter((r) => live.manual === 'all' || r.manual === live.manual)
+
+  Pages['/results'] = {
+    title: '학습 결과',
+    render() {
+      const s = live
+      const top = (side = '') => `${header()}<main class="page"><div class="title-row"><div><h1>학습 결과</h1>
+        <p class="sub">직원이 학습 메뉴에서 퀴즈를 풀면 점수가 여기에 모여요.</p></div>${side}</div>`
+      if (!s.rows) return `${top()}<p class="${s.error ? 'error' : 'muted'}" role="${s.error ? 'alert' : 'status'}">${esc(s.error) || '불러오는 중…'}</p></main>`
+      if (!s.rows.length) return `${top()}<div class="empty card"><strong>아직 퀴즈를 푼 직원이 없어요</strong><p class="muted">자료를 게시하면 직원이 학습 메뉴에서 영상을 보고 퀴즈를 풀 수 있어요.</p></div></main>`
+      const manuals = [...new Set(s.rows.map((r) => r.manual))].sort()
+      const rows = shown()
+      const done = rows.filter((r) => r.best === r.total).length
+      const average = rows.length ? Math.round(rows.reduce((sum, r) => sum + r.first / r.total, 0) / rows.length * 100) : 0
+      return `${top(`<button class="btn primary big" id="copy">${s.copied ? '✓ 복사했어요' : '표 복사 (엑셀에 붙여 넣기)'}</button>`)}
+        <div class="summary">
+          <div class="card"><span class="muted small">퀴즈를 푼 직원</span><strong class="huge">${new Set(rows.map((r) => r.email)).size}명</strong></div>
+          <div class="card"><span class="muted small">완료 (퀴즈 모두 맞힘)</span><strong class="huge">${done}건</strong></div>
+          <div class="card"><span class="muted small">첫 점수 평균</span><strong class="huge">${average}%</strong></div>
+          <div class="card"><label class="muted small" for="manual">매뉴얼</label><select id="manual"><option value="all">모든 매뉴얼</option>${manuals.map((m) => `<option ${s.manual === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr>${HEAD.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
+          <tbody>${rows.map((r) => `<tr>${cells(r).map((v, i) => `<td data-l="${HEAD[i]}">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table></div>
+        <p class="muted small merge-note">매뉴얼을 지우면 그 학습 결과도 함께 지워져요. 보관하려면 표를 복사해 두세요.</p></main>`
+    },
+    async mount() {
+      bindLogout()
+      if (!live.fresh) {
+        // 화면을 열 때마다 새로 불러온다
+        try { live.rows = merge(await Api.results()); live.error = '' } catch (err) { live.rows = null; live.error = err.message }
+        if (location.hash !== '#/results') return
+        live.fresh = true
+        return render()
+      }
+      live.fresh = false
+      const pick = document.getElementById('manual')
+      if (!pick) return
+      const redraw = () => { live.fresh = true; render() }
+      pick.onchange = () => { live.manual = pick.value; live.copied = false; redraw() }
+      document.getElementById('copy').onclick = async () => {
+        // 엑셀이 수식으로 읽지 않게 =+-@로 시작하는 칸 앞에 '를 붙인다
+        const safe = (v) => (/^\s*[=+@-]/.test(v) ? "'" + v : v)
+        const text = [HEAD, ...shown().map((r) => cells(r).map(safe))].map((r) => r.join('\t')).join('\n')
+        try { await navigator.clipboard.writeText(text); live.copied = true } catch (err) { live.copied = false }
+        redraw()
+      }
+    },
+  }
+}

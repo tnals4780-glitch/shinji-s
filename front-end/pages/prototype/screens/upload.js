@@ -57,7 +57,7 @@ ${`
         const m = rows[0]
         const st = MANUAL_STATUS[m.status] || {}
         $('sameInfo').innerHTML = `${m.issues ? `확인할 항목 ${m.issues}개` : esc(manualLabel(m))}${rows.length > 1 ? ` · 모두 ${rows.length}개 중 최근 것` : ''}`
-        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : '이어서 하기'
+        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : m.status === 'llm_wait' ? '변환 작업에서 보기' : '이어서 하기'
         $('sameGo').href = '#' + (st.next || '/home')
         $('sameGo').onclick = () => { if (!st.wait) openJob(m) }
       }
@@ -115,7 +115,7 @@ ${`
         $('bar').style.width = m.status === 'waiting' ? '60%' : '80%'
         $('progressText').textContent = m.status === 'waiting'
           ? `다 올렸어요. ${m.ahead ? `차례를 기다리는 중 · 앞 순서 ${m.ahead}개` : '곧 변환을 시작해요'}`
-          : '변환 중 · 텍스트와 표를 읽고 작업 단계를 정리하고 있어요.'
+          : '변환 중 · 텍스트와 표를 읽고 있어요.'
         await new Promise((resolve) => setTimeout(resolve, 2000))
         if (!onPage()) return null
         try { m = await Api.manual(m.id); misses = 0 } catch (err) {
@@ -155,6 +155,10 @@ ${`
         const m = await waitConverted(sent)
         if (!m) return
         $('bar').style.width = '100%'
+        if (m.status === 'llm_wait') {
+          homeState.done = `"${esc(m.process)}"을(를) 올렸어요. 지금은 LLM 연결 대기 중이라, LLM 담당의 기능이 연결되면 작업 단계를 정리해요.`
+          return go('/home')
+        }
         openJob(m)
         if (m.status === 'unreadable') throw new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.')
         setTimeout(() => { if (onPage()) go('/review') }, 300)

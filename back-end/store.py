@@ -10,7 +10,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.append(str(Path(__file__).resolve().parents[1]))  # 저장소 최상위 (database 폴더를 찾기 위해)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path += [str(ROOT), str(ROOT / 'ai')]  # database.… 과 ai.llm.… 을 찾기 위해
 from database.db.training import Repository, apply_sql, normalize_email  # noqa: E402
 
 DATA = Path(os.environ.get('WISYNC_DATA_DIR') or Path.home() / 'WI-Sync')
