@@ -1,0 +1,350 @@
+"""마이그레이션 004 시험 (테스트용 PostgreSQL 전용, 가짜 데이터).
+
+실행(저장소 루트):
+    $env:WISYNC_TEST_POSTGRES_URL = 'host=127.0.0.1 port=55433 user=<시험 소유자> dbname=postgres'
+    python -m database.tests.check_postgres_004
+
+시험 클러스터의 관리자 접속만 넣으세요. 임시 DB 두 개와 역할 두 개를 만들고 끝나면 지웁니다.
+운영·개발 DB 주소를 넣지 마세요.
+"""
+import hashlib
+import os
+import secrets
+import sys
+from pathlib import Path
+
+import psycopg
+from psycopg import errors
+from psycopg.rows import dict_row
+
+from database.db.directory import accounts
+from database.db.directory.postgres import MIGRATIONS, migrate
+
+ROLLBACK = Path(__file__).resolve().parents[1] / 'rollback' / 'postgresql_004_down.sql'
+GRANTS = MIGRATIONS / 'grants'
+TEST_ROLES = ('wisync_app_runtime', 'wisync_directory_operator', 'wisync_auth_runtime')
+PASSED = []
+
+
+def check(name, condition):
+    if not condition:
+        raise AssertionError(name)
+    PASSED.append(name)
+    print(f'  [통과] {name}')
+
+
+def rejects(name, db, error, sql, params=()):
+    """제약 위반으로 거부되는지 본다. 실패한 문장만 저장점으로 되돌린다."""
+    try:
+        with db.transaction():
+            db.execute(sql, params)
+    except error:
+        check(name, True)
+        return
+    raise AssertionError(f'{name}: 거부되지 않음')
+
+
+def apply_until(db, last):
+    """001~last 번호까지만 적용하고 postgres.migrate와 같은 형식으로 기록한다(004 이전 DB 재현)."""
+    with db.transaction():
+        db.execute('CREATE SCHEMA IF NOT EXISTS wisync')
+        db.execute('''CREATE TABLE IF NOT EXISTS wisync.schema_migrations (
+            name text PRIMARY KEY, sha256 text NOT NULL,
+            applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+        for path in sorted(MIGRATIONS.glob('*.sql')):
+            if int(path.name[:3]) <= last:
+                db.execute(path.read_text(encoding='utf-8'))
+                db.execute('INSERT INTO wisync.schema_migrations(name, sha256) VALUES (%s, %s)',
+                           (path.name, hashlib.sha256(path.read_bytes()).hexdigest()))
+
+
+def catalog(db):
+    """테이블·칼럼·제약·인덱스·트리거 정의 (칼럼 순서 제외) 비교용."""
+    columns = db.execute('''
+        SELECT table_name, column_name, data_type, is_nullable, column_default, is_identity
+        FROM information_schema.columns WHERE table_schema='wisync' ORDER BY 1, 2''').fetchall()
+    constraints = db.execute('''
+        SELECT conrelid::regclass::text AS tbl, conname, pg_get_constraintdef(oid) AS def
+        FROM pg_constraint WHERE connamespace='wisync'::regnamespace ORDER BY 1, 2''').fetchall()
+    indexes = db.execute('''SELECT indexname, indexdef FROM pg_indexes
+                            WHERE schemaname='wisync' ORDER BY 1''').fetchall()
+    others = db.execute('''SELECT 'trigger:' || tgname AS name FROM pg_trigger t
+                           JOIN pg_class c ON c.oid=t.tgrelid
+                           WHERE c.relnamespace='wisync'::regnamespace AND NOT tgisinternal
+                           UNION ALL SELECT 'function:' || proname FROM pg_proc
+                           WHERE pronamespace='wisync'::regnamespace ORDER BY 1''').fetchall()
+    return [columns, constraints, indexes, others]
+
+
+def seed_legacy(db):
+    """003 상태의 가짜 데이터: 활성 계정(관리자 역할), 활성화 대기 계정, 퇴사자."""
+    with db.transaction():
+        dept = db.execute("INSERT INTO wisync.departments(code, name) VALUES ('001', '가짜 부서') "
+                          "RETURNING department_id").fetchone()['department_id']
+        ids = {}
+        for number, status in (('00123', 'employed'), ('00456', 'employed'),
+                               ('00789', 'terminated'), ('A-0001', 'employed')):
+            ids[number] = db.execute('''INSERT INTO wisync.employees(employee_number, name, department_id,
+                employment_status) VALUES (%s, '가짜 사원', %s, %s) RETURNING employee_id''',
+                (number, dept, status)).fetchone()['employee_id']
+        active = db.execute('''INSERT INTO wisync.user_accounts(employee_id, login_id, password_hash, status)
+            VALUES (%s, 'fake.user', %s, 'active') RETURNING account_id''',
+            (ids['00123'], accounts.HASHER.hash('FakePassw0rd12'))).fetchone()['account_id']
+        db.execute("INSERT INTO wisync.account_roles VALUES (%s, 'admin'), (%s, 'learner')", (active, active))
+        db.execute("INSERT INTO wisync.account_sessions VALUES (%s, %s, now() + interval '1 hour')",
+                   (secrets.token_bytes(32), active))
+        pending = db.execute('''INSERT INTO wisync.user_accounts(employee_id, login_id)
+            VALUES (%s, 'fake.pending') RETURNING account_id''', (ids['00456'],)).fetchone()['account_id']
+        db.execute("INSERT INTO wisync.account_activation_tokens VALUES (%s, %s, now() + interval '1 day')",
+                   (pending, secrets.token_bytes(32)))
+    return ids, active
+
+
+def signup(db, employee_number, password='FakePassw0rd34'):
+    """가입 절차 흉내: 사원 번호로 사원을 찾고 (employee_id, password_hash)만 넣는다."""
+    found = db.execute('SELECT employee_id FROM wisync.employees WHERE employee_number=%s',
+                       (employee_number,)).fetchone()
+    return db.execute('''INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)
+                         RETURNING account_id, role_code''',
+                      (found and found['employee_id'], accounts.HASHER.hash(password))).fetchone()
+
+
+def test_migration(db, base):
+    print('1. 003 상태 + 가짜 데이터 → 004 적용')
+    apply_until(db, 3)
+    ids, active = seed_legacy(db)
+    migrate(db)
+    check('004 적용 기록', db.execute("SELECT 1 FROM wisync.schema_migrations "
+                                       "WHERE name='004_accounts_and_contents.sql'").fetchone())
+    check('활성화 대기 계정 삭제', db.execute('SELECT count(*) AS n FROM wisync.user_accounts').fetchone()['n'] == 1)
+    row = db.execute('SELECT role_code, status, must_change_password FROM wisync.user_accounts '
+                     'WHERE account_id=%s', (active,)).fetchone()
+    check('기존 계정 유지, 일반 사용자로 변경', row == {'role_code': 'member', 'status': 'active',
+                                               'must_change_password': False})
+    check('세션 유지', db.execute('SELECT count(*) AS n FROM wisync.account_sessions').fetchone()['n'] == 1)
+    check('login_id 칼럼 삭제', not db.execute('''SELECT 1 FROM information_schema.columns
+        WHERE table_schema='wisync' AND table_name='user_accounts' AND column_name='login_id' ''').fetchone())
+    after_004 = catalog(db)
+
+    print('2. 되돌리기 → 003 구조와 비교')
+    db.execute(ROLLBACK.read_text(encoding='utf-8'))
+    check('004 기록 삭제', not db.execute("SELECT 1 FROM wisync.schema_migrations "
+                                         "WHERE name='004_accounts_and_contents.sql'").fetchone())
+    check('되돌린 구조 = 새로 만든 003 구조', catalog(db) == catalog(base))
+    check('되돌린 계정 login_id·역할', db.execute(
+        "SELECT a.login_id, r.role_code FROM wisync.user_accounts a JOIN wisync.account_roles r USING (account_id)"
+    ).fetchall() == [{'login_id': f'account-{active}', 'role_code': 'learner'}])
+
+    print('3. 재적용')
+    migrate(db)
+    check('재적용 구조 = 첫 적용 구조', catalog(db) == after_004)
+    check('재적용 후 기존 계정 유지', db.execute('SELECT count(*) AS n FROM wisync.user_accounts').fetchone()['n'] == 1)
+    return ids, active
+
+
+def test_accounts(db, ids):
+    print('4. 사원 번호 가입과 차단')
+    with db.transaction():
+        account = signup(db, '00456')
+    check('등록·재직 사원 가입 → 일반 사용자', account['role_code'] == 'member')
+    rejects('미등록 사원 번호 차단', db, (errors.NotNullViolation, errors.CheckViolation),
+            'INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (NULL, %s)',
+            (accounts.HASHER.hash('FakePassw0rd34'),))
+    rejects('없는 사원 ID 차단', db, errors.CheckViolation,
+            'INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (999999, %s)',
+            (accounts.HASHER.hash('FakePassw0rd34'),))
+    rejects('이미 가입한 사원 번호 차단', db, errors.UniqueViolation,
+            'INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)',
+            (ids['00456'], accounts.HASHER.hash('FakePassw0rd34')))
+    rejects('퇴사자 가입 차단', db, errors.CheckViolation,
+            'INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)',
+            (ids['00789'], accounts.HASHER.hash('FakePassw0rd34')))
+    rejects('사원 계정에 관리자 역할 차단', db, errors.CheckViolation,
+            "INSERT INTO wisync.user_accounts(employee_id, password_hash, role_code) VALUES (%s, %s, 'server_admin')",
+            (ids['A-0001'], accounts.HASHER.hash('FakePassw0rd34')))
+    rejects('해시가 아닌 비밀번호 차단', db, errors.CheckViolation,
+            'INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)',
+            (ids['A-0001'], 'FakePassw0rd34'))
+    check('앞자리 0 보존', db.execute('SELECT employee_number FROM wisync.employees WHERE employee_id=%s',
+                                      (ids['00456'],)).fetchone()['employee_number'] == '00456')
+    check('0을 뺀 번호로는 찾지 못함', not db.execute(
+        "SELECT 1 FROM wisync.employees WHERE employee_number='456'").fetchone())
+    rejects('같은 사원 번호 중복 등록 차단', db, errors.UniqueViolation,
+            "INSERT INTO wisync.employees(employee_number, name, department_id) "
+            "SELECT '00456', '가짜', department_id FROM wisync.departments LIMIT 1")
+
+    print('5. 관리자 ID와 운영 명령')
+    accounts.create_admin(db, 'fake-admin', 'FakeAdminPw123')
+    row = db.execute("SELECT employee_id, role_code, must_change_password FROM wisync.user_accounts "
+                     "WHERE admin_login_id='fake-admin'").fetchone()
+    check('관리자 ID: 사원 번호 없이 server_admin', row == {'employee_id': None, 'role_code': 'server_admin',
+                                                         'must_change_password': True})
+    rejects('관리자 ID와 같은 사원 번호 등록 차단', db, errors.UniqueViolation,
+            "INSERT INTO wisync.employees(employee_number, name, department_id) "
+            "SELECT 'FAKE-ADMIN', '가짜', department_id FROM wisync.departments LIMIT 1")
+    rejects('관리자 ID를 일반 사용자로 차단', db, errors.CheckViolation,
+            "UPDATE wisync.user_accounts SET role_code='member' WHERE admin_login_id='fake-admin'")
+    accounts.reset_password(db, '00456', 'FakeTempPw1234')
+    row = db.execute('SELECT must_change_password, password_hash FROM wisync.user_accounts '
+                     'WHERE employee_id=%s', (ids['00456'],)).fetchone()
+    check('비밀번호 초기화 → 다음 로그인 때 변경',
+          row['must_change_password'] and accounts.password_matches(row['password_hash'], 'FakeTempPw1234'))
+    accounts.terminate_employee(db, '00456')
+    check('퇴사 처리 → 계정 이용 정지', db.execute('SELECT status FROM wisync.user_accounts WHERE employee_id=%s',
+                                                   (ids['00456'],)).fetchone()['status'] == 'disabled')
+
+
+def test_contents(db, owner):
+    print('6. 세 종류 콘텐츠 저장')
+    with db.transaction():
+        manual = db.execute('''INSERT INTO wisync.manuals(owner_account_id, title, version_label, revision_date,
+            source_path, source_filename) VALUES (%s, '가짜 작업지침서', 'Rev.1', '2026-12-01',
+            'manuals/1/source.pdf', 'fake.pdf') RETURNING manual_id''', (owner,)).fetchone()['manual_id']
+        generation = db.execute('INSERT INTO wisync.generations(manual_id) VALUES (%s) RETURNING generation_id',
+                                (manual,)).fetchone()['generation_id']
+        kinds = {kind: db.execute('''INSERT INTO wisync.contents(generation_id, content_kind) VALUES (%s, %s)
+                                     RETURNING content_id''', (generation, kind)).fetchone()['content_id']
+                 for kind in ('video', 'game', 'quiz')}
+        db.execute('''INSERT INTO wisync.content_videos(content_id, file_path, duration_seconds)
+                      VALUES (%s, 'contents/1/lesson.mp4', 72.5)''', (kinds['video'],))
+        db.execute('''INSERT INTO wisync.video_scenes(content_id, scene_no, title, caption)
+                      VALUES (%s, 1, '1단계', '가짜 자막'), (%s, 2, '2단계', '가짜 자막')''',
+                   (kinds['video'], kinds['video']))
+        db.execute("INSERT INTO wisync.content_games(content_id, file_path) VALUES (%s, 'contents/1/game.html')",
+                   (kinds['game'],))
+        question = db.execute('''INSERT INTO wisync.quiz_questions(content_id, question_no, prompt, step_label)
+            VALUES (%s, 1, '가짜 문제?', '1단계') RETURNING question_id''', (kinds['quiz'],)).fetchone()['question_id']
+        db.execute('''INSERT INTO wisync.quiz_choices(question_id, choice_no, label, is_correct)
+                      VALUES (%s, 1, '가', false), (%s, 2, '나', true), (%s, 3, '다', false)''',
+                   (question, question, question))
+        db.execute('''UPDATE wisync.generations SET status='ready', finished_at=now(), published_at=now()
+                      WHERE generation_id=%s''', (generation,))
+        db.execute("INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total) "
+                   "VALUES (%s, 'quiz', %s, 1, 1)", (kinds['quiz'], owner))
+    check('영상·게임·퀴즈 한 생성에 저장', db.execute(
+        'SELECT count(*) AS n FROM wisync.contents WHERE generation_id=%s', (generation,)).fetchone()['n'] == 3)
+    check('퀴즈 정답 조회', db.execute('''SELECT c.label FROM wisync.quiz_choices c
+        WHERE c.question_id=%s AND c.is_correct''', (question,)).fetchone()['label'] == '나')
+    rejects('정해지지 않은 종류 차단', db, errors.CheckViolation,
+            "INSERT INTO wisync.contents(generation_id, content_kind) VALUES (%s, 'audio')", (generation,))
+    rejects('같은 생성에 같은 종류 중복 차단', db, errors.UniqueViolation,
+            "INSERT INTO wisync.contents(generation_id, content_kind) VALUES (%s, 'video')", (generation,))
+    rejects('퀴즈 콘텐츠에 영상 파일 연결 차단', db, errors.ForeignKeyViolation,
+            "INSERT INTO wisync.content_videos(content_id, file_path) VALUES (%s, 'contents/x.mp4')",
+            (kinds['quiz'],))
+    rejects('영상 콘텐츠에 문항 연결 차단', db, errors.ForeignKeyViolation,
+            "INSERT INTO wisync.quiz_questions(content_id, question_no, prompt) VALUES (%s, 2, '가짜')",
+            (kinds['video'],))
+    rejects('문항당 정답 둘 차단', db, errors.UniqueViolation,
+            "INSERT INTO wisync.quiz_choices(question_id, choice_no, label, is_correct) VALUES (%s, 4, '라', true)",
+            (question,))
+    for bad in ('/srv/a.mp4', 'C:/a.mp4', '\\\\server\\a.mp4', 'contents/../a.mp4', '..', ''):
+        rejects(f'상대 경로가 아닌 파일 경로 차단: {bad!r}', db, errors.CheckViolation,
+                'UPDATE wisync.content_games SET file_path=%s WHERE content_id=%s', (bad, kinds['game']))
+    rejects('완료 시각 없는 완료 상태 차단', db, errors.CheckViolation,
+            "INSERT INTO wisync.generations(manual_id, status) VALUES (%s, 'ready')", (manual,))
+    rejects('점수가 만점 초과 차단', db, errors.CheckViolation,
+            "INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total) "
+            "VALUES (%s, 'quiz', %s, 2, 1)", (kinds['quiz'], owner))
+    with db.transaction():
+        db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
+    left = db.execute('''SELECT (SELECT count(*) FROM wisync.generations) + (SELECT count(*) FROM wisync.contents)
+        + (SELECT count(*) FROM wisync.content_videos) + (SELECT count(*) FROM wisync.video_scenes)
+        + (SELECT count(*) FROM wisync.content_games) + (SELECT count(*) FROM wisync.quiz_questions)
+        + (SELECT count(*) FROM wisync.quiz_choices) + (SELECT count(*) FROM wisync.content_results) AS n''')
+    check('작업 삭제 → 콘텐츠·파일 정보·점수 함께 삭제', left.fetchone()['n'] == 0)
+
+
+def test_grants(db, ids):
+    print('7. 권한(grants/app.sql, grants/directory_004.sql)')
+    for name in ('grants/exchange.sql', 'grants/app.sql', 'grants/directory_004.sql'):
+        db.execute((MIGRATIONS / name).read_text(encoding='utf-8'))
+    with db.transaction():
+        db.execute('SET LOCAL ROLE wisync_app_runtime')
+        account = db.execute('''INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)
+                                RETURNING role_code''',
+                             (ids['A-0001'], accounts.HASHER.hash('FakePassw0rd34'))).fetchone()
+    check('앱 역할 가입 → member', account['role_code'] == 'member')
+    with db.transaction():
+        db.execute('SET LOCAL ROLE wisync_app_runtime')
+        owner = db.execute('SELECT account_id FROM wisync.user_accounts WHERE employee_id=%s',
+                           (ids['A-0001'],)).fetchone()['account_id']
+        manual = db.execute('''INSERT INTO wisync.manuals(owner_account_id, title, version_label, source_path,
+            source_filename) VALUES (%s, '가짜', 'Rev.1', 'manuals/9/a.pdf', 'a.pdf') RETURNING manual_id''',
+            (owner,)).fetchone()['manual_id']
+        generation = db.execute('INSERT INTO wisync.generations(manual_id) VALUES (%s) RETURNING generation_id',
+                                (manual,)).fetchone()['generation_id']
+        content = db.execute('''INSERT INTO wisync.contents(generation_id, content_kind) VALUES (%s, 'quiz')
+                                RETURNING content_id''', (generation,)).fetchone()['content_id']
+        db.execute("INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total) "
+                   "VALUES (%s, 'quiz', %s, 1, 2)", (content, owner))
+        db.execute('INSERT INTO wisync.account_admin_logs(target_account_id, actor_account_id, action, reason) '
+                   "VALUES (%s, %s, 'disable', '가짜 사유')", (owner, owner))
+        db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
+    check('앱 역할 콘텐츠 저장·처리 기록·작업 삭제(CASCADE)', not db.execute(
+        'SELECT 1 FROM wisync.content_results WHERE content_id=%s', (content,)).fetchone())
+    for label, sql in (('앱 역할의 role_code 지정 차단',
+                        "INSERT INTO wisync.user_accounts(employee_id, password_hash, role_code) "
+                        "VALUES (NULL, 'x', 'server_admin')"),
+                       ('앱 역할의 역할 변경 차단', "UPDATE wisync.user_accounts SET role_code='server_admin'"),
+                       ('앱 역할의 관리자 ID 생성 차단',
+                        "INSERT INTO wisync.user_accounts(admin_login_id, password_hash) VALUES ('x-admin', 'x')")):
+        try:
+            with db.transaction():
+                db.execute('SET LOCAL ROLE wisync_app_runtime')
+                db.execute(sql)
+        except errors.InsufficientPrivilege:
+            check(label, True)
+        else:
+            raise AssertionError(label)
+    with db.transaction():
+        db.execute('SET LOCAL ROLE wisync_directory_operator')
+        accounts.set_account_status(db, 'A-0001', 'disabled')
+        accounts.set_account_status(db, 'A-0001', 'active')
+    check('운영자 역할 이용 정지·해제', True)
+    try:
+        with db.transaction():
+            db.execute('SET LOCAL ROLE wisync_directory_operator')
+            db.execute("UPDATE wisync.user_accounts SET role_code='server_admin'")
+    except errors.InsufficientPrivilege:
+        check('운영자 역할의 역할 변경 차단', True)
+    else:
+        raise AssertionError('운영자 역할의 역할 변경 차단')
+
+
+def main():
+    admin_url = os.environ.get('WISYNC_TEST_POSTGRES_URL')
+    if not admin_url:
+        print('WISYNC_TEST_POSTGRES_URL(시험 클러스터 관리자 접속)을 설정하세요.', file=sys.stderr)
+        return 2
+    suffix = secrets.token_hex(4)
+    names = {'main': f'wisync_test_{suffix}', 'base': f'wisync_base_{suffix}'}
+    with psycopg.connect(admin_url, autocommit=True) as admin:
+        created_roles = []
+        for role in TEST_ROLES:
+            if not admin.execute('SELECT 1 FROM pg_roles WHERE rolname=%s', (role,)).fetchone():
+                admin.execute(f'CREATE ROLE {role} NOLOGIN')
+                created_roles.append(role)
+        for name in names.values():
+            admin.execute(f'CREATE DATABASE {name}')
+        try:
+            def connect(name):
+                return psycopg.connect(admin_url, dbname=names[name], row_factory=dict_row, autocommit=True)
+            with connect('base') as base:
+                apply_until(base, 3)
+                with connect('main') as db:
+                    ids, owner = test_migration(db, base)
+                    test_accounts(db, ids)
+                    test_contents(db, owner)
+                    test_grants(db, ids)
+        finally:
+            for name in names.values():
+                admin.execute(f'DROP DATABASE IF EXISTS {name} WITH (FORCE)')
+            for role in created_roles:
+                admin.execute(f'DROP ROLE IF EXISTS {role}')
+    print(f'모두 통과: {len(PASSED)}개')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
