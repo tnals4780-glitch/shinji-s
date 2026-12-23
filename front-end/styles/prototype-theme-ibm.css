@@ -42,7 +42,7 @@ a:hover { color: var(--link-hover); text-decoration: underline; }
 .topbar .menu { margin-left: 0; gap: 0; height: 100%; }
 @media (max-width: 960px) {
   .topbar:has(.menu) { flex-wrap: wrap; height: auto; }
-  .topbar .menu { order: 1; flex-basis: 100%; height: 44px; overflow-x: auto; }
+  .topbar .menu { order: 1; flex-basis: 100%; height: 44px; }
   .topbar a.me { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 .topbar .menu a { color: var(--ink-muted); border-radius: 0; padding: 0 16px; height: 100%; display: flex; align-items: center; font-size: 14px; border-bottom: 2px solid transparent; }
@@ -303,14 +303,6 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .theme-toggle.float { position: fixed; top: 0; right: 0; z-index: 60; border-left: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); background: var(--canvas); }
 
 /* 홈 작업 목록: 변환 중·변환 실패 상태, 삭제 버튼과 확인 창 (_36) */
-.mini-bar { height: 4px; background: var(--surface-2); margin: 8px 0 2px; max-width: 320px; }
-.mini-bar > div { height: 100%; background: var(--primary); }
-.job-note { margin-top: 2px; }
-.job-failed .job-note { color: var(--error); }
-.btn.ghost-wait { border-color: var(--hairline); color: var(--ink-subtle); background: var(--canvas); cursor: default; display: inline-flex; align-items: center; }
-.btn.ghost-wait:hover { background: var(--canvas); color: var(--ink-subtle); }
-.list-row .del { margin-left: 12px; color: var(--ink-muted); min-height: 44px; min-width: 44px; font-size: 14px; }
-.list-row .del:hover { color: var(--error); text-decoration: underline; }
 .btn.danger { background: var(--error); border-color: var(--error); color: #fff; }
 .btn.danger:hover { background: #b81922; border-color: #b81922; color: #fff; }
 .modal-back { position: fixed; inset: 0; background: rgba(22, 22, 22, .5); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
@@ -321,12 +313,10 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .empty.card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 32px; }
 
 /* 홈 여러 개 삭제: 목록 위 도구줄(전체 선택 · n개 선택 · 선택 삭제)과 작업마다 체크박스 */
-.bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 16px 0 0; padding: 0 16px; min-height: 48px; background: var(--surface-1); border-top: 1px solid var(--hairline); }
-.bulk-bar + .list { margin-top: 0; }
+.bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 16px 0 12px; padding: 0 16px; min-height: 48px; }
 .bulk-bar .bulk-all { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; margin: 0; }
 .bulk-bar #bulkDel { margin-left: auto; }
-.bulk-bar input[type=checkbox], .list-row .pick input { width: 18px; height: 18px; accent-color: var(--primary); margin: 0; cursor: pointer; }
-.list-row .pick { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: -12px -8px -12px -12px; cursor: pointer; flex: none; }
+.bulk-bar input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--primary); margin: 0; cursor: pointer; }
 .btn.danger-line { background: var(--canvas); border-color: var(--error); color: var(--error); }
 .btn.danger-line:hover:not(:disabled) { background: var(--error); color: #fff; }
 .btn.danger-line:disabled, .btn.danger-line:disabled:hover { background: var(--canvas); border-color: var(--hairline); color: var(--ink-subtle); }
@@ -377,10 +367,7 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 }
 @media (min-width: 768px) and (max-width: 1199px) { .table-wrap tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; } }
 
-/* ---- 서버 관리 (서버 관리자 전용) ---- */
-.adm-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--hairline); margin-bottom: 24px; }
-.adm-tabs a { padding: 14px 20px; color: var(--ink-muted); text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; }
-.adm-tabs a.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--primary); }
+/* ---- 관리: 직원 관리, 서버 상태 (관리자 전용) ---- */
 .adm-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 16px 0; }
 .adm-search { flex: 0 1 360px; margin: 0; }
 .adm-chips { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -390,7 +377,7 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .adm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .adm-grid h2, #logs h2 { font-size: 18px; margin: 0; } .adm-grid p { margin: 8px 0 0; }
 .admin #logs { margin-top: 32px; }
-@media (max-width: 767px) { .adm-grid { grid-template-columns: 1fr; } .adm-tabs a { flex: 1; padding: 14px 4px; text-align: center; font-size: 14px; } .adm-search { flex: 1 1 100%; } }
+@media (max-width: 767px) { .adm-grid { grid-template-columns: 1fr; } .adm-search { flex: 1 1 100%; } }
 .result-cards:has(> :only-child) { grid-template-columns: 1fr; }
 
 /* 글자 대비 4.5:1 맞추기, 좁은 화면 버튼 줄바꿈 (2026-12-23) */
@@ -401,3 +388,51 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .learn-steps .done { color: #0043ce; }
 .video .muted { color: #c6c6c6; }
 @media (max-width: 767px) { .worker .bottom-btns > * { white-space: normal; } }
+
+/* 변환 작업 홈: 줄마다 작업 · 상태 · 게시 내리기 · 버튼 칸을 맞춘다 */
+.job-list { list-style: none; margin: 0 0 24px; padding: 0; border-top: 1px solid var(--hairline); }
+.job-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) 96px 128px 116px 44px; column-gap: 16px; align-items: center; padding: 14px 16px; min-height: 76px; border-bottom: 1px solid var(--hairline); }
+.job-row:hover { background: var(--surface-1); }
+.job-row .pick { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-left: -12px; cursor: pointer; }
+.job-row .pick input { width: 18px; height: 18px; accent-color: var(--primary); margin: 0; cursor: pointer; }
+.job-name { min-width: 0; overflow-wrap: anywhere; }
+.job-note { margin-top: 2px; color: var(--error); }
+.job-left { display: flex; flex-direction: column; align-items: flex-start; }
+.job-left .link { min-height: 44px; padding: 0; font-size: 14px; }
+.job-act .btn { width: 100%; padding: 12px 8px; white-space: nowrap; }
+.job-row > .link { min-width: 44px; min-height: 44px; padding: 0; font-size: 14px; color: var(--ink-muted); }
+.job-row > .link:hover { color: var(--error); }
+/* 스마트폰: 작업 이름 아래에 상태와 게시 내리기, 그 아래 버튼 */
+@media (max-width: 767px) {
+  .job-row { grid-template-columns: 32px auto minmax(0, 1fr) 44px; column-gap: 8px; row-gap: 8px; }
+  .job-row .job-name { grid-column: 2 / 4; }
+  .job-row > .link { grid-column: 4; grid-row: 1; }
+  .job-row .job-state { grid-column: 2; grid-row: 2; }
+  .job-row .job-left { grid-column: 3 / 5; grid-row: 2; flex-direction: row; align-items: center; gap: 12px; }
+  .job-row .job-act { grid-column: 2 / 5; grid-row: 3; }
+  .job-row .job-act:empty { display: none; }
+}
+
+/* 상단 메뉴의 하위 목록 (학습 → 영상·퀴즈) */
+.menu-group { position: relative; height: 100%; }
+.topbar .menu-top { display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ink-muted); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.topbar .menu-top:hover, .topbar .menu-top[aria-expanded="true"] { background: var(--surface-1); color: var(--ink); }
+.topbar .menu-top.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--primary); }
+.menu-top .caret { width: 7px; height: 7px; margin-top: -4px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.menu-top[aria-expanded="true"] .caret { margin-top: 4px; transform: rotate(225deg); }
+.submenu { display: none; position: absolute; left: 0; top: 100%; z-index: 20; min-width: 160px; background: var(--canvas); border: 1px solid var(--hairline); box-shadow: 0 2px 6px rgba(0, 0, 0, .3); }
+.menu-top[aria-expanded="true"] + .submenu { display: block; }
+.topbar .menu .submenu a { height: 48px; padding: 0 16px; border-bottom: 0; border-left: 3px solid transparent; }
+.topbar .menu .submenu a.active { border-left-color: var(--primary); }
+@media (max-width: 767px) { .topbar .menu-top { padding: 0 6px; font-size: 13px; } }
+
+/* 학습 목록·보기 */
+.learn-row { display: flex; align-items: center; gap: 16px; padding: 16px; border-bottom: 1px solid var(--hairline); }
+.learn-row > .grow { min-width: 0; }
+.learn-head { margin: 16px 0; }
+.learn-head.for-quiz { max-width: 760px; margin-left: auto; margin-right: auto; }
+.learn-head h1 { margin: 8px 0 4px; }
+.learn-head p { margin: 0; }
+.center-btns { justify-content: center; }
+@media (max-width: 767px) { .menu-group:last-child .submenu { left: auto; right: 0; } }
+.job-left .badge { white-space: normal; border-radius: 12px; }

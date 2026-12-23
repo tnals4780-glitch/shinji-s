@@ -1,4 +1,4 @@
-// CVT_RESULT_01 학습 결과: 작업자가 결과물에서 내보낸 CSV 파일을 올려 표로 모아 본다.
+// CVT_RESULT_01 학습 결과: 작업자가 퀴즈를 마치고 내보낸 CSV 파일을 올려 표로 모아 본다.
 // 파일은 이 브라우저 안에서만 읽고 서버에 올리거나 저장하지 않는다(화면을 닫으면 사라짐).
 // 같은 사번은 한 사람으로 합치고, 판이 다르면 줄을 나눈다.
 const RESULT_ROWS = [
@@ -78,7 +78,7 @@ Pages['/results'] = {
       <main class="page">
         <div class="title-row">
           <div><h1>학습 결과</h1>
-          <p class="sub">작업자가 결과물에서 "학습 결과 내보내기"로 저장한 CSV를 올리면 한 표로 모아 봐요.</p></div>
+          <p class="sub">작업자가 퀴즈를 마치고 "학습 결과 내보내기"로 저장한 CSV를 올리면 한 표로 모아 봐요.</p></div>
           <button class="btn primary big" id="copy">${s.copied ? '✓ 복사했어요' : '표 복사 (엑셀에 붙여 넣기)'}</button>
         </div>
         <div class="notice blue small">🔒 올린 CSV는 이 브라우저 안에서만 읽고 서버에 보내거나 저장하지 않아요. 화면을 닫으면 사라지니 표를 복사해 회사에 보관해 주세요.</div>

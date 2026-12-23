@@ -22,16 +22,13 @@ const REVIEW_GROUPS = [
 // 발표용 정적 파일에서만 예시 데이터를 초기화합니다.
 if (location.protocol === 'file:') {
   // 변환 작업 목록 (우리 서버에는 처리하는 동안만 남는다)
+  // 변환 작업 예시. 상태마다 하나씩만 둔다 (진행 중 · 확인 필요 · 완료 · 실패)
   window.SAMPLE_JOBS = [
-    { id: 'j0', name: '분전함 점검 작업지침서', rev: 'Rev.1', date: '2026.12.21', left: 7, status: 'waiting', label: '대기 중 · 앞 순서 2개', note: '서버에서 차례로 처리해요 · 창을 닫아도 순서는 유지돼요' },
-    { id: 'j1', name: '배전반 결선 작업지침서', rev: 'Rev.4', date: '2026.12.21', left: 7, status: 'converting', label: '변환 중 · 45%', note: '작업 단계별로 나누는 중 · 창을 닫아도 계속돼요' },
-    { id: 'j2', name: '모터 정렬 작업지침서', rev: 'Rev.2', date: '2026.12.20', left: 6, status: 'failed', label: '변환 실패', note: '글자를 읽을 수 없는 스캔본이에요. 텍스트형 PDF로 다시 올려 주세요.' },
-    { id: 'j3', name: '판넬 조립 작업지침서', rev: 'Rev.3', date: '2026.12.15', left: 1, status: 'review', label: '확인할 항목 5개', note: '내일 자동 삭제돼요 · 확인을 더 해야 하면 7일 연장(한 번)' },
-    { id: 'j3b', name: '스위치 교체 작업지침서', rev: 'Rev.2', date: '2026.12.19', left: 5, status: 'making', label: '생성 중 · 영상·음성 60%', note: '확인한 값으로 영상·퀴즈를 만드는 중이에요' },
-    { id: 'j3c', name: '절연 커버 장착 작업지침서', rev: 'Rev.1', date: '2026.12.18', left: 4, status: 'makefail', label: '생성 실패', note: '3단계 음성을 만들지 못했어요 · 확인한 값은 그대로 두고 다시 만들어요' },
-    { id: 'j4', name: '차단기 교체 작업지침서', rev: 'Rev.1', date: '2026.12.17', left: 3, status: 'preview', label: '미리보기 중' },
-    { id: 'j5', name: '케이블 결선 작업지침서', rev: 'Rev.2', date: '2026.12.16', left: 2, status: 'ready', label: '다운로드 대기' },
-    { id: 'j6', name: '접지선 연결 작업지침서', rev: 'Rev.1', date: '2026.12.12', got: '2026.12.17', left: 3, status: 'downloaded', label: '다운로드함 · 12.17 받음' },
+    { id: 'j1', name: '배전반 결선 작업지침서', rev: 'Rev.4', date: '2026.12.21', status: 'converting' },
+    { id: 'j3', name: '판넬 조립 작업지침서', rev: 'Rev.3', date: '2026.12.15', status: 'review' },
+    { id: 'j5', name: '케이블 결선 작업지침서', rev: 'Rev.2', date: '2026.12.16', status: 'ready' },
+    { id: 'j6', name: '부스바 체결 작업지침서', rev: 'Rev.2', date: '2026.12.12', status: 'published' },
+    { id: 'j2', name: '모터 정렬 작업지침서', rev: 'Rev.2', date: '2026.12.20', status: 'failed', note: '글자를 읽을 수 없는 스캔본이에요. 텍스트형 PDF로 다시 올려 주세요.' },
   ]
 
   window.REVIEW_ITEMS = [

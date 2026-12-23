@@ -44,17 +44,26 @@ document.addEventListener('click', (e) => {
 // 회사 로고. 밝은 화면은 남색 글자, 다크 모드는 흰 글자 (그림은 styles/prototype.css에서 고른다)
 const BRAND_LOGO = '<span class="brand-logo" role="img" aria-label="WI-Sync"></span>'
 
+// 역할은 둘. 관리자(admin): 매뉴얼 변환·게시·직원 관리, 작업자(worker): 학습만
+// 지금 서버의 educator·learner는 작업자로 본다.
+const isAdmin = () => Store.company?.role === 'admin'
+const homePath = () => (isAdmin() ? '/home' : '/learn/video')
+
 // 로그인 후 머리글
 function header() {
   const c = Store.company || { name: '' }
+  const group = (id, title, path, items) => `<div class="menu-group"><button type="button" class="menu-top ${on(path)}" data-menu aria-expanded="false" aria-controls="${id}">${title} <span class="caret" aria-hidden="true"></span></button>
+          <div class="submenu" id="${id}">${items.map(([p, t]) => `<a href="#${p}" class="${on(p)}">${t}</a>`).join('')}</div></div>`
   const on = (p) => (location.hash.startsWith('#' + p) ? 'active' : '')
   return `
     <header class="topbar">
-      <a href="#${c.role === 'server_admin' ? '/admin/members' : '/home'}" class="logo">${BRAND_LOGO}</a>
+      <a href="#${homePath()}" class="logo">${BRAND_LOGO}</a>
       ${c.name ? `<span class="role">${esc(c.name)}</span>` : ''}
-      <nav class="menu">${c.role === 'server_admin' ? '' : `<a href="#/home" class="${on('/home') || on('/upload') || on('/review') || on('/preview') || on('/download') || on('/edit')}">변환 작업</a>
-        <a href="#/results" class="${on('/results')}">학습 결과</a>`}
-        ${c.role === 'server_admin' || (LIVE && c.role === 'admin') ? `<a href="#/admin/members" class="${on('/admin')}">서버 관리</a>` : ''}</nav>
+      <nav class="menu">
+        ${isAdmin() ? `<a href="#/home" class="${on('/home') || on('/upload') || on('/review') || on('/preview') || on('/publish') || on('/download') || on('/edit')}">변환 작업</a>` : ''}
+        ${group('learnMenu', '학습', '/learn', [['/learn/video', '영상'], ['/learn/quiz', '퀴즈']])}
+        ${isAdmin() ? `<a href="#/results" class="${on('/results')}">학습 결과</a>
+        ${group('adminMenu', '관리', '/admin', [['/admin/members', '직원 관리'], ['/admin/server', '서버 상태']])}` : ''}</nav>
       <div class="spacer"></div>
       <a href="#/me" class="me" id="meLink" title="내 정보">${esc(c.manager || '')} 님</a>
       <a href="#/login" class="logout" id="logout">로그아웃</a>
@@ -62,17 +71,22 @@ function header() {
     </header>`
 }
 
-// 변환 4단계 (업로드 → 내용 확인 → 미리보기 → 다운로드)
+// 상단 메뉴의 하위 목록(학습, 관리). 누르면 열리고, 바깥을 누르거나 Esc를 누르면 닫힌다.
+document.addEventListener('click', (e) => {
+  const top = e.target.closest('[data-menu]')
+  document.querySelectorAll('[data-menu]').forEach((b) => b.setAttribute('aria-expanded', String(b === top && b.getAttribute('aria-expanded') !== 'true')))
+})
+document.addEventListener('keydown', (e) => {
+  const open = e.key === 'Escape' && document.querySelector('[data-menu][aria-expanded="true"]')
+  if (open) { open.setAttribute('aria-expanded', 'false'); open.focus() }
+})
+
+// 변환 4단계 (업로드 → 내용 확인 → 미리보기 → 게시)
 function steps(current) {
-  const list = ['① 매뉴얼 업로드', '② 내용 확인', '③ 미리보기', '④ 다운로드']
+  const list = ['① 매뉴얼 업로드', '② 내용 확인', '③ 미리보기', '④ 게시']
   return `<div class="steps">${list
     .map((s, i) => `<div class="${i === current ? 'now' : i < current ? 'done' : ''}">${s}</div>`)
     .join('')}</div>`
-}
-
-// 7일 임시 보관 안내 띠
-function noStoreBanner() {
-  return `<div class="notice blue small">🔒 올린 매뉴얼과 만든 자료는 서버에 잠시만 두고 자동 삭제해요. 올린 날부터 7일 안에 받지 않으면 삭제, 받으면 받은 날부터 7일 뒤 삭제(최대 14일)예요. 삭제 하루 전에 메일로 알려 드리고, 매뉴얼 내용은 올린 본인만 볼 수 있어요.</div>`
 }
 
 function ph(label, cls = '') {
