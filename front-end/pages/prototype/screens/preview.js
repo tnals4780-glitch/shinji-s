@@ -63,8 +63,6 @@ Pages['/preview'] = {
     if (s.scene >= VIDEO_STEPS.length) s.scene = 0
     const job = Store.job || { name: '판넬 조립 작업지침서' }
     const generating = LIVE && s.course.status === 'generating'
-    const publishable = LIVE && s.course.status === 'review' &&
-      ['video', 'game', 'quiz'].every(kind => D.items?.[kind]?.status === 'ready')
     const playLinks = LIVE && ['review', 'published'].includes(s.course.status)
       ? [['video', '교육영상 재생', D.video], ['game', '미니게임 실행', GAMES.length], ['quiz', '퀴즈 풀기', QUIZ.length]]
         .filter(([kind, , available]) => available && (SHOW_GAME || kind !== 'game'))
@@ -122,13 +120,7 @@ Pages['/preview'] = {
               ${SHOW_GAME ? `<div class="row-between"><span>🎮 미니게임</span><span class="muted">순서 맞추기 ${GAMES.length}게임</span><a href="#/edit" class="link" data-edit="game">수정</a></div>` : D.items?.game?.status === 'failed' ? '<div class="notice orange small">화면에서 뺀 미니게임을 서버가 만들지 못했어요. 서버는 미니게임까지 준비돼야 게시를 허용해서, 다시 만들어야 해요.</div>' : ''}
               <div class="row-between"><span>✎ 퀴즈</span><span class="muted">${QUIZ.length}문제</span><a href="#/edit" class="link" data-edit="quiz">수정</a></div>
             </div>
-            ${LIVE ? `<div class="card"><h2>교육 화면</h2>${playLinks || '<p>생성된 콘텐츠가 여기에 표시됩니다.</p>'}
-              ${publishable ? '<label><input id="publish-check" type="checkbox"> ${MADE_ITEMS}를 원문과 대조했습니다.</label><button class="btn primary" id="publish" type="button" disabled>승인하고 게시</button>' : ''}
-              ${s.course.status === 'published' ? '<p>게시됨</p><a href="#/download" class="btn">교육 패키지 다운로드</a>' : ''}</div>` : `<div class="card">
-              <h2>받게 될 파일</h2>
-              <p class="small">오프라인 HTML 묶음(zip) 하나. 사내 PC·태블릿에서 인터넷 없이 열 수 있어요.</p>
-              <a href="#/pkg" class="link">작업자 화면으로 열어 보기 ›</a>
-            </div>`}
+            ${LIVE ? `<div class="card"><h2>교육 화면</h2>${playLinks || '<p>생성된 콘텐츠가 여기에 표시됩니다.</p>'}</div>` : ''}
             ${LIVE && ['review', 'published', 'failed'].includes(s.course.status) ? `
               <details class="card" id="studio-media">
                 <summary>영상에 작업실 이미지·음성 연결</summary>
@@ -146,12 +138,12 @@ Pages['/preview'] = {
                 <li>✓ 화면 넘침 없음 · 음성·화면 맞음 · 퀴즈 근거 확인</li>
                 ${s.confirmed ? `<li>✓ 원문과 다른 수정 값 확정함 (퀴즈 1번 45 N·m · 사유: ${esc(s.why)})</li>` : `<li class="bad">⚠ 원문과 다른 수정 값 1개 · 퀴즈 1번 정답 45 N·m (원문 40 N·m)
                   <div class="check-btns"><a href="#/edit" class="link" id="fixGo" data-edit="quiz">고치러 가기 ›</a><button class="link" id="confirmVal">원문과 다르지만 이 값으로 확정</button></div>
-                  ${s.confirming ? '<div class="hold-box" id="whyBox"><input class="choice-input" id="confirmWhy" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /><span class="muted small">사유·확정한 사람·일시는 결과물 안 검수기록.csv에 남아요.</span><button class="btn" id="confirmOk" disabled>이 값으로 확정</button></div>' : ''}</li>`}
+                  ${s.confirming ? '<div class="hold-box" id="whyBox"><input class="choice-input" id="confirmWhy" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /><span class="muted small">사유·확정한 사람·일시는 검수 기록에 남아요.</span><button class="btn" id="confirmOk" disabled>이 값으로 확정</button></div>' : ''}</li>`}
               </ul>
             </div>`}
             <div class="bottom-btns side-btns">
               <a href="#/review" class="btn big" id="back">‹ 뒤로 가기</a>
-              ${LIVE ? '<a class="btn primary big" href="#/home">변환 작업으로</a>' : `<button class="btn primary big" id="done" ${s.confirmed ? '' : 'disabled'}>다음 페이지 ›</button>`}
+              ${LIVE ? (['review', 'published'].includes(s.course.status) ? '<a class="btn primary big" href="#/publish">다음 페이지 ›</a>' : '<a class="btn primary big" href="#/home">변환 작업으로</a>') : `<button class="btn primary big" id="done" ${s.confirmed ? '' : 'disabled'}>다음 페이지 ›</button>`}
             </div>
           </aside>
         </div>
@@ -169,12 +161,7 @@ Pages['/preview'] = {
         if (!s.course) return
       }
       bindStudioMedia(s.course)
-      const want = s.course.id + s.course.status
-      if (s.checkingFor !== want) {
-        s.checkingFor = want; s.checks = null
-        Api.checks(s.course.id).then((c) => { if (previewState === s && s.course?.id + s.course?.status === want) { s.checks = { ...c, id: want }; render() } })
-          .catch((err) => { s.checks = { id: want, passed: false, checks: [{ ok: false, label: '자동 점검을 불러오지 못했어요', detail: err.message }] }; render() })
-      }
+      loadChecks(s)
       const v = document.querySelector('video.video')
       if (v) v.onerror = () => document.querySelectorAll('#duration').forEach((el) => (el.textContent = '재생 시간을 읽지 못했어요'))
       if (v) v.onloadedmetadata = () => { if (!s.seconds && isFinite(v.duration)) { s.seconds = v.duration; document.querySelectorAll('#duration').forEach((el) => (el.textContent = playTime(s))) } }
@@ -194,22 +181,17 @@ Pages['/preview'] = {
     const co = document.getElementById('confirmOk')
     if (co) co.onclick = () => { s.why = cw.value.trim(); s.confirmed = true; s.confirming = false; render() } // 사유·누른 사람·일시를 검수 기록에 남긴다
     const done = document.getElementById('done')
-    if (done) done.onclick = () => go('/download')
-    const publish = document.getElementById('publish')
-    if (publish) {
-      document.getElementById('publish-check').onchange = event => { publish.disabled = !event.target.checked || !s.checks?.passed }
-      publish.onclick = async () => {
-        publish.disabled = true
-        try {
-          await Api.publish(s.course.id)
-          await loadCourse()
-        } catch (err) {
-          s.error = err.message
-          render()
-        }
-      }
-    }
+    if (done) done.onclick = () => go('/publish')
   },
+}
+
+// 자동 점검 결과를 한 번만 불러온다 (미리보기와 게시 화면이 같이 쓴다)
+function loadChecks(s) {
+  const want = s.course.id + s.course.status
+  if (s.checkingFor === want) return
+  s.checkingFor = want; s.checks = null
+  Api.checks(s.course.id).then((c) => { if (previewState === s && s.course?.id + s.course?.status === want) { s.checks = { ...c, id: want }; render() } })
+    .catch((err) => { s.checks = { id: want, passed: false, checks: [{ ok: false, label: '자동 점검을 불러오지 못했어요', detail: err.message }] }; render() })
 }
 
 function bindStudioMedia(course) {
@@ -303,6 +285,6 @@ async function loadCourse() {
     if (fresh.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
   } catch (err) {
     s.error = err.message
-    if (location.hash === '#/preview') render()
+    if (['#/preview', '#/publish'].includes(location.hash)) render()
   }
 }

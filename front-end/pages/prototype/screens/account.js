@@ -37,20 +37,20 @@ Pages['/pwfind'] = {
   },
 }
 
-// COM_MYINFO_01 내 정보: 비밀번호 변경, 회원 탈퇴(내 작업·자료를 서버에서 바로 삭제)
-let meState = { saved: false, leaving: false, mail: [true, true, true], me: null, error: '' }
-const MAIL_TOPICS = ['변환이 끝나 확인할 항목이 생기면', `${MADE_ITEMS}를 다 만들면`, '자동 삭제 하루 전']
+// COM_MYINFO_01 내 정보: 비밀번호 변경, 회원 탈퇴. 작업 알림 메일은 관리자에게만 있다
+let meState = { saved: false, leaving: false, mail: [true, true], me: null, error: '' }
+const MAIL_TOPICS = ['변환이 끝나 확인할 항목이 생기면', `${MADE_ITEMS}를 다 만들면`]
 // 알림 메일 카드 (LIVE)
 function meMailCard() {
   const me = meState.me || {}
   const mail = me.mail || meState.mail
-  return `<form class="card form" id="mailCard" novalidate><h2>알림 메일</h2>
+  return `<form class="card form" id="mailCard" novalidate><h2>${isAdmin() ? '알림 메일' : '이메일'}</h2>
     <label>받을 이메일 (비밀번호 찾기에도 써요)<input id="mailTo" type="email" autocomplete="email" placeholder="name@example.com" value="${esc(me.email || '')}" /></label>
-    ${MAIL_TOPICS.map((t, i) => `<label class="check"><input type="checkbox" class="mail" data-i="${i}" ${mail[i] ? 'checked' : ''} /> ${t}</label>`).join('')}
-    <p class="muted small">작업 이름만 적고 매뉴얼 내용은 넣지 않아요.${me.role && me.role !== 'admin' ? ' 작업 알림은 관리자 계정에만 가요.' : ''}${me.mail_server === false ? ' 아직 서버에 메일 설정(SMTP)이 없어 메일 대신 서버 기록(outbox.log)에 남아요.' : ''}</p>
+    ${!isAdmin() ? '' : MAIL_TOPICS.map((t, i) => `<label class="check"><input type="checkbox" class="mail" data-i="${i}" ${mail[i] ? 'checked' : ''} /> ${t}</label>`).join('')}
+    <p class="muted small">${isAdmin() ? '작업 이름만 적고 매뉴얼 내용은 넣지 않아요.' : ''}${me.mail_server === false ? ' 아직 서버에 메일 설정(SMTP)이 없어 메일 대신 서버 기록(outbox.log)에 남아요.' : ''}</p>
     <div class="error" id="mailError" role="alert"></div>
-    ${meState.mailSaved ? '<div class="notice green small" role="status">알림 메일 설정을 저장했어요.</div>' : ''}
-    <button class="btn" id="mailSave" type="submit">알림 메일 저장</button></form>`
+    ${meState.mailSaved ? '<div class="notice green small" role="status">저장했어요.</div>' : ''}
+    <button class="btn" id="mailSave" type="submit">저장</button></form>`
 }
 function bindMeMail(re) {
   const form = document.getElementById('mailCard')
@@ -59,7 +59,9 @@ function bindMeMail(re) {
     e.preventDefault()
     const email = document.getElementById('mailTo').value.trim()
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return (document.getElementById('mailError').textContent = '이메일 형식이 맞지 않아요.')
-    const mail = [...document.querySelectorAll('.mail')].map((b) => b.checked)
+    // 서버는 알림 3개(마지막은 예전 자동 삭제 알림)를 받으므로 화면에 없는 값은 받은 그대로 돌려보낸다
+    const mail = [...(meState.me.mail || [false, false, false])]
+    document.querySelectorAll('.mail').forEach((b) => (mail[Number(b.dataset.i)] = b.checked))
     try { meState.me = await Api.saveMail(email, mail); meState.mailSaved = true } catch (err) { document.getElementById('mailError').textContent = err.message; return }
     re()
   }
@@ -70,9 +72,9 @@ Pages['/me'] = {
     const c = Store.company || { manager: '김OO', email: 'kim@example.com' }
     if (LIVE) {
       const me = meState.me
-      const ROLE = { admin: '서버 관리자', educator: '교육 담당자', learner: '학습자' }
+      const ROLE = { admin: '관리자', educator: '작업자', learner: '작업자' }
       return `${header()}<main class="page narrow"><h1>내 정보</h1>
-        <p class="sub">비밀번호를 바꾸고, 알림 메일을 고르고, 탈퇴할 수 있어요.</p>
+        <p class="sub">${isAdmin() ? '비밀번호와 알림 메일을 바꿀 수 있어요.' : '비밀번호를 바꾸거나 탈퇴할 수 있어요.'}</p>
         <div class="card form" id="info">
           <div class="row-between"><span class="muted">아이디</span><strong id="session">${me ? esc(me.username) : '불러오는 중…'}</strong></div>
           <div class="row-between"><span class="muted">권한</span><strong>${me ? esc(ROLE[me.role] || me.role) : ''}</strong></div>
@@ -92,7 +94,7 @@ Pages['/me'] = {
         <div class="card danger-zone" id="leaveCard">
           <h2>회원 탈퇴</h2>
           ${me?.role === 'admin'
-            ? '<p class="small">관리자 계정은 탈퇴할 수 없어요. 서버를 다른 사람에게 넘길 때는 그 사람 계정을 먼저 만들어 주세요.</p><button class="btn danger" id="leave" disabled>회원 탈퇴</button>'
+            ? '<p class="small">관리자 계정은 탈퇴할 수 없어요.</p><button class="btn danger" id="leave" disabled>회원 탈퇴</button>'
             : '<p class="small">탈퇴하면 내 계정과 학습 기록을 서버에서 바로 지워요. 되돌릴 수 없어요.</p><button class="btn danger" id="leave">회원 탈퇴</button>'}
         </div></main>
         ${meState.leaving ? `
@@ -106,15 +108,15 @@ Pages['/me'] = {
           </div>
         </div>` : ''}`
     }
-    const jobs = SAMPLE_JOBS.length
     return `
       ${header()}
       <main class="page narrow">
         <h1>내 정보</h1>
-        <p class="sub">비밀번호를 바꾸고, 알림 메일을 고르고, 탈퇴할 수 있어요.</p>
+        <p class="sub">${isAdmin() ? '비밀번호와 알림 메일을 바꿀 수 있어요.' : '비밀번호를 바꾸거나 탈퇴할 수 있어요.'}</p>
         <div class="card form" id="info">
           <div class="row-between"><span class="muted">이메일 (아이디)</span><strong>${esc(c.email || 'kim@example.com')}</strong></div>
           <div class="row-between"><span class="muted">이름</span><strong>${esc(c.manager || '김OO')}</strong></div>
+          <div class="row-between"><span class="muted">역할</span><strong>${isAdmin() ? '관리자' : '작업자'}</strong></div>
         </div>
         <div class="card form" id="pwCard">
           <h2>비밀번호 변경</h2>
@@ -127,22 +129,22 @@ Pages['/me'] = {
           ${meState.saved ? '<div class="notice green small" role="status">비밀번호를 바꿨어요. 다른 기기에서는 다시 로그인해 주세요.</div>' : ''}
           <button class="btn primary" id="pwSave">비밀번호 바꾸기</button>
         </div>
-        <div class="card form" id="mailCard">
+        ${isAdmin() ? `<div class="card form" id="mailCard">
           <h2>알림 메일</h2>
-          ${['변환이 끝나 확인할 항목이 생기면', `${MADE_ITEMS}를 다 만들면`, '자동 삭제 하루 전'].map((t, i) => `<label class="check"><input type="checkbox" class="mail" data-i="${i}" ${meState.mail[i] ? 'checked' : ''} /> ${t}</label>`).join('')}
+          ${MAIL_TOPICS.map((t, i) => `<label class="check"><input type="checkbox" class="mail" data-i="${i}" ${meState.mail[i] ? 'checked' : ''} /> ${t}</label>`).join('')}
           <p class="muted small">메일은 ${c.email || 'kim@example.com'}로 보내요. 작업 이름만 적고 매뉴얼 내용은 넣지 않아요.</p>
-        </div>
+        </div>` : ''}
         <div class="card danger-zone" id="leaveCard">
           <h2>회원 탈퇴</h2>
-          <p class="small">${c.role === 'server_admin' ? '서버 관리자 계정은 탈퇴할 수 없어요. 서버를 다른 사람에게 넘길 때는 그 사람 계정을 먼저 지정해 주세요.' : `탈퇴하면 내 변환 작업 ${jobs}개의 원본 PDF와 만든 자료를 서버에서 바로 지워요. 되돌릴 수 없어요.`}</p>
-          <button class="btn danger" id="leave"${c.role === 'server_admin' ? ' disabled' : ''}>회원 탈퇴</button>
+          <p class="small">${isAdmin() ? '관리자 계정은 탈퇴할 수 없어요.' : '탈퇴하면 내 계정과 학습 기록을 서버에서 바로 지워요. 되돌릴 수 없어요.'}</p>
+          <button class="btn danger" id="leave"${isAdmin() ? ' disabled' : ''}>회원 탈퇴</button>
         </div>
       </main>
       ${meState.leaving ? `
       <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="leaveTitle">
         <div class="modal">
           <h2 id="leaveTitle">정말 탈퇴할까요?</h2>
-          <p class="muted">변환 작업 ${jobs}개와 올린 PDF·만든 자료를 모두 바로 지워요. 받은 파일은 회사에서 보관해 주세요.</p>
+          <p class="muted">내 계정과 학습 기록을 바로 지워요.</p>
           <label>비밀번호 확인<input id="leavePw" type="password" autocomplete="current-password" placeholder="지금 비밀번호" /></label>
           <div class="modal-btns"><button class="btn" id="leaveNo">취소</button><button class="btn danger" id="leaveOk" disabled>탈퇴하기</button></div>
         </div>
@@ -192,7 +194,7 @@ Pages['/me'] = {
     const no = $('leaveNo'); if (no) { no.onclick = () => { meState.leaving = false; re() }; no.focus() }
     document.querySelectorAll('.mail').forEach((b) => (b.onchange = () => { meState.mail[Number(b.dataset.i)] = b.checked }))
     const lp = $('leavePw'); if (lp) lp.oninput = () => { $('leaveOk').disabled = !lp.value }
-    const ok = $('leaveOk'); if (ok) ok.onclick = () => { meState.leaving = false; sessionStorage.clear(); go('/login') }
+    const ok = $('leaveOk'); if (ok) ok.onclick = () => { meState.leaving = false; adminState.members = adminState.members.filter((m) => m.email !== Store.company.email); signupMemo = null; sessionStorage.clear(); go('/login') }
   },
 }
 
