@@ -107,6 +107,9 @@ def run(argv=None):
     except psycopg.Error as exc:
         print(f'DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQLSTATE {exc.sqlstate or "연결 오류"}).',
               file=sys.stderr)
+        # 트리거·제약이 정한 안내 문구(P0001, 23505, 23514)만 덧붙인다. 행 값이 담긴 상세(DETAIL)는 출력하지 않는다.
+        if exc.sqlstate in ('P0001', '23505', '23514') and exc.diag.message_primary:
+            print(exc.diag.message_primary, file=sys.stderr)
     return 2
 
 

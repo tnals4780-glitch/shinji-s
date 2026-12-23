@@ -24,6 +24,11 @@
 | 11 | 사원 번호 형식 | **확인 필요**. TEXT + UNIQUE + 앞자리 0 보존만 적용(자릿수 CHECK 없음) |
 | 12 | 퇴사자 계정 | 운영자 CLI `terminate`가 이용 정지(트리거 자동 처리 없음). 퇴사자의 새 가입은 트리거로 차단 |
 
+2026-12-23 이후 확인한 점:
+- 9번(SQLite 보존만)과 달리, develop에 들어온 백엔드(`back-end/store.py`)가 현재 SQLite(`db/training.py`, `training.sqlite`)를 사용합니다. 이메일 가입·이메일 인증·관리자 승인 방식이라 004 구조와 다릅니다. 다른 팀원 담당, 확인 필요.
+- 12번 보완: 퇴사자 계정을 다시 `active`로 바꾸지 못하게 006(`006_block_terminated_reactivation.sql`) 트리거로 막았습니다.
+- 팀원 요청: 내용 확인(outline) 저장 때 옛 화면이 덮어쓰지 않도록 `manuals.revision`(integer, 기본 0)을 005(`005_manual_revision.sql`)로 추가했습니다. 번호는 서버가 저장할 때 1씩 올립니다(트리거 없음).
+
 초안과 달라진 구현:
 - `content_quizzes` 테이블은 만들지 않았습니다. 퀴즈 전체 정보가 없어서 `quiz_questions`가 `contents`를 바로 참조합니다(초안 3.2의 대안).
 - 종류가 맞는지는 FK `(content_id, content_kind)`로 보장합니다.
@@ -306,17 +311,19 @@ schema_migrations                                      [기존, postgres.py가 �
 7. `services/prototype-api.js`: `saveMail`, `forgot`, `resetInfo`, `resetPassword`, `leave` API. 계정 API는 백엔드 담당과 함께 다시 정해야 함.
 8. 생성 상태 값: 홈 예시 데이터(`waiting/converting/failed/review/making/makefail/preview/ready/downloaded`)와 서버 값(`generating/failed/ready/published`)이 섞여 있음. DB는 서버 값 기준.
 
-## 7. owner에게 물을 질문
+## 7. owner에게 물을 질문 (결정됨)
 
-1. **관리자 ID**: (안 A, 추천) `user_accounts.admin_login_id`로 사원 번호 없이 만든다. (안 B) employees에 관리자용 가짜 사원 번호(예: `ADMIN-0001`)를 등록한다 — 사원 반입과 섞여 비추천. 역할은 `member`·`server_admin` 두 개로 줄이고 기존 admin·educator·learner를 없애도 되는지, 사원이 server_admin을 겸할 수 있는지도 알려 주세요.
-2. **한 번 생성에 콘텐츠 종류가 여러 개인가**: 화면상 한 요청 → 영상+퀴즈(+게임) 묶음으로 보입니다. 맞으면 generations → contents 구조, 한 종류씩이면 generations를 contents에 합칩니다.
-3. **생성 상태 값**: `waiting/generating/ready/failed` + `published_at`으로 저장해도 되는지. 매뉴얼 변환 상태(manuals.status)와 따로 두는 것에 동의하는지.
-4. **이용 결과 저장**: 서버 연결 화면이 퀴즈·게임 점수를 서버로 보냅니다. content_results를 만들지, 오프라인 묶음 CSV만 쓸지. 시청 기록·응답 상세는 만들지 않을 예정입니다.
-5. **관리자 처리 기록**(account_admin_logs)을 만들지.
-6. **내용 확인 데이터**: outline을 jsonb 한 칸으로 둘지(간단) 단계 테이블로 나눌지, review_log(검수기록.csv)와 video_scenes가 필요한지, 게임 카드를 장면과 공유해도 되는지.
-7. **파일 저장소 환경 변수 이름**: 새 `WISYNC_CONTENT_DIR`로 할지 기존 `WISYNC_DATA_DIR`를 쓸지.
-8. 약관 동의·업로드 권한 확인을 저장해야 하는지(현재 설계는 저장 안 함).
-9. **기존 SQLite**: 교육 백엔드(Back_end, 이 저장소에 없음)가 SQLite를 쓰고 있습니다. (a) PostgreSQL로 옮기고 SQLite 파일은 보존만, (b) 당분간 병행, (c) 데이터 이관 스크립트까지 작성 중 무엇으로 할지. 이관한다면 이메일 칼럼 데이터는 버립니다.
-10. **기존 PG 001~003을 적용한 운영 DB가 있는지**: 있으면 004에서 login_id·account_roles·activation_tokens를 지우는 것이 데이터 삭제라 별도 승인이 필요합니다. 없으면 같은 004로 정리합니다.
-11. 사원 번호의 실제 자릿수·허용 문자(현재 규칙 1~64자, 동기화는 `[A-Za-z0-9._-]` 2~40자).
-12. 퇴사 처리된 사원의 기존 계정은 자동으로 `disabled`로 바꿀지(트리거) 운영자 CLI로 할지.
+> 2026-12-23 모두 결정되었습니다. 질문 n번의 결정은 0장 표의 n번을 보세요. 아래는 질문 당시 기록입니다.
+
+1. **[결정됨 → 0장 1번]** **관리자 ID**: (안 A, 추천) `user_accounts.admin_login_id`로 사원 번호 없이 만든다. (안 B) employees에 관리자용 가짜 사원 번호(예: `ADMIN-0001`)를 등록한다 — 사원 반입과 섞여 비추천. 역할은 `member`·`server_admin` 두 개로 줄이고 기존 admin·educator·learner를 없애도 되는지, 사원이 server_admin을 겸할 수 있는지도 알려 주세요.
+2. **[결정됨 → 0장 2번]** **한 번 생성에 콘텐츠 종류가 여러 개인가**: 화면상 한 요청 → 영상+퀴즈(+게임) 묶음으로 보입니다. 맞으면 generations → contents 구조, 한 종류씩이면 generations를 contents에 합칩니다.
+3. **[결정됨 → 0장 3번]** **생성 상태 값**: `waiting/generating/ready/failed` + `published_at`으로 저장해도 되는지. 매뉴얼 변환 상태(manuals.status)와 따로 두는 것에 동의하는지.
+4. **[결정됨 → 0장 4번]** **이용 결과 저장**: 서버 연결 화면이 퀴즈·게임 점수를 서버로 보냅니다. content_results를 만들지, 오프라인 묶음 CSV만 쓸지. 시청 기록·응답 상세는 만들지 않을 예정입니다.
+5. **[결정됨 → 0장 5번]** **관리자 처리 기록**(account_admin_logs)을 만들지.
+6. **[결정됨 → 0장 6번]** **내용 확인 데이터**: outline을 jsonb 한 칸으로 둘지(간단) 단계 테이블로 나눌지, review_log(검수기록.csv)와 video_scenes가 필요한지, 게임 카드를 장면과 공유해도 되는지.
+7. **[결정됨 → 0장 7번]** **파일 저장소 환경 변수 이름**: 새 `WISYNC_CONTENT_DIR`로 할지 기존 `WISYNC_DATA_DIR`를 쓸지.
+8. **[결정됨 → 0장 8번]** 약관 동의·업로드 권한 확인을 저장해야 하는지(현재 설계는 저장 안 함).
+9. **[결정됨 → 0장 9번]** **기존 SQLite**: 교육 백엔드(Back_end, 이 저장소에 없음)가 SQLite를 쓰고 있습니다. (a) PostgreSQL로 옮기고 SQLite 파일은 보존만, (b) 당분간 병행, (c) 데이터 이관 스크립트까지 작성 중 무엇으로 할지. 이관한다면 이메일 칼럼 데이터는 버립니다.
+10. **[결정됨 → 0장 10번]** **기존 PG 001~003을 적용한 운영 DB가 있는지**: 있으면 004에서 login_id·account_roles·activation_tokens를 지우는 것이 데이터 삭제라 별도 승인이 필요합니다. 없으면 같은 004로 정리합니다.
+11. **[결정됨 → 0장 11번]** 사원 번호의 실제 자릿수·허용 문자(현재 규칙 1~64자, 동기화는 `[A-Za-z0-9._-]` 2~40자).
+12. **[결정됨 → 0장 12번]** 퇴사 처리된 사원의 기존 계정은 자동으로 `disabled`로 바꿀지(트리거) 운영자 CLI로 할지.

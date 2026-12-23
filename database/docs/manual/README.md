@@ -1,7 +1,7 @@
-# WI-Sync 데이터베이스 사용 매뉴얼 (PostgreSQL, 마이그레이션 004 기준)
+# WI-Sync 데이터베이스 사용 매뉴얼 (PostgreSQL, 마이그레이션 006 기준)
 
 - 대상: 서버를 설치하고 운영하는 담당자
-- 기준 파일: `database/migrations/postgresql/001`~`004`, `database/rollback/postgresql_004_down.sql`, `database/migrations/postgresql/grants/`
+- 기준 파일: `database/migrations/postgresql/001`~`006`, `database/rollback/postgresql_006_down.sql`, `database/rollback/postgresql_005_down.sql`, `database/rollback/postgresql_004_down.sql`, `database/migrations/postgresql/grants/`
 - 설계 근거: [design-draft.md](../design-draft.md) (2026-12-23 owner 승인)
 - 이 문서의 사원 번호, 이름, 비밀번호, 주소는 모두 **가짜 값**입니다. 실제 값을 문서나 파일에 적지 마세요.
 
@@ -38,7 +38,7 @@
   - 사원은 **사원 번호**로 로그인합니다. 별도 아이디나 이메일 인증은 없습니다.
   - 서버 관리자는 사원 번호가 아닌 **관리자 ID**로 로그인합니다.
 - **파일**: 동영상, 미니게임, 원본 PDF는 서버 폴더에 둡니다. DB에는 그 폴더 안의 **상대 경로**(기준 폴더부터의 경로, 예: `contents/12/lesson.mp4`)만 저장합니다.
-- **이전 SQLite 저장소**(`migrations/sqlite/001`~`012`, `training.sqlite`): PostgreSQL로 옮기기로 했습니다. 파일은 지우거나 고치지 않고 보존만 합니다. 데이터 이관 스크립트는 아직 없습니다.
+- **SQLite 저장소**(`migrations/sqlite/001`~`012`, `db/training.py`, `training.sqlite`): 처음 설계에서는 PostgreSQL로 옮기고 보존만 하기로 했습니다. 하지만 **현재 백엔드(`back-end/store.py`)가 이 SQLite를 사용 중**입니다(이메일 가입 방식이라 이 매뉴얼의 사원 번호 계정과 다릅니다). 다른 팀원 담당이라 **확인 필요**입니다. SQLite 파일은 고치거나 지우지 마세요. 데이터 이관 스크립트는 없습니다.
 
 ## 2. 설치와 환경 설정
 
@@ -93,16 +93,21 @@
 | 이름 | 쓰는 곳 | 예시(가짜 값) |
 | --- | --- | --- |
 | `WISYNC_MIGRATION_DATABASE_URL` | 스키마 소유자. `migrate`, `create-admin` | `host=127.0.0.1 port=5432 dbname=wisync user=wisync_owner` |
-| `DATABASE_URL` | 운영자 CLI, 앱 서버 | `host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator` |
+| `DATABASE_URL` (운영자 창) | 운영자 CLI(`department`, `import`, `reset-password`, `disable` 등) | `host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator` |
+| `DATABASE_URL` (앱 서버) | 앱 서버(가입·로그인·콘텐츠 저장) | `host=127.0.0.1 port=5432 dbname=wisync user=wisync_app` |
 | `WISYNC_CONTENT_DIR` | 앱 서버. 콘텐츠 파일 기준 폴더 | `D:\wisync\content` |
 | `PGPASSWORD` | 비밀번호 (대화형으로 넣지 않을 때만) | 화면 기록에 남지 않게 주의 |
 
-PowerShell에서 현재 창에만 설정하는 예:
+`DATABASE_URL`은 이름은 같지만 **프로그램마다 다른 계정**으로 접속합니다. 운영자 CLI는 `wisync_operator`(운영자 권한), 앱 서버는 `wisync_app`(앱 권한)을 씁니다. 앱 서버를 운영자 계정이나 스키마 소유자 계정으로 띄우지 마세요. 권한이 필요 이상으로 넓어집니다. 앱 서버가 실제로 어떤 변수를 읽는지는 백엔드 담당과 **확인 필요**입니다(현재 백엔드는 PostgreSQL을 쓰지 않습니다).
+
+PowerShell에서 운영자 창(현재 창)에만 설정하는 예:
 
 ```powershell
 $env:WISYNC_MIGRATION_DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_owner'
 $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator'
 ```
+
+앱 서버를 띄우는 창에서는 `$env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_app'`처럼 앱 계정을 넣습니다.
 
 비밀번호는 `%APPDATA%\postgresql\pgpass.conf`(Windows) 또는 `~/.pgpass`에 두면 명령에 적지 않아도 됩니다.
 
@@ -120,6 +125,8 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
    예상 결과: `처리 완료`. 이미 적용한 번호는 건너뛰므로 다시 실행해도 같은 결과입니다.
 
+   적용하지 않은 번호를 **한 트랜잭션**(전부 되거나 전부 취소되는 작업 묶음)으로 적용합니다. 예를 들어 004~006을 함께 적용하다가 006의 사전 검사에서 멈추면 004와 005도 적용되지 않습니다. 이때는 3.4절대로 처리하고 다시 실행합니다.
+
 4. 권한 파일을 스키마 소유자로 실행합니다. `psql`이 없으면 pgAdmin의 Query Tool에서 파일 내용을 실행해도 됩니다.
 
    ```powershell
@@ -130,7 +137,7 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
    예상 결과: 각각 `BEGIN`, `GRANT`(또는 `REVOKE`) 여러 줄, `COMMIT`.
 
-   004 이후에는 `grants/directory.sql`을 다시 실행하지 마세요. 지운 테이블과 칼럼을 가리켜 실패합니다.
+   004 이후에는 `grants/directory.sql`을 다시 실행하지 마세요. 지운 테이블과 칼럼을 가리켜 실패합니다. 005와 006은 새 테이블이 없어 권한 파일을 바꾸지 않았습니다. 005의 새 칼럼 `manuals.revision`은 앱 역할이 이미 가진 `manuals` 표 전체 권한(SELECT, INSERT, UPDATE, DELETE)으로 읽고 쓸 수 있습니다.
 
 5. 확인합니다.
 
@@ -138,7 +145,16 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
    SELECT name FROM wisync.schema_migrations ORDER BY name;
    ```
 
-   예상 결과: `001_employee_directory.sql`부터 `004_accounts_and_contents.sql`까지 4줄.
+   예상 결과: 6줄.
+
+   ```text
+   001_employee_directory.sql
+   002_directory_exchange.sql
+   003_key_names.sql
+   004_accounts_and_contents.sql
+   005_manual_revision.sql
+   006_block_terminated_reactivation.sql
+   ```
 
 004가 기존 데이터에 하는 일:
 
@@ -150,16 +166,43 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 | 기존 계정 | 모두 `member`(일반 사용자). 이전 admin·educator·learner 역할 값은 삭제 |
 | `user_accounts.created_at` | 기존 계정은 004 적용 시각으로 채워짐 |
 
+005가 하는 일: `manuals`에 칼럼 `revision`(정수, 기본값 0, 0 이상)을 하나 더합니다. 기존 행과 권한은 그대로이고 기존 행의 `revision`은 0에서 시작합니다. 자세한 쓰임은 9.1절을 보세요.
+
+006이 하는 일: 데이터는 바꾸지 않습니다. **트리거**(행을 바꿀 때 DB가 자동으로 실행하는 검사) `user_accounts_active_guard`를 추가해, 퇴사한 사원(`employment_status`가 `employed`가 아님)의 계정을 `active`로 바꾸지 못하게 막습니다. CLI `enable`, 앱 서버, SQL 직접 수정 모두 막힙니다. 이용 정지(`disabled`)로 바꾸는 것과 관리자 ID 계정은 막지 않습니다. 사원의 재직 상태만 SQL로 `terminated`로 바꾸면 계정은 `active`로 남으므로, 퇴사 처리는 계정도 함께 정지하는 CLI `terminate`(4장)로만 하세요.
+
 ### 3.2 되돌리기
 
-되돌리기 파일은 `database/rollback/postgresql_004_down.sql`입니다. **무손실이 아닙니다.**
+되돌리기는 **높은 번호부터** 합니다(006 → 005 → 004). 004·005 되돌리기는 더 높은 번호가 남아 있으면 `004 다음 마이그레이션이 적용되어 있습니다.` 또는 `005 다음 마이그레이션이 적용되어 있습니다.`라는 오류로 멈추고 아무것도 바꾸지 않습니다.
 
+| 파일 | 무손실 여부 | 하는 일 |
+| --- | --- | --- |
+| `database/rollback/postgresql_006_down.sql` | 무손실 | 트리거·함수와 006 적용 기록만 지움. 업무 행은 그대로 |
+| `database/rollback/postgresql_005_down.sql` | `revision` 값만 잃음 | `manuals.revision` 칼럼과 005 적용 기록만 지움. 다른 칼럼과 행은 그대로. 다시 적용하면 모든 행이 0에서 시작 |
+| `database/rollback/postgresql_004_down.sql` | **무손실 아님** | 구조를 003으로 되돌림 (아래 주의) |
+
+004 되돌리기 주의:
 - 004 이후 저장한 매뉴얼, 콘텐츠, 점수, 관리자 처리 기록이 지워집니다.
 - 004가 지운 데이터는 돌아오지 않습니다. 계정의 `login_id`는 `account-<번호>`, 역할은 `learner`로 채워집니다.
 - 관리자 ID 계정이 있으면 중단합니다. 003 구조에는 사원 없는 계정을 담을 수 없기 때문입니다.
 
 1. 앱과 예약 작업을 멈추고 11장대로 현재 상태를 백업합니다.
-2. 스키마 소유자로 실행합니다.
+2. 스키마 소유자로 006을 먼저 되돌립니다.
+
+   ```powershell
+   psql -v ON_ERROR_STOP=1 -d wisync -U wisync_owner -f database/rollback/postgresql_006_down.sql
+   ```
+
+   예상 결과: `BEGIN` … `DROP TRIGGER`, `DROP FUNCTION`, `DELETE 1`, `COMMIT`. 006만 되돌릴 때는 여기서 끝납니다. 되돌린 뒤에는 퇴사자 계정도 다시 `active`로 바꿀 수 있으니 주의하세요.
+
+3. 005까지 되돌릴 때 이어서 실행합니다. 앱 서버가 `revision`을 쓰고 있다면 먼저 그 코드도 되돌려야 합니다.
+
+   ```powershell
+   psql -v ON_ERROR_STOP=1 -d wisync -U wisync_owner -f database/rollback/postgresql_005_down.sql
+   ```
+
+   예상 결과: `BEGIN` … `ALTER TABLE`, `DELETE 1`, `COMMIT`.
+
+4. 004까지 되돌릴 때만 이어서 실행합니다.
 
    ```powershell
    psql -v ON_ERROR_STOP=1 -d wisync -U wisync_owner -f database/rollback/postgresql_004_down.sql
@@ -167,17 +210,19 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
    예상 결과: `BEGIN` … `COMMIT`. 오류가 나면 전체가 취소되고 아무것도 바뀌지 않습니다.
 
-3. 이전 코드와 `grants/directory.sql`로 돌아갑니다.
-4. 데이터까지 되돌리려면 11장의 복구 절차로 004 적용 전 백업을 복원합니다.
+5. 004까지 되돌렸다면 이전 코드와 `grants/directory.sql`로 돌아갑니다.
+6. 데이터까지 되돌리려면 11장의 복구 절차로 004 적용 전 백업을 복원합니다.
 
 ### 3.3 시험 (테스트용 PostgreSQL)
 
-1. 시험 전용 클러스터를 만듭니다. **클러스터**는 PostgreSQL 데이터 폴더 하나와 그 서버 프로세스입니다. git에서 제외된 폴더에 만들고 `127.0.0.1`에서만 받게 합니다.
+1. 시험 전용 클러스터를 만듭니다. **클러스터**는 PostgreSQL 데이터 폴더 하나와 그 서버 프로세스입니다. 저장소 밖의 임시 폴더에 만들고, 운영 서버와 겹치지 않는 포트(예: 55433)에서 `127.0.0.1`로만 받게 합니다. trust(비밀번호 없이 접속)는 시험 전용입니다.
 
    ```powershell
-   initdb -D data\pgtest -U wisync_test_owner -A trust -E UTF8 --locale=C
-   pg_ctl -D data\pgtest -o "-p 55433 -c listen_addresses=127.0.0.1" -l data\pgtest.log start
+   initdb -D $env:TEMP\wisync_pgtest -U wisync_test_owner -A trust -E UTF8 --locale=C
+   pg_ctl -D $env:TEMP\wisync_pgtest -o "-p 55433 -c listen_addresses=127.0.0.1" -l $env:TEMP\wisync_pgtest.log start
    ```
+
+   예상 결과: `서버 시작됨`(영문 환경은 `server started`).
 
 2. 시험을 실행합니다. 임시 DB 2개와 역할을 만들고, 끝나면 지웁니다.
 
@@ -186,15 +231,55 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
    .\.venv\Scripts\python.exe -m database.tests.check_postgres_004
    ```
 
-   예상 결과: 항목마다 `[통과]`가 나오고 마지막 줄에 `모두 통과: 48개`가 나옵니다.
+   예상 결과: 항목마다 `[통과]`가 나오고 마지막 줄에 `모두 통과: 71개`가 나옵니다.
 
    시험하는 내용:
-   - 003 → 004 적용, 되돌리기(003 구조와 일치), 재적용
+   - 003 → 004 적용, 005 적용(004 때 넣은 매뉴얼 행은 그대로, `revision`만 0), `revision` 음수·NULL 차단, 저장 번호 올리기
+   - 006 사전 검사(퇴사자인데 active면 멈추고 데이터 그대로), 006 적용
+   - 006이 남아 있을 때 004·005 되돌리기 차단, 006 되돌리기(005 구조와 일치), 005 되돌리기(004 구조와 일치), 004 되돌리기(003 구조와 일치), 재적용
    - 사원 번호 가입, 미등록·이미 가입·퇴사자 차단, 앞자리 0 보존
+   - 퇴사자 계정 정지 해제 차단, 재직자·관리자 ID 정지 해제 허용
    - 세 종류 콘텐츠 저장과 삭제
-   - 권한
+   - 권한(앱·운영자 역할도 퇴사자 계정 재활성화 차단)
 
-3. 운영·개발 DB 주소를 `WISYNC_TEST_POSTGRES_URL`에 넣지 마세요.
+3. 시험이 끝나면 서버를 끄고 임시 폴더를 지웁니다.
+
+   ```powershell
+   pg_ctl -D $env:TEMP\wisync_pgtest stop
+   Remove-Item -Recurse -Force $env:TEMP\wisync_pgtest, $env:TEMP\wisync_pgtest.log
+   ```
+
+4. 운영·개발 DB 주소를 `WISYNC_TEST_POSTGRES_URL`에 넣지 마세요.
+
+### 3.4 006 적용 전 확인: 퇴사자인데 사용 중인 계정
+
+006은 적용하기 전에 "퇴사한 사원인데 계정이 `active`(사용 중)"인 경우가 있는지 확인합니다. 있으면 **데이터를 하나도 바꾸지 않고** 아래 오류로 멈춥니다. 어느 계정을 정지할지는 운영자가 직접 정하도록 일부러 자동 처리하지 않았습니다.
+
+```text
+DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQLSTATE P0001).
+퇴사한 사원의 계정 1개가 아직 사용 중(active)입니다. 먼저 disable 명령으로 정지한 뒤 다시 적용하세요.
+```
+
+1. 해당 계정을 찾습니다(스키마 소유자 또는 운영자 접속).
+
+   ```sql
+   SELECT e.employee_number, a.account_id
+   FROM wisync.user_accounts a JOIN wisync.employees e ON e.employee_id = a.employee_id
+   WHERE a.status = 'active' AND e.employment_status <> 'employed';
+   ```
+
+   예상 결과: 오류에 나온 개수만큼 줄이 나옵니다.
+
+2. 정말 퇴사한 사원인지 사내 절차로 확인합니다. 퇴사가 잘못 기록된 경우는 인사 원본을 먼저 바로잡습니다.
+3. 퇴사가 맞으면 계정마다 이용 정지합니다(세션도 끊깁니다).
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m database.db.directory.cli disable 00012
+   ```
+
+   예상 결과: `처리 완료`
+
+4. 3.1의 3번(`migrate`)을 다시 실행합니다. 예상 결과: `처리 완료`.
 
 ## 4. 사원 디렉터리 CLI
 
@@ -212,13 +297,17 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 | `create-admin <관리자 ID>` | `WISYNC_MIGRATION_DATABASE_URL` | 서버 관리자 ID 생성 (10장) |
 | `reset-password <사원 번호 또는 관리자 ID>` | `DATABASE_URL` | 임시 비밀번호로 초기화 (8장) |
 | `disable <사원 번호 또는 관리자 ID>` | `DATABASE_URL` | 이용 정지, 세션 끊기 |
-| `enable <사원 번호 또는 관리자 ID>` | `DATABASE_URL` | 정지 해제 |
+| `enable <사원 번호 또는 관리자 ID>` | `DATABASE_URL` | 정지 해제. 퇴사자 계정은 해제할 수 없음(006) |
 | `terminate <사원 번호>` | `DATABASE_URL` | 퇴사 처리 + 계정 이용 정지 |
 
 004에서 바뀐 점:
 - `issue`, `issue-admin`, `activate`, `grant` 명령을 없앴습니다(활성화 코드, 별도 아이디, 다중 역할을 쓰지 않음).
 - 사원 CSV의 `login_id` 열과 기업 양식의 `LOGIN_ID`·`로그인ID` 열은 더 이상 받지 않습니다. 이 열이 있으면 머리글 오류가 납니다.
-- `database/db/directory/sync_training.py`(PostgreSQL → SQLite 교육 계정 동기화)는 004 이후 쓰지 않습니다. 삭제된 `account_roles`를 읽기 때문에 실행하면 실패합니다.
+- `database/db/directory/sync_training.py`(PostgreSQL → SQLite 교육 계정 동기화)는 004 이후 실행할 수 없습니다. 삭제된 `account_roles`를 읽고, 이 저장소에 없는 `Back_end` 모듈을 불러옵니다. 파일 정리 여부는 정하지 않았습니다.
+
+005·006에서 바뀐 점:
+- 퇴사한 사원의 계정에 `enable`을 실행하면 `퇴사한 사원의 계정은 다시 사용할 수 없습니다.`라는 오류와 함께 결과 코드 `2`로 끝나고, 계정은 정지 상태 그대로입니다. 재입사한 경우는 인사 원본에서 재직 상태를 먼저 바로잡아야 합니다(재입사 반입은 보류 항목이라 **확인 필요**).
+- DB 오류 중 트리거·제약이 정한 안내 문구(SQLSTATE `P0001`, `23505`, `23514`)는 SQLSTATE 줄 다음에 한 줄 더 표시합니다. 행 값이 담긴 상세 내용(DETAIL)은 표시하지 않습니다.
 
 ## 5. 테이블 트리와 식별키
 
@@ -251,6 +340,7 @@ roles (PK role_code: member, server_admin)
 exchange_installation (PK singleton, UQ company+source_system)
 employee_import_batches (PK import_batch_id)
 └─ exchange_receipt (PK company+source_system+batch_key, UQ import_batch_id)
+                                                            참조: exchange_installation
 schema_migrations (PK name)
 ```
 
@@ -268,7 +358,7 @@ schema_migrations (PK name)
 | user_accounts | admin_login_id | text | UQ. 영문 소문자로 시작하는 3~64자 |
 | user_accounts | role_code | text | FK → roles. 기본 `member`. `server_admin`은 관리자 ID일 때만 |
 | user_accounts | password_hash | text | NN. Argon2id 해시(`$argon2id$`로 시작). 원문 저장 안 함 |
-| user_accounts | status | text | `active` 또는 `disabled` |
+| user_accounts | status | text | `active` 또는 `disabled`. 퇴사자 사원 계정은 `active`로 바꿀 수 없음(006 트리거 `user_accounts_active_guard`) |
 | user_accounts | must_change_password | boolean | 초기화 뒤 첫 로그인에 변경 |
 | user_accounts | created_at, last_login_at | timestamptz | 가입일, 마지막 로그인 |
 | account_admin_logs | action, reason | text | `disable`·`enable`·`password_reset`, 사유 1~100자 |
@@ -276,6 +366,7 @@ schema_migrations (PK name)
 | manuals | source_path, source_filename | text | 원본 PDF 상대 경로, 올린 파일 이름 |
 | manuals | status | text | `waiting`, `converting`, `draft`, `needs_review`, `approved`, `unreadable` |
 | manuals | outline | jsonb | 내용 확인 단계 목록(배열) |
+| manuals | revision | integer | NN, 기본값 0, CHECK 0 이상(`manuals_revision_check`). 내용 확인을 저장할 때마다 서버가 1씩 올리는 번호(005). 기존 행은 0에서 시작 |
 | manuals | downloaded_at, retention_extended | timestamptz, boolean | 7일 보관 기준, 한 번 연장 |
 | generations | status | text | `waiting`(대기), `generating`(생성 중), `ready`(완료), `failed`(실패) |
 | generations | finished_at, published_at | timestamptz | 완료·실패 시각(그 상태일 때만 값), 게시 시각(완료일 때만) |
@@ -303,6 +394,7 @@ schema_migrations (PK name)
 | 홈 | `days_left`, `can_extend` | manuals.created_at, downloaded_at, retention_extended로 계산 |
 | 업로드 `upload.js` | 매뉴얼 이름, 판, 개정일, PDF | manuals.title, version_label, revision_date, source_path |
 | 내용 확인 `review.js`, 직접 수정 `edit.js` | `outline` | manuals.outline |
+| 내용 확인, 직접 수정 (저장 요청의 `revision`) | `revision` | manuals.revision |
 | 미리보기 `preview.js` | course `id`, `status` | generations.generation_id, status (+ published_at → `published`) |
 | 미리보기 | 영상, 재생 시간, 장면 자막 | content_videos.file_path, duration_seconds, video_scenes |
 | 미리보기, 작업자 화면 | 퀴즈 `prompt`, `choices`, 정답, `explanation` | quiz_questions.prompt, quiz_choices.label·is_correct, quiz_questions.explanation |
@@ -345,6 +437,8 @@ DB에 저장하지 않는 것:
    예상 결과: `"status": "applied"`, `"batch_id": <번호>`
 
 ### 7.2 회원가입 (사원 본인, 화면)
+
+> 현재 develop의 화면(`signup.js`)과 백엔드(`back-end/auth.py`)는 이메일 가입·이메일 인증·관리자 승인 방식이라 아래 절차와 다릅니다. 다른 팀원 담당, 확인 필요.
 
 1. 사원이 사원 번호와 비밀번호(영문+숫자 12자 이상)를 입력합니다. 이름은 확인하지 않습니다.
 2. 서버가 `employees`에서 사원 번호를 그대로(앞자리 0 포함) 찾습니다. 그다음 `INSERT INTO wisync.user_accounts(employee_id, password_hash)`를 실행합니다.
@@ -407,6 +501,23 @@ INSERT INTO wisync.quiz_choices(question_id, choice_no, label, is_correct)
 VALUES (40, 1, '가', false), (40, 2, '나', true);
 UPDATE wisync.generations SET status='ready', finished_at=now() WHERE generation_id=7;
 ```
+
+### 9.1 내용 확인 저장 번호 (`manuals.revision`)
+
+두 사람이 같은 매뉴얼을 동시에 고칠 때, 나중에 저장한 옛 화면이 먼저 저장한 내용을 덮어쓰지 않게 하는 번호입니다. DB 트리거는 없고 **서버가 저장할 때 1씩 올립니다.**
+
+1. 화면이 매뉴얼을 읽을 때 `revision`도 함께 받습니다(예: 3).
+2. 저장할 때 화면이 받은 번호를 같이 보냅니다. 서버는 번호가 같을 때만 저장하고 번호를 올립니다.
+
+   ```sql
+   UPDATE wisync.manuals SET outline = '[...]'::jsonb, revision = revision + 1
+   WHERE manual_id = 1 AND revision = 3
+   RETURNING revision;
+   ```
+
+   예상 결과: 한 줄(`4`). 다른 창이 먼저 저장해 번호가 바뀌었으면 0줄이 나옵니다. 이때 서버는 저장하지 않고 화면에 다시 불러오라고 알립니다(현재 백엔드 `back-end/reviews.py`는 409 응답, 다른 팀원 담당).
+
+3. 기존 매뉴얼은 005를 적용할 때 모두 0에서 시작합니다. 번호는 0 이상만 들어갑니다.
 
 ## 10. 관리자 ID 생성 절차
 
@@ -493,5 +604,9 @@ DB에는 파일 경로만 있으므로 **DB와 `WISYNC_CONTENT_DIR` 폴더를 �
 | SQLSTATE 42501 permission denied | 권한 파일 미실행 또는 다른 접속 계정 | 3.1의 4번 실행, 접속 변수 확인 |
 | `CSV 헤더를 양식과 맞추고 ...` | `login_id` 등 추가 열 | 004부터 `login_id` 열 삭제 |
 | 되돌리기 중 `관리자 ID 계정이 있어 되돌릴 수 없습니다.` | 003 구조에 담을 수 없음 | 백업 후 해당 계정을 정리하거나 백업 복원(11.2) |
-| `sync_training` 실행 실패(`account_roles` 없음) | 004 이후 쓰지 않는 도구 | 실행하지 않음 |
+| `퇴사한 사원의 계정은 다시 사용할 수 없습니다.` (SQLSTATE 23514) | 퇴사자 계정에 `enable` 또는 `active`로 수정 (006) | 정지 상태로 둡니다. 퇴사 기록이 잘못됐다면 인사 원본을 먼저 바로잡습니다 |
+| `퇴사한 사원의 계정 N개가 아직 사용 중(active)입니다. ...` (SQLSTATE P0001) | 006 적용 전 검사. 아무것도 적용되지 않음 | 3.4절대로 정지한 뒤 `migrate` 다시 실행 |
+| 되돌리기 중 `004 다음 마이그레이션이 적용되어 있습니다.` / `005 다음 마이그레이션이 적용되어 있습니다.` | 더 높은 번호가 남아 있음 | 3.2절대로 006 → 005 → 004 순서로 실행 |
+| 되돌리기 중 `005가 적용되지 않은 DB입니다.` / `006이 적용되지 않은 DB입니다.` | 이미 되돌렸거나 미적용 | `SELECT name FROM wisync.schema_migrations`로 확인 |
+| `sync_training` 실행 실패(`account_roles` 없음, `Back_end` 없음) | 004 이후 실행할 수 없는 도구 | 실행하지 않음. 정리 여부 미정 |
 | 파일 경로 CHECK 위반 | 절대 경로나 `..` | 기준 폴더부터의 상대 경로로 저장 |

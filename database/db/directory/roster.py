@@ -13,7 +13,6 @@ from pathlib import Path
 from .postgres import DirectoryError
 
 REQUIRED = {'employee_number', 'department_code', 'name'}
-OPTIONAL = set()
 MAX_BYTES = 5_000_000
 MAX_ROWS = 10_000
 LIMITS = (('employee_number', 64), ('department_code', 64), ('name', 120))
@@ -28,7 +27,7 @@ def read_csv(path):
         reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''), strict=True)
         header = reader.fieldnames or []
         if (len(header) != len(set(header)) or not REQUIRED <= set(header)
-                or set(header) - (REQUIRED | OPTIONAL)):
+                or set(header) - REQUIRED):
             raise DirectoryError('CSV 헤더를 양식과 맞추고 비밀번호 등 추가 열을 제거하세요.')
         entries = []
         for values in reader:
