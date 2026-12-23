@@ -1,0 +1,2 @@
+# 적용한 마이그레이션은 SHA-256으로 고정하므로 줄바꿈 변환을 끈다 (docs/EMPLOYEE_DIRECTORY.md)
+migrations/postgresql/*.sql -text

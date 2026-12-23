@@ -6,7 +6,14 @@
 > - Python 명령(`python -m database.db.directory.cli` 등)은 저장소 최상위 폴더(`database/`의 상위)에서 실행합니다. 필요한 패키지는 `pip install -r database/requirements.txt`입니다.
 > - `db/directory/sync_training.py`는 원본 저장소의 `Back_end`(비밀번호 해시)가 있어야 동작합니다.
 
-담당 브랜치: `database` / 담당자: (이름을 적어 주세요)
+담당 브랜치: `DB` / 담당자: (이름을 적어 주세요)
+
+> **PostgreSQL 004 (2026-12-23, 미커밋)**
+> - 사원 번호 가입 계정과 콘텐츠(동영상·미니게임·퀴즈) 저장 테이블을 추가했습니다.
+> - 사용법은 [매뉴얼](docs/manual/README.md), 변경 내용은 [changelog](docs/changelog.md)를 보세요.
+> - 004는 기존 칼럼과 테이블을 지웁니다. 운영 DB에 적용하기 전 데이터 백업과 별도 승인이 필요합니다.
+> - 004 이후 `sync_training`과 `grants/directory.sql`은 쓰지 않습니다.
+> - 아래 SQLite·교육 계정 동기화 설명은 004 이전 기록이며, SQLite 파일은 보존만 합니다.
 
 | 폴더 | 내용 |
 | --- | --- |
