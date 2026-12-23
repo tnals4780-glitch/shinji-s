@@ -1,0 +1,317 @@
+// CVT_EDIT_01 직접 수정: 자동으로 만든 정리 내용·영상·퀴즈를 사람이 직접 고친다
+// 내용 확인의 "전체 내용 보기·수정"과 미리보기의 "수정"에서 들어온다.
+// 맨 위 탭은 그대로 두고, 아래 목록·수정 칸만 바꿔 그린다(화면 전체를 다시 열지 않음).
+// 고친 값은 저장 버튼 없이 뒤에서 자동 저장하고, 영상 자막을 고치면 그 장면 음성을 뒤에서 다시 만든다.
+let editState = { tab: 'quiz', sel: 0, dirty: false, saved: '10:20', voice: '' }
+
+function editLower() {
+  const s = editState
+  const field = (label, value, id = '') => `<label>${label}<input ${id ? `id="${id}"` : ''} value="${value}" /></label>`
+  let list = []
+  let editor = ''
+  if (s.tab === 'quiz') {
+    list = QUIZ.map((q, i) => `${i + 1}. ${q.q}`)
+    const q = QUIZ[s.sel]
+    editor = `
+      ${field('문제', q.q)}
+      <div class="label-s">보기 (정답 하나를 고르세요)</div>
+      ${q.opts.map((o) => `
+        <div class="opt-row"><input type="radio" name="ans" ${o === q.a ? 'checked' : ''} aria-label="정답" /><input value="${o}" aria-label="보기" /><button class="x" aria-label="보기 삭제">✕</button></div>`).join('')}
+      <button class="link left">+ 보기 추가</button>
+      ${field('해설', q.why)}
+      <div class="row-between src"><span class="small">원문 근거: 부스바 체결 ${q.step} · 3쪽 표</span><button class="link">원문 보기</button></div>`
+  } else if (s.tab === 'game') {
+    list = GAMES.map((g, i) => `${i + 1}게임 · ${g.title}`)
+    const g = GAMES[s.sel]
+    editor = `
+      ${field('게임 이름', g.title)}
+      <div class="label-s">바 이름·사진·정답 순서 (위에서부터 정답 순서)</div>
+      ${g.bars.map((b, i) => `
+        <div class="opt-row"><span class="num">${i + 1}</span>${ph('사진', 'mini')}<input value="${b}" aria-label="바 이름" /><button class="x" aria-label="위로">↑</button><button class="x" aria-label="아래로">↓</button></div>`).join('')}
+      <button class="link left">+ 바 추가</button>`
+  } else if (s.tab === 'video') {
+    list = VIDEO_STEPS.map((v) => v.name)
+    const v = VIDEO_STEPS[s.sel]
+    editor = `
+      <div class="video small-video"><span class="marker">①</span><span class="muted">장면 미리보기</span></div>
+      ${field('자막 (고치면 이 장면 음성만 다시 만듦)', v.caption)}
+      ${field('정보 카드 문구', '토크 40 N·m · 토크 렌치 · M10 볼트 4개')}
+      <div class="voice-state small" id="voice">${s.voice === 'make' ? '<span class="spin"></span> 이 장면 음성을 다시 만드는 중이에요. 다른 내용을 계속 고쳐도 돼요.' : s.voice === 'done' ? '✓ 이 장면 음성을 새로 만들었어요.' : '<span class="muted">자막을 고치면 이 장면 음성만 뒤에서 다시 만들어요.</span>'}</div>`
+  } else {
+    list = VIDEO_STEPS.map((v) => v.name)
+    const v = VIDEO_STEPS[s.sel]
+    editor = `
+      ${field('단계 이름', v.name)}
+      ${field('작업 내용', v.caption)}
+      ${field('수치·공구·부품', '40 N·m · 토크 렌치 · M10 볼트')}
+      <p class="muted small">문제없다고 본 항목도 여기서 고칠 수 있어요.</p>`
+  }
+  return `
+    <ul class="review-list">
+      ${list.map((t, i) => `<li><button class="item ${i === s.sel ? 'sel' : ''}" data-i="${i}">${t}</button></li>`).join('')}
+      ${s.tab === 'quiz' ? '<li><button class="link left">+ 문제 추가</button></li><li class="muted small qset">사후 5 · 사전 5 · 다시 풀기 5 (교육영상마다 15문항, 이보다 적게 지울 수 없음)</li>' : ''}
+    </ul>
+    <section class="card side" id="editor">
+      ${editor}
+      ${s.dirty ? EDIT_WARN : ''}
+      <div class="grow"></div>
+      <div class="row-between">
+        <span class="muted small">고친 내용은 바로 자동 저장돼요.</span>
+        <button class="btn" id="undo">↶ 되돌리기</button>
+      </div>
+    </section>`
+}
+
+const EDIT_WARN = '<div class="notice orange small" id="warn">원문 근거와 다른 값이에요. 저장은 됐고, 원문 보기로 근거를 확인해 주세요. 다운로드 전 자동 점검에서 다시 확인해요.</div>'
+const editTime = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
+let saveTimer = null
+let voiceTimer = null
+
+// 저장 상태 표시: 저장 중… → 저장됨
+function setSave(state) {
+  const el = document.getElementById('saveState')
+  if (!el) return
+  el.className = 'save-state small ' + state
+  el.innerHTML = state === 'saving' ? '<span class="spin"></span> 저장 중…' : `✓ 모두 저장됨 · ${editState.saved}`
+}
+
+// 아래 칸만 다시 그리고 이벤트를 붙인다
+function drawLower() {
+  const s = editState
+  const box = document.getElementById('editLower')
+  if (!box) return
+  box.innerHTML = editLower()
+  box.querySelectorAll('.item').forEach((b) => (b.onclick = () => { s.sel = Number(b.dataset.i); s.dirty = false; s.voice = ''; drawLower() }))
+  box.querySelectorAll('#editor input').forEach((el) => (el.oninput = el.onchange = () => {
+    if (!s.dirty) { s.dirty = true; document.querySelector('#editor .grow').insertAdjacentHTML('beforebegin', EDIT_WARN) }
+    setSave('saving')
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => { s.saved = editTime(); setSave('saved') }, 900)
+    if (s.tab === 'video' && el.closest('label') && el.closest('label').textContent.includes('자막')) {
+      s.voice = 'make'
+      const v = document.getElementById('voice')
+      if (v) v.innerHTML = '<span class="spin"></span> 이 장면 음성을 다시 만드는 중이에요. 다른 내용을 계속 고쳐도 돼요.'
+      clearTimeout(voiceTimer)
+      voiceTimer = setTimeout(() => { s.voice = 'done'; const v2 = document.getElementById('voice'); if (v2) v2.innerHTML = '✓ 이 장면 음성을 새로 만들었어요.' }, 3000)
+    }
+  }))
+  document.getElementById('undo').onclick = () => { s.dirty = false; s.voice = ''; drawLower(); setSave('saving'); setTimeout(() => { s.saved = editTime(); setSave('saved') }, 600) }
+}
+
+Pages['/edit'] = {
+  title: '직접 수정',
+  render() {
+    const s = editState
+    const tabs = [['text', '정리 내용'], ['video', '교육영상'], ['game', '미니게임'], ['quiz', '퀴즈']].filter(([id]) => SHOW_GAME || id !== 'game')
+    return `
+      ${header()}
+      <main class="page">
+        ${steps(s.tab === 'text' ? 1 : 2)}
+        <div class="title-row">
+          <div>
+            <h1>직접 수정</h1>
+            <p class="sub">자동으로 만든 내용을 직접 고쳐요. 고친 내용은 바로 자동 저장되고, 원문 근거와 다르면 알려 드려요.</p>
+          </div>
+          <a href="#/${s.tab === 'text' ? 'review' : 'preview'}" class="btn">‹ ${s.tab === 'text' ? '내용 확인' : '미리보기'}로 돌아가기</a>
+        </div>
+        <div class="tabs-row">
+          <div class="tabs">${tabs.map(([id, label]) => `<button class="${s.tab === id ? 'on' : ''}" data-tab="${id}">${label}</button>`).join('')}</div>
+          <span class="save-state small saved" id="saveState">✓ 모두 저장됨 · ${s.saved}</span>
+        </div>
+        <div class="edit" id="editLower"></div>
+      </main>`
+  },
+  mount() {
+    bindLogout()
+    const s = editState
+    // 탭을 눌러도 화면 전체가 아니라 아래 칸만 바꾼다
+    document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => {
+      s.tab = b.dataset.tab; s.sel = 0; s.dirty = false; s.voice = ''
+      document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b))
+      drawLower()
+    }))
+    drawLower()
+  },
+}
+
+if (LIVE) {
+  let draft = null
+  let selected = 0
+  let message = ''
+  let mismatch = null // 원문과 다른 값 확정을 기다리는 중: { list, run }
+  const blank = () => ({title: '', detail: '', locator: '', quote: '', ordered: false, issues: []})
+
+  Pages['/edit'] = {
+    title: '작업 단계 수정',
+    render() {
+      const doc = reviewState.doc
+      if (!doc || doc.id !== Store.job?.id) return loadingReview()
+      if (!draft || draft.id !== doc.id || draft.revision !== doc.revision) {
+        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline) }
+        selected = 0
+        message = ''
+        mismatch = null
+      }
+      // 미리보기의 "고치러 가기"에서 오면 그 단계를 바로 연다
+      if (editState.step) { selected = Math.min(editState.step, draft.outline.length) - 1; editState.step = 0 }
+      const held = heldSteps(draft.outline)
+      const step = draft.outline[selected]
+      const photoChoices = doc.assets || []
+      const selectedPhoto = photoChoices.find(asset => asset.name === step?.image)
+      const photoFinding = selectedPhoto?.vision
+      const regions = (photoFinding?.regions || []).filter(region => Array.isArray(region) &&
+        region.length === 4 && region.every(value => Number.isFinite(value) && value >= 0 && value <= 1))
+      return `${header()}<main class="page"><h1>전체 내용 보기·수정</h1>
+        <p class="sub">${esc(doc.process)} · ${esc(doc.version)}</p>
+        <div class="two-col">
+          <section class="card form"><label>작업 단계<select id="step-select">
+            ${draft.outline.map((entry,i)=>`<option value="${i}" ${i===selected?'selected':''}>${i+1}. ${esc(entry.title || '새 단계')}</option>`).join('')}
+          </select></label><button class="btn" type="button" id="append-step">단계 추가</button>
+            ${step ? `<form id="step-editor" class="form">
+              <label>작업 제목<input name="title" maxlength="180" value="${esc(step.title)}" required></label>
+              <label>작업 설명<textarea name="detail" maxlength="1600" required>${esc(step.detail)}</textarea></label>
+              <label>원문 위치<select name="locator" required><option value="">원문 위치 선택</option>
+                ${doc.sections.map(section => `<option value="${esc(section.locator)}" ${step.locator===section.locator?'selected':''}>${esc(section.locator)}</option>`).join('')}
+              </select></label>
+              <label>원문 근거<textarea name="quote" maxlength="16000" required>${esc(step.quote)}</textarea></label>
+              <label>작업 단계 이미지<select name="image">
+                <option value="">사진 연결 안 함</option>
+                ${photoChoices.map(asset => `<option value="${esc(asset.name)}" ${step.image === asset.name ? 'selected' : ''}>${esc(asset.locator)} · ${esc(asset.name)}</option>`).join('')}
+              </select></label>
+              <label><input name="ordered" type="checkbox" ${step.ordered?'checked':''}> 작업 순서를 확인했습니다</label>
+              ${step.issues.length ? `<p class="notice orange">${step.issues.map((issue) => esc(issue) + (step.holds?.[issue] ? ` <b>(보류 중 · 사유: ${esc(step.holds[issue])})</b>` : '')).join('<br>')}</p>
+                <label><input name="resolved" type="checkbox"> 원문과 대조해 확인 항목을 해결했습니다</label>` : ''}
+              ${Object.entries(step.confirmed || {}).map(([value, why]) => `<p class="notice blue small">원문과 다르지만 확정한 값: <b>${esc(value)}</b> · 사유: ${esc(why)}</p>`).join('')}
+              <button class="btn primary" type="submit">검토 저장</button>
+              <button class="btn" type="button" id="rebuild">승인하고 ${MADE_ITEMS} 다시 만들기</button>
+              <p class="muted small">${MADE_ITEMS}는 승인한 작업 단계와 똑같이 만들어요. 내용을 바꾸려면 여기서 단계를 고친 뒤 다시 만들어 주세요.</p>
+              ${held.length ? `<p class="notice orange small">보류한 단계 ${held.length}개는 빼고 만들어요: ${held.map(({ step: st, no }) => `${no}단계 ${esc(st.title)}`).join(', ')}${numericHeld(draft.outline) ? '<br>수치 항목이 있어서, 확인하기 전에는 게시하거나 다운로드할 수 없어요.' : ''}</p>` : ''}
+             </form>` : ''}
+            ${mismatch ? confirmBox(mismatch.list) : ''}
+            <p id="edit-message" role="status">${esc(message)}</p>
+          </section>
+          <section class="card"><h2>원문</h2>
+            <pre id="step-source">${esc(doc.sections.find(section => section.locator === step?.locator)?.text)}</pre>
+            <h2>연결 이미지</h2>
+            ${selectedPhoto ? `<div class="vision-image"><img class="page-image" src="${Api.photo(doc.id, selectedPhoto.name)}" alt="작업지침서 연결 이미지">
+              <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="표시 위치 후보">
+                ${regions.map(([x,y,w,h], i) => `<rect x="${x*1000}" y="${y*1000}" width="${w*1000}" height="${h*1000}" class="${step.roi && step.roi.every((value,j)=>value===regions[i][j])?'selected':''}"/><text x="${x*1000}" y="${Math.max(20,y*1000)}">${i+1}</text>`).join('')}
+              </svg></div>
+              <p class="muted">${esc(selectedPhoto.locator)} · 담당자가 작업 위치를 확인하세요.</p>` : '<p>연결된 사진이 없습니다.</p>'}
+            ${photoFinding?.status === 'review' ? `<div class="notice blue small"><strong>Vision 검수 초안</strong>
+              <p>${photoFinding.image_kind === 'uncertain' ? '유형 확인 필요' : photoFinding.has_photo ? (photoFinding.has_diagram ? '현장 사진 · 도면/CAD' : '현장 사진') : photoFinding.has_diagram ? '도면/CAD' : '기타 이미지'}</p>
+              <p>${esc(photoFinding.description)}</p>
+              <p>원문 일치 표기: ${esc((photoFinding.verified_labels || []).join(', ') || '확인 필요')}</p></div>` :
+              photoFinding?.status === 'unavailable' ? '<p>Vision 자동 검수를 완료하지 못했습니다. 이미지를 직접 확인하세요.</p>' : ''}
+            ${regions.map((_, index) => `<button type="button" class="btn" data-region="${index}">표시 위치 ${index+1}</button>`).join('')}
+          </section>
+        </div><a class="btn" href="#/review">내용 확인으로 돌아가기</a></main>`
+    },
+    mount() {
+      bindLogout()
+      const doc = reviewState.doc
+      if (!doc || doc.id !== Store.job?.id) {
+        if (!Store.job?.id) return go('/home')
+        Api.manual(Store.job.id).then(value => {
+          if (location.hash !== '#/edit') return
+          reviewState = { ...freshReview(), doc: value }
+          render()
+        }).catch(showReviewError)
+        return
+      }
+      const form = document.getElementById('step-editor')
+      function updateDraft() {
+        if (!form) return
+        const data = new FormData(form)
+        const step = draft.outline[selected]
+        for (const name of ['title','detail','locator','quote']) step[name] = data.get(name)
+        if (step.image !== data.get('image')) {
+          step.image = data.get('image') || ''
+          step.roi = null
+        }
+        step.ordered = data.has('ordered')
+        if (data.has('resolved')) { step.issues = []; step.holds = {} }
+      }
+      document.getElementById('step-select').onchange = event => {
+        updateDraft()
+        mismatch = null
+        selected = Number(event.target.value)
+        render()
+      }
+      document.getElementById('append-step').onclick = () => {
+        updateDraft()
+        mismatch = null
+        selected = draft.outline.length ? selected + 1 : 0
+        draft.outline.splice(selected, 0, blank())
+        render()
+      }
+      if (!form) return
+      form.elements.image.onchange = () => { updateDraft(); render() }
+      document.querySelectorAll('[data-region]').forEach(button => {
+        button.onclick = () => {
+          updateDraft()
+          const step = draft.outline[selected]
+          const asset = doc.assets.find(asset => asset.name === step.image)
+          step.roi = asset?.vision?.regions?.[Number(button.dataset.region)] || null
+          message = step.roi ? '후보 위치를 선택했습니다. 원문 확인 후 검토 저장을 누르세요.' : ''
+          render()
+        }
+      })
+      form.elements.locator.onchange = () => {
+        document.getElementById('step-source').textContent =
+          doc.sections.find(section => section.locator === form.elements.locator.value)?.text || ''
+      }
+      // 저장하고 화면의 초안을 서버 값으로 맞춘다 (보던 단계는 그대로)
+      const keep = (saved) => {
+        reviewState = { ...freshReview(), doc: saved }
+        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline) }
+        selected = Math.min(selected, draft.outline.length - 1)
+      }
+      const fail = (err, run) => {
+        mismatch = isMismatch(err) ? { list: err.mismatches, run } : null
+        message = mismatch ? '' : friendlyError(err.message)
+      }
+      const show = () => {
+        if (location.hash !== '#/edit') return
+        render()
+        if (mismatch) document.getElementById('confirmTitle')?.focus()
+      }
+      // 고친 단계를 저장·승인하고 콘텐츠를 새로 만든다 (2026-12-21 결정: 직접 수정은 단계 고치고 다시 만들기)
+      document.getElementById('rebuild').onclick = async event => {
+        updateDraft()
+        event.target.disabled = true
+        await rebuild()
+      }
+      async function rebuild() {
+        mismatch = null
+        try {
+          keep(await Api.review(doc.id, draft.outline, draft.revision))
+          keep(await Api.review(doc.id, draft.outline, draft.revision, true, heldSteps(draft.outline).length > 0))
+          await Api.generate(doc.id)
+          previewState = freshPreview()
+          return go('/preview')
+        } catch (err) { fail(err, rebuild) }
+        show()
+      }
+      form.onsubmit = async event => {
+        event.preventDefault()
+        updateDraft()
+        event.submitter.disabled = true
+        await save()
+      }
+      async function save() {
+        mismatch = null
+        try {
+          keep(await Api.review(doc.id, draft.outline, draft.revision))
+          message = '검토 내용을 저장했습니다.'
+        } catch (err) { fail(err, save) }
+        show()
+      }
+      if (mismatch) {
+        const run = mismatch.run
+        bindConfirm(mismatch.list, draft.outline, (steps) => { updateDraft(); steps.forEach((st, i) => { draft.outline[i].confirmed = st.confirmed }); run() },
+          () => { mismatch = null; render() })
+      }
+    },
+  }
+}
