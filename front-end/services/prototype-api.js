@@ -1,7 +1,7 @@
 // 시제품 ↔ 백엔드(FastAPI) 연결
 // - 서버 주소(http://…/assets/pages/prototype/)로 열면 실제 API(/api/…)를 쓴다.
 // - index.html을 더블클릭(file://)하면 예전처럼 가짜 데이터로만 움직인다. 슬라이드 캡처도 이 방식.
-// 요청·응답 형식은 PM/docs/WEB_API.md, 실제 구현은 Back_end/app/api/training.py 기준.
+// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py. 나머지 API는 다음 단계에서 만든다.
 
 const LIVE = location.protocol === 'http:' || location.protocol === 'https:'
 
@@ -32,6 +32,16 @@ const Api = {
 
   login: (username, password, new_password) => Api.call('/login', { method: 'POST', data: { username, password, new_password } }),
   session: () => Api.call('/session'),
+  // 첫 관리자 만들기 (관리자가 한 명도 없을 때만). code는 서버 창에 나온 주소에 들어 있다
+  setupNeeded: () => Api.call('/setup'),
+  setup: (data) => Api.call('/setup', { method: 'POST', data }),
+  // 회원가입과 이메일 인증. mail_server가 false면 메일 대신 서버 창과 outbox.log에 링크가 남는다
+  signup: (data) => Api.call('/signup', { method: 'POST', data }),
+  verify: (token) => Api.call('/signup/verify', { method: 'POST', data: { token } }),
+  resendVerify: (data) => Api.call('/signup/resend', { method: 'POST', data }),
+  // 직원 관리. action: ok 승인 · no 거절 · stop 정지 · open 정지 해제
+  members: () => Api.call('/members'),
+  memberAction: (email, action, reason) => Api.call('/members/action', { method: 'POST', data: { email, action, reason } }),
   logout: () => Api.call('/logout', { method: 'POST' }).catch(() => {}),
   changePassword: (current, next) => Api.call('/me/password', { method: 'POST', data: { current, new: next } }),
   me: () => Api.call('/me'),
@@ -109,7 +119,7 @@ function manualLabel(m) {
   return m.status === 'waiting' ? `${label} · ${m.ahead ? `앞 순서 ${m.ahead}개` : '다음 차례'}` : label
 }
 
-// 보류하면 다운로드가 막히는 수치 항목인지. 서버(Back_end/app/reviews/holds.py의 NUMERIC)와 같은 낱말을 쓴다.
+// 보류하면 게시가 막히는 수치 항목인지. 서버(Back_end/app/reviews/holds.py의 NUMERIC)와 같은 낱말을 쓴다.
 const NUMERIC_ITEM = /토크|규격|치수|길이|온도|압력|수치|단위|N·m|(?<![a-z])mm(?![a-z])|(?<![a-z])M\d/i
 const heldSteps = (outline) => outline.map((step, i) => ({ step, no: i + 1 })).filter(({ step }) => Object.keys(step.holds || {}).length)
 const numericHeld = (outline) => heldSteps(outline).some(({ step }) => Object.keys(step.holds).some((issue) => NUMERIC_ITEM.test(`${step.title} ${issue}`)))

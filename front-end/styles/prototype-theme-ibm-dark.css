@@ -96,3 +96,4 @@
 [data-theme="dark"] .big-icon.warn { color: #161616; }
 [data-theme="dark"] .learn-steps .done { color: #d0e2ff; }
 [data-theme="dark"] .learn-steps .now { color: #fff; }
+[data-theme="dark"] .topbar a.me:hover { color: #78a9ff; }

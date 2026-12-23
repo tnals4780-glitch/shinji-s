@@ -1,5 +1,9 @@
 # 사원 디렉터리와 기업별 사원 파일 반입
 
+> **2026-12-23 마이그레이션 004 이후 달라진 점**
+> - 로그인 ID는 사원 번호입니다. `login_id`, 활성화 코드, `issue`·`activate`·`grant` 명령, `sync_training`, `grants/directory.sql`은 004 이전 DB에만 해당합니다.
+> - 004 이후 사용법은 [매뉴얼](manual/README.md)을 따르세요. 사원 반입(`department`, `import`, `exchange`)은 `login_id` 열이 없어진 것 말고는 같습니다.
+
 PostgreSQL에 사원·부서·계정을 두고, 기업마다 다른 인사 시스템 파일(CSV·JSON)을 하나의 표준 형식으로 바꿔 반입합니다. WI-sync 저장소 통합 작업본(2026-12-21, 미커밋)의 사원 모듈을 New_shingi 구조에 맞게 옮긴 것입니다.
 
 ## 현재 범위와 제한
