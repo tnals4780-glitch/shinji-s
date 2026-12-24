@@ -17,8 +17,8 @@ from .roster import MAX_BYTES, MAX_ROWS, REQUIRED, apply_plan, make_plan
 
 # 기업 프로필별 원본 열 이름 → 표준 열 이름
 PROFILES = {
-    'A': {'EMP_NO': 'employee_number', 'DEPT_CD': 'department_code', 'EMP_NM': 'name', 'LOGIN_ID': 'login_id'},
-    'B': {'사번': 'employee_number', '부서코드': 'department_code', '성명': 'name', '로그인ID': 'login_id'},
+    'A': {'EMP_NO': 'employee_number', 'DEPT_CD': 'department_code', 'EMP_NM': 'name'},
+    'B': {'사번': 'employee_number', '부서코드': 'department_code', '성명': 'name'},
 }
 VERSIONS = {'1'}
 BATCH_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
@@ -113,7 +113,7 @@ def exchange(db, filename, batch, *, version, approval=None):
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         else:
             db.execute("SET LOCAL lock_timeout='5s'")
-            db.execute('''LOCK TABLE wisync.departments, wisync.employees, wisync.user_accounts
+            db.execute('''LOCK TABLE wisync.departments, wisync.employees
                           IN SHARE ROW EXCLUSIVE MODE''')
         cfg = db.execute('''SELECT singleton, company, source_system, profile, inbox, employee_width, department_width
                              FROM wisync.exchange_installation''').fetchone()

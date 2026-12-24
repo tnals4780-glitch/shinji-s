@@ -1,6 +1,7 @@
 """표준 양식 사원 명단 CSV를 미리보기로 검수한 뒤 한 트랜잭션에서 반영합니다.
 
-표준 양식 머리글: employee_number, department_code, name, login_id(선택)
+표준 양식 머리글: employee_number, department_code, name
+(004부터 로그인 ID는 사원 번호이므로 login_id 열은 받지 않습니다.)
 """
 import csv
 import hashlib
@@ -9,11 +10,9 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from .accounts import normalize_login
 from .postgres import DirectoryError
 
 REQUIRED = {'employee_number', 'department_code', 'name'}
-OPTIONAL = {'login_id'}
 MAX_BYTES = 5_000_000
 MAX_ROWS = 10_000
 LIMITS = (('employee_number', 64), ('department_code', 64), ('name', 120))
@@ -28,7 +27,7 @@ def read_csv(path):
         reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''), strict=True)
         header = reader.fieldnames or []
         if (len(header) != len(set(header)) or not REQUIRED <= set(header)
-                or set(header) - (REQUIRED | OPTIONAL)):
+                or set(header) - REQUIRED):
             raise DirectoryError('CSV 헤더를 양식과 맞추고 비밀번호 등 추가 열을 제거하세요.')
         entries = []
         for values in reader:
@@ -52,24 +51,12 @@ def make_plan(db, entries, employee_width, department_width):
         'SELECT department_id, code, active FROM wisync.departments WHERE code = ANY(%s)',
         ([data['department_code'] for data in valid],))}
     employees = {row['employee_number']: row for row in db.execute(
-        '''SELECT e.employee_id, e.employee_number, e.name, e.department_id, a.login_id
-           FROM wisync.employees e LEFT JOIN wisync.user_accounts a ON a.employee_id=e.employee_id
-           WHERE e.employee_number = ANY(%s)''',
+        '''SELECT employee_id, employee_number, name, department_id
+           FROM wisync.employees WHERE employee_number = ANY(%s)''',
         ([data['employee_number'] for data in valid],))}
-    suggestions = {}
-    for line, data in entries:
-        if data.get('login_id'):
-            try:
-                suggestions[line] = normalize_login(data['login_id'])
-            except DirectoryError:
-                suggestions[line] = None
-    occupied = {row['login_id']: row['employee_id'] for row in db.execute(
-        'SELECT login_id, employee_id FROM wisync.user_accounts WHERE login_id = ANY(%s)',
-        ([login for login in suggestions.values() if login],))}
     context = {
-        'departments': departments, 'employees': employees, 'suggestions': suggestions,
-        'occupied': occupied, 'numbers': Counter(data['employee_number'] for data in valid),
-        'logins': Counter(login for login in suggestions.values() if login),
+        'departments': departments, 'employees': employees,
+        'numbers': Counter(data['employee_number'] for data in valid),
         'widths': (('employee_number', employee_width), ('department_code', department_width)),
     }
     changes, issues = [], []
@@ -80,7 +67,7 @@ def make_plan(db, entries, employee_width, department_width):
             continue
         old = employees.get(data['employee_number'])
         department_id = departments[data['department_code']]['department_id']
-        prior = None if not old else (old['employee_id'], old['name'], old['department_id'], old['login_id'])
+        prior = None if not old else (old['employee_id'], old['name'], old['department_id'])
         fields = [] if old is None else [
             key for key, new in (('name', data['name']), ('department_id', department_id))
             if old[key] != new
@@ -107,18 +94,6 @@ def row_issues(line, data, context):
     department = context['departments'].get(data['department_code'])
     if data['department_code'] and (not department or not department['active']):
         yield '활성 상태의 등록 부서를 찾을 수 없습니다.'
-    if line not in context['suggestions']:
-        return
-    login = context['suggestions'][line]
-    if not login:
-        yield '로그인 아이디 후보의 형식이 잘못되었습니다.'
-        return
-    old = context['employees'].get(data['employee_number'])
-    occupied = context['occupied']
-    if context['logins'][login] > 1 or (login in occupied and (not old or occupied[login] != old['employee_id'])):
-        yield '로그인 아이디가 중복됩니다.'
-    if old and old['login_id'] and old['login_id'] != login:
-        yield '기존 계정 아이디와 다릅니다. 계정 변경은 별도 절차를 사용하세요.'
 
 
 def roster(db, path, *, approval=None, employee_width=None, department_width=None):
@@ -129,7 +104,7 @@ def roster(db, path, *, approval=None, employee_width=None, department_width=Non
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         else:
             db.execute('''
-                LOCK TABLE wisync.departments, wisync.employees, wisync.user_accounts
+                LOCK TABLE wisync.departments, wisync.employees
                 IN SHARE ROW EXCLUSIVE MODE
             ''')
         changes, issues = make_plan(db, entries, employee_width, department_width)

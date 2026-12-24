@@ -1,0 +1,3 @@
+# Python 실행 부산물
+__pycache__/
+*.pyc

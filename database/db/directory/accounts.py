@@ -1,164 +1,87 @@
-"""사원 계정 발급·활성화·세션·권한·비활성화 (CLI와 이후 인증 API용)."""
-import hashlib
+"""운영자용 계정 관리: 관리자 ID 생성, 비밀번호 초기화, 이용 정지·해제, 퇴사 처리 (마이그레이션 004 기준).
+
+사원 계정의 로그인 ID는 사원 번호(employees.employee_number)이고, 서버 관리자는 사원 번호 없는
+관리자 ID(user_accounts.admin_login_id)를 씁니다. 가입·로그인 처리는 서버(백엔드) 담당이며 여기에 두지 않습니다.
+"""
 import re
-import secrets
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
 from .postgres import DirectoryError
 
-HASHER = PasswordHasher()
-LOGIN_ID = re.compile(r'[a-z0-9][a-z0-9_.-]{2,63}', re.ASCII)
-# 없는 계정에도 같은 비용으로 검증해 응답 시간으로 아이디 존재 여부를 알 수 없게 한다.
-DUMMY_HASH = HASHER.hash(secrets.token_urlsafe(24))
+HASHER = PasswordHasher()   # Argon2id
+ADMIN_LOGIN_ID = re.compile(r'[a-z][a-z0-9_.-]{2,63}', re.ASCII)
 
 
 def password_matches(password_hash, password):
-    """불일치·손상된 해시 모두 False. 손상된 해시로 로그인 예외가 나지 않게 한다."""
+    """불일치·손상된 해시 모두 False."""
     try:
         return HASHER.verify(password_hash, password)
     except (VerificationError, InvalidHashError):
         return False
 
 
-def normalize_login(value):
-    trimmed = value.strip()
-    normalized = trimmed.lower()
-    if not trimmed.isascii() or not LOGIN_ID.fullmatch(normalized):
-        raise DirectoryError('로그인 아이디는 영문·숫자로 시작하는 3~64자여야 합니다.')
+def hash_password(password):
+    """화면 규칙과 같게 영문과 숫자를 섞은 12~128자만 받습니다. 원문은 저장하지 않습니다."""
+    if not (12 <= len(password) <= 128 and re.search(r'[A-Za-z]', password) and re.search(r'\d', password)):
+        raise DirectoryError('비밀번호는 영문과 숫자를 섞어 12~128자로 입력하세요.')
+    return HASHER.hash(password)
+
+
+def normalize_admin_login(value):
+    normalized = value.strip().lower()
+    if not normalized.isascii() or not ADMIN_LOGIN_ID.fullmatch(normalized):
+        raise DirectoryError('관리자 ID는 영문 소문자로 시작하는 3~64자(영문·숫자·._-)여야 합니다.')
     return normalized
 
 
-def digest(token):
-    # 활성화 코드와 세션 토큰은 해시만 저장합니다.
-    return hashlib.sha256(token.encode('utf-8')).digest()
+def find_account(db, login):
+    """로그인 칸에 넣는 값(사원 번호 또는 관리자 ID)으로 계정을 찾습니다. 사원 번호는 앞자리 0까지 그대로 비교합니다."""
+    account = db.execute('''
+        SELECT a.account_id FROM wisync.user_accounts a
+        LEFT JOIN wisync.employees e ON e.employee_id = a.employee_id
+        WHERE e.employee_number = %s OR a.admin_login_id = lower(%s)
+        FOR UPDATE OF a
+    ''', (login.strip(), login.strip())).fetchone()
+    if account is None:
+        raise DirectoryError('계정을 찾을 수 없습니다.')
+    return account['account_id']
 
 
-def issue_account(db, employee_number, login_id, *, reissue=False):
-    login_id = normalize_login(login_id)
-    token = secrets.token_urlsafe(32)
+def create_admin(db, admin_login_id, password):
+    """서버 관리자 ID를 만듭니다. 스키마 소유자 접속(WISYNC_MIGRATION_DATABASE_URL)에서만 실행합니다."""
+    login = normalize_admin_login(admin_login_id)
+    password_hash = hash_password(password)
     with db.transaction():
-        employee = db.execute('''
-            SELECT employee_id FROM wisync.employees WHERE employee_number=%s
-                AND employment_status='employed' FOR UPDATE
-        ''', (employee_number,)).fetchone()
-        if employee is None:
-            raise DirectoryError('계정을 발급할 재직 사원을 찾을 수 없습니다.')
-        if reissue:
-            account = db.execute('''
-                SELECT account_id FROM wisync.user_accounts
-                WHERE employee_id=%s AND login_id=%s AND status='pending' FOR UPDATE
-            ''', (employee['employee_id'], login_id)).fetchone()
-            if account is None:
-                raise DirectoryError('같은 아이디의 활성화 대기 계정만 코드를 재발급할 수 있습니다.')
-        else:
-            account = db.execute('''
-                INSERT INTO wisync.user_accounts(employee_id, login_id)
-                VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING account_id
-            ''', (employee['employee_id'], login_id)).fetchone()
-            if account is None:
-                raise DirectoryError('사원 계정 또는 로그인 아이디가 이미 등록되어 있습니다.')
-            db.execute("INSERT INTO wisync.account_roles VALUES (%s, 'learner')", (account['account_id'],))
         db.execute('''
-            INSERT INTO wisync.account_activation_tokens(account_id, digest, expires_at)
-            VALUES (%s, %s, CURRENT_TIMESTAMP + INTERVAL '1 day')
-            ON CONFLICT (account_id) DO UPDATE SET digest=EXCLUDED.digest, expires_at=EXCLUDED.expires_at
-        ''', (account['account_id'], digest(token)))
-    return token
+            INSERT INTO wisync.user_accounts(admin_login_id, role_code, password_hash, must_change_password)
+            VALUES (%s, 'server_admin', %s, true)
+        ''', (login, password_hash))
 
 
-def activate_account(db, token, password):
-    if not 12 <= len(password) <= 128:
-        raise DirectoryError('비밀번호는 12~128자로 입력하세요.')
-    password_hash = HASHER.hash(password)
+def reset_password(db, login, password):
+    """관리자 초기화: 임시 비밀번호로 바꾸고 다음 로그인 때 변경하게 하며 기존 세션을 끊습니다."""
+    password_hash = hash_password(password)
     with db.transaction():
-        account = db.execute('''
-            SELECT a.account_id FROM wisync.account_activation_tokens t
-            JOIN wisync.user_accounts a ON a.account_id=t.account_id
-            JOIN wisync.employees e ON e.employee_id=a.employee_id
-            WHERE t.digest=%s AND t.expires_at > CURRENT_TIMESTAMP
-                AND a.status='pending' AND e.employment_status='employed'
-            FOR UPDATE OF a, e
-        ''', (digest(token),)).fetchone()
-        if not account:
-            return False
-        consumed = db.execute('''
-            DELETE FROM wisync.account_activation_tokens
-            WHERE account_id=%s AND digest=%s AND expires_at > CURRENT_TIMESTAMP
-        ''', (account['account_id'], digest(token))).rowcount
-        if not consumed:
-            return False
-        db.execute("UPDATE wisync.user_accounts SET password_hash=%s, status='active' WHERE account_id=%s",
-                   (password_hash, account['account_id']))
-        return True
+        account_id = find_account(db, login)
+        db.execute('''UPDATE wisync.user_accounts SET password_hash=%s, must_change_password=true
+                      WHERE account_id=%s''', (password_hash, account_id))
+        db.execute('DELETE FROM wisync.account_sessions WHERE account_id=%s', (account_id,))
 
 
-def start_session(db, login_id, password):
-    if len(password) > 128:
-        return None
-    try:
-        login_id = normalize_login(login_id)
-    except DirectoryError:
-        password_matches(DUMMY_HASH, password)
-        return None
+def set_account_status(db, login, status):
+    """status: 'disabled'(이용 정지) 또는 'active'(정지 해제). 정지하면 세션도 끊습니다.
+    퇴사자 계정을 'active'로 바꾸면 DB 트리거(006)가 CheckViolation으로 거부합니다."""
     with db.transaction():
-        account = db.execute('''
-            SELECT a.account_id, a.password_hash FROM wisync.user_accounts a
-            JOIN wisync.employees e ON e.employee_id=a.employee_id
-            WHERE a.login_id=%s AND a.status='active' AND e.employment_status='employed'
-        ''', (login_id,)).fetchone()
-        if account is None:
-            password_matches(DUMMY_HASH, password)
-            return None
-        if not password_matches(account['password_hash'], password):
-            return None
-        token = secrets.token_urlsafe(32)
-        # 확인과 발급 사이에 비밀번호·상태가 바뀌었으면 세션을 만들지 않습니다.
-        created = db.execute('''
-            INSERT INTO wisync.account_sessions(digest, account_id, expires_at)
-            SELECT %s, a.account_id, CURRENT_TIMESTAMP + INTERVAL '8 hours' FROM wisync.user_accounts a
-            JOIN wisync.employees e ON e.employee_id=a.employee_id
-            WHERE a.account_id=%s AND a.status='active' AND e.employment_status='employed'
-                AND a.password_hash=%s
-        ''', (digest(token), account['account_id'], account['password_hash'])).rowcount
-        return token if created else None
-
-
-def lookup_session(db, token):
-    return db.execute('''
-        SELECT a.account_id, e.employee_id,
-            ARRAY(SELECT role_code FROM wisync.account_roles r WHERE r.account_id=a.account_id ORDER BY role_code) AS roles
-        FROM wisync.account_sessions s JOIN wisync.user_accounts a ON a.account_id=s.account_id
-        JOIN wisync.employees e ON e.employee_id=a.employee_id
-        WHERE s.digest=%s AND s.expires_at > CURRENT_TIMESTAMP
-            AND a.status='active' AND e.employment_status='employed'
-    ''', (digest(token),)).fetchone()
-
-
-def grant_role(db, login_id, role):
-    with db.transaction():
-        added = db.execute('''
-            INSERT INTO wisync.account_roles(account_id, role_code)
-            SELECT a.account_id, r.role_code FROM wisync.user_accounts a CROSS JOIN wisync.roles r
-            WHERE a.login_id=%s AND r.role_code=%s AND a.status <> 'disabled'
-            ON CONFLICT DO NOTHING
-        ''', (normalize_login(login_id), role)).rowcount
-        return bool(added)
-
-
-def disable_account(db, login_id):
-    with db.transaction():
-        account = db.execute('''
-            UPDATE wisync.user_accounts SET status='disabled' WHERE login_id=%s RETURNING account_id
-        ''', (normalize_login(login_id),)).fetchone()
-        if not account:
-            raise DirectoryError('계정을 찾을 수 없습니다.')
-        db.execute('DELETE FROM wisync.account_sessions WHERE account_id=%s', (account['account_id'],))
-        db.execute('DELETE FROM wisync.account_activation_tokens WHERE account_id=%s', (account['account_id'],))
+        account_id = find_account(db, login)
+        db.execute('UPDATE wisync.user_accounts SET status=%s WHERE account_id=%s', (status, account_id))
+        if status == 'disabled':
+            db.execute('DELETE FROM wisync.account_sessions WHERE account_id=%s', (account_id,))
 
 
 def terminate_employee(db, employee_number):
+    """퇴사 처리: 재직 상태를 바꾸고 계정이 있으면 이용 정지합니다. 퇴사자는 새로 가입할 수 없습니다(DB 트리거)."""
     with db.transaction():
         employee = db.execute('''
             UPDATE wisync.employees SET employment_status='terminated', updated_at=CURRENT_TIMESTAMP
@@ -166,7 +89,7 @@ def terminate_employee(db, employee_number):
         ''', (employee_number,)).fetchone()
         if not employee:
             raise DirectoryError('사원을 찾을 수 없습니다.')
-        account = db.execute('SELECT login_id FROM wisync.user_accounts WHERE employee_id=%s',
-                             (employee['employee_id'],)).fetchone()
+        account = db.execute('''UPDATE wisync.user_accounts SET status='disabled' WHERE employee_id=%s
+                                RETURNING account_id''', (employee['employee_id'],)).fetchone()
         if account:
-            disable_account(db, account['login_id'])
+            db.execute('DELETE FROM wisync.account_sessions WHERE account_id=%s', (account['account_id'],))
