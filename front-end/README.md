@@ -4,7 +4,7 @@
 
 ## 바로 열기
 
-`index.html`을 더블클릭하면 브라우저에서 열립니다. 이때는 서버 없이 예시 데이터로 동작합니다.
+`index.html`을 더블클릭하면 브라우저에서 로그인 화면이 열립니다. 이때는 서버 없이 예시 데이터로 동작합니다. 화면 목록은 주소 끝에 `#/`를 붙이면 나옵니다.
 
 | 볼 화면 | 로그인 방법 |
 | --- | --- |
@@ -61,7 +61,7 @@
 
 ### 데이터 저장 (PostgreSQL)
 
-계정, 직원, 매뉴얼, 점수는 PostgreSQL에 저장합니다. 표는 `database` 폴더의 구조(`wisync`)를 그대로 쓰고, 거기에 아직 자리가 없는 값만 `back-end/tables.sql`의 `wisync_server`에 둡니다. PDF와 영상은 자료 폴더의 `files`에 있습니다. 자료 폴더 위치는 서버를 켤 때 창에 나옵니다.
+계정, 직원, 매뉴얼, 점수는 PostgreSQL에 저장합니다. 표는 `database` 폴더의 구조(`wisync`)를 그대로 쓰고, 거기에 아직 자리가 없는 값(읽은 원문, 예시인지, 지운 때와 사람, 새 자료로 바뀌었는지, 영상을 본 때)만 `back-end/tables.sql`의 `wisync_server`에 둡니다. PDF와 영상은 자료 폴더의 `files`에 있습니다. 자료 폴더 위치는 서버를 켤 때 창에 나옵니다.
 
 **내 PC에서 켜기.** [PostgreSQL 17 윈도우용 zip](https://www.enterprisedb.com/download-postgresql-binaries)을 받아 안에 있는 `pgsql` 폴더를 자료 폴더의 `postgres`로 옮기고 서버를 켭니다. 데이터베이스는 서버가 처음 켜질 때 만들고, 서버와 함께 켜고 끕니다. 다른 PC에서는 접속할 수 없습니다.
 
@@ -85,6 +85,13 @@ $env:PGPASSWORD = Get-Content "$data\postgres-password.txt"
 $env:DATABASE_URL = "host=127.0.0.1 port=$((Get-Content "$data\postgres-data\postmaster.pid")[3]) dbname=wisync user=wisync_owner"
 & "$data\venv\Scripts\python.exe" -B -m database.db.directory.cli reset-password 관리자ID
 ```
+
+### 원문과 다른 값, 영상 시청, 매뉴얼 삭제
+
+- **원문과 다른 값.** 내용 확인을 저장하고 승인할 때 서버가 단계의 값을 원문 근거와 견줍니다. 숫자와 단위를 한 덩어리로 보고, 원문의 값이나 주의사항이 빠진 것도 알립니다. 관리자가 사유를 적고 확정해야 승인됩니다. 퀴즈 정답과 해설의 값이 승인한 단계와 다르면 게시할 수 없습니다. 규칙은 `back-end/values.py`에 있습니다.
+- **영상 시청.** 직원은 영상을 끝까지 봐야 퀴즈를 풀 수 있습니다. 처음 볼 때는 안 본 곳으로 건너뛸 수 없고 2배속까지만 됩니다. 정답과 해설은 모두 맞힌 뒤에 나옵니다.
+- **매뉴얼 삭제.** 목록과 학습 메뉴에서만 빠지고, 학습 기록과 PDF·영상 파일은 남습니다. 그래서 지워도 저장 공간은 늘지 않습니다.
+- **로그인 막기.** 같은 기기에서 같은 ID로 5번 틀리면 그 기기에서만 10분 동안 막힙니다.
 
 ### LLM 연결 대기
 

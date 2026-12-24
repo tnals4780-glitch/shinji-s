@@ -3,7 +3,6 @@ import datetime
 import logging
 import re
 import threading
-from unicodedata import normalize
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -14,6 +13,7 @@ import llm
 import pdf
 import store
 from auth import Key, admin_user
+from values import flat
 
 MAX_BYTES = 50 * 1024 * 1024
 router = APIRouter(prefix='/manuals')
@@ -21,14 +21,7 @@ wake = threading.Event()
 LIST = '''SELECT m.manual_id::text AS id, m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date,
                  m.source_filename AS filename, m.status, coalesce(m.error_message, '') AS error,
                  extract(epoch FROM m.created_at)::float8 AS created, w.mode, m.revision, m.outline, w.sections = '[]' AS unread
-          FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id'''
-
-
-def flat(text):
-    """띄어쓰기, 칸 구분, N·m 표기 차이를 없앤 글."""
-    text = normalize('NFKC', text).casefold()
-    text = re.sub(r'(?<=[a-z])\s*[·⋅.*/-]\s*(?=c?m(?![a-z]))', '', text)
-    return re.sub(r'[\s|]+', '', text)
+          FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id AND w.deleted_at IS NULL'''
 
 
 def issue_count(outline):
@@ -52,7 +45,7 @@ def waiting_ids():
     left = '' if llm.module else "AND (m.status = 'converting' OR w.sections = '[]' OR w.mode = 'sample')"
     return [row['id'] for row in store.many(f'''
         SELECT m.manual_id::text AS id FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
-        WHERE m.status IN ('converting', 'waiting') {left} ORDER BY m.manual_id''')]
+        WHERE w.deleted_at IS NULL AND m.status IN ('converting', 'waiting') {left} ORDER BY m.manual_id''')]
 
 
 def get_manual(key):
@@ -94,7 +87,7 @@ def save_upload(source, filename, process, version, revision_date, owner, mode='
     if not 1 <= pages <= pdf.MAX_PAGES:
         raise HTTPException(400, f'{pdf.MAX_PAGES}쪽 이하 PDF만 올릴 수 있어요. 이 파일은 {pages}쪽이에요.')
     if store.disk()['percent'] >= store.FULL:
-        raise HTTPException(507, f'저장 공간이 {store.FULL}% 넘게 차서 올릴 수 없어요. 안 쓰는 작업을 지운 뒤 다시 올려 주세요.')
+        raise HTTPException(507, f'저장 공간이 {store.FULL}% 넘게 차서 올릴 수 없어요. 서버 담당자에게 저장 공간을 늘려 달라고 해 주세요.')
     path = store.new_path('manuals', '.pdf')
     (store.FILES / path).write_bytes(source)
     try:
@@ -152,8 +145,9 @@ def manual(key: Key, admin=Depends(admin_user)):
 
 @router.get('/{key}/pages/{number}')
 def page(key: Key, number: int, admin=Depends(admin_user)):
+    get_manual(key)
     row = store.one('SELECT source_path FROM wisync.manuals WHERE manual_id=%s', (key,))
-    image = row and (store.FILES / row['source_path']).is_file() and pdf.page_image(read_source(row), number)
+    image = (store.FILES / row['source_path']).is_file() and pdf.page_image(read_source(row), number)
     if not image:
         raise HTTPException(404, '원문 쪽을 찾지 못했어요.')
     return Response(image, media_type='image/jpeg')
@@ -161,16 +155,15 @@ def page(key: Key, number: int, admin=Depends(admin_user)):
 
 @router.delete('/{key}')
 def remove(key: Key, admin=Depends(admin_user)):
+    """목록과 학습에서 빼고 지운 사람과 때를 남긴다. 교육을 했다는 증거인 학습 기록과 그때의 자료는 그대로 둔다."""
     with store.tx() as db:
-        row = db.execute('SELECT source_path FROM wisync.manuals WHERE manual_id=%s FOR UPDATE', (key,)).fetchone()
+        row = db.execute('''SELECT 1 FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
+                            WHERE m.manual_id=%s AND w.deleted_at IS NULL FOR UPDATE''', (key,)).fetchone()
         if not row:
             raise HTTPException(404, '이미 지운 작업이에요.')
         if courses.is_making(db, key):
             raise HTTPException(409, '교육 자료를 만드는 중이에요. 끝난 뒤에 지워 주세요.')
-        videos = courses.video_paths(db, 'g.manual_id=%s', key)
-        db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (key,))  # 교육 자료, 점수, 기록도 함께 지워진다
-    for path in (row['source_path'], *videos):
-        store.remove_file(path)
+        db.execute('UPDATE wisync_server.manual_work SET deleted_at=now(), deleted_by=%s WHERE manual_id=%s', (admin['id'], key))
     return {'ok': True}
 
 
@@ -234,7 +227,7 @@ def convert_next():
     # LLM이 연결되지 않았으면 글자를 아직 안 읽은 것과 예시 자료만 꺼낸다
     ready = '' if llm.module else "AND (w.sections = '[]' OR w.mode = 'sample')"
     row = store.one(f'''SELECT m.manual_id AS id FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
-                        WHERE m.status='waiting' {ready} ORDER BY m.manual_id LIMIT 1''')
+                        WHERE w.deleted_at IS NULL AND m.status='waiting' {ready} ORDER BY m.manual_id LIMIT 1''')
     if not row:
         return False
     key = row['id']

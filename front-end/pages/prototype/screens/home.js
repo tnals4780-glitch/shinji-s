@@ -1,8 +1,8 @@
 // CVT_HOME_01 변환 작업 홈
 // 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (LLM 담당의 기능이 연결되기 전에는 "LLM 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
 // 관리자만 연다. 올린 매뉴얼과 만든 자료는 관리자가 지울 때까지 남는다. 게시한 작업은 "게시 내리기"로 학습 메뉴에서 뺄 수 있다.
-// 작업마다 "삭제" 버튼 → 확인 창 → 원본 PDF와 만든 자료를 서버에서 바로 지운다.
-// 서버에 연결하면(LIVE) GET /api/manuals 목록을 보여 주고, 삭제는 DELETE /api/manuals/{id}로 지침서·교육영상·학습 기록·파일을 함께 지운다.
+// 작업마다 "삭제" 버튼 → 확인 창 → 목록과 학습 메뉴에서 뺀다.
+// 서버에 연결하면(LIVE) GET /api/manuals 목록을 보여 주고, 삭제는 DELETE /api/manuals/{id}. 서버는 화면에서만 빼고 학습 기록과 자료는 남긴다.
 // 교육 자료를 만드는 중인 지침서는 서버가 409로 거절한다.
 // 여러 개 삭제: 작업마다 체크박스, 맨 위 "전체 선택"과 "선택 삭제" → 확인 창 → 하나씩 DELETE. 못 지운 작업은 이유와 함께 알려 주고 체크를 남긴다.
 // 대기 중·변환 중인 작업이 있으면 5초마다 목록만 다시 불러온다(홈을 떠나면 멈춤).
@@ -76,7 +76,7 @@ Pages['/home'] = {
         <div class="modal">
           <h2 id="delTitle">선택한 ${homeState.bulkAsk.length}개 작업을 삭제할까요?</h2>
           <ul class="bulk-names">${homeState.bulkAsk.map((m) => `<li><strong>${esc(m.name)}</strong> <span class="muted">(${esc(m.rev)})</span></li>`).join('')}</ul>
-          <p class="muted">${LIVE ? '올린 지침서와 이 지침서로 만든 교육 자료(' + MADE_ITEMS + '), 작업자 학습 기록, 게시 요청을 서버에서 바로 지워요. 교육 자료를 만드는 중인 작업은 지우지 못하고 남아요. 지운 뒤에는 되돌릴 수 없어요.' : '처리 중인 작업은 멈추고, 올린 PDF와 만든 자료(' + MADE_ITEMS + ')를 서버에서 바로 지워요. 게시한 자료는 학습 메뉴에서도 사라져요. 지운 뒤에는 되돌릴 수 없어요.'}</p>
+          <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중인 작업은 지우지 못하고 남아요. 지운 작업은 화면에서 되살릴 수 없어요.' : '처리 중인 작업은 멈추고, 올린 PDF와 만든 자료(' + MADE_ITEMS + ')를 서버에서 바로 지워요. 게시한 자료는 학습 메뉴에서도 사라져요. 지운 뒤에는 되돌릴 수 없어요.'}</p>
           <div class="modal-btns"><button class="btn" id="delCancel">취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : `${homeState.bulkAsk.length}개 삭제`}</button></div>
         </div>
       </div>` : ask ? `
@@ -84,7 +84,7 @@ Pages['/home'] = {
         <div class="modal">
           <h2 id="delTitle">이 작업을 삭제할까요?</h2>
           <p><strong>${esc(ask.name)}</strong> (${esc(ask.rev)})</p>
-          <p class="muted">${LIVE ? '올린 지침서와 이 지침서로 만든 교육 자료(' + MADE_ITEMS + '), 작업자 학습 기록, 게시 요청을 서버에서 바로 지워요. 교육 자료를 만드는 중이면 끝난 뒤에 지울 수 있어요. 지운 뒤에는 되돌릴 수 없어요.' : `${['converting', 'waiting', 'making'].includes(ask.status) ? '처리를 멈추고 ' : ''}올린 PDF와 만든 자료(${MADE_ITEMS})를 서버에서 바로 지워요.${ask.status === 'published' ? ' 학습 메뉴에서도 사라져요.' : ''} 지운 뒤에는 되돌릴 수 없어요.`}</p>
+          <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중이면 끝난 뒤에 지울 수 있어요. 지운 작업은 화면에서 되살릴 수 없어요.' : `${['converting', 'waiting', 'making'].includes(ask.status) ? '처리를 멈추고 ' : ''}올린 PDF와 만든 자료(${MADE_ITEMS})를 서버에서 바로 지워요.${ask.status === 'published' ? ' 학습 메뉴에서도 사라져요.' : ''} 지운 뒤에는 되돌릴 수 없어요.`}</p>
           <div class="modal-btns"><button class="btn" id="delCancel">취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : '삭제'}</button></div>
         </div>
       </div>` : ''}`

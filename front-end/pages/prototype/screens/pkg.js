@@ -35,6 +35,7 @@ async function openCourse(id, still = () => true) {
   // 관리자에게는 서버가 정답도 보내 준다(answer). 회원에게는 문제와 보기만 온다.
   courseQuiz = c.body.quiz.map(q=>({q:q.prompt, opts:q.choices, answer:q}))
   pkgState = freshPkg()
+  pkgState.watched = isAdmin() || Boolean(c.watched)
   return true
 }
 
@@ -64,7 +65,7 @@ async function listPublished() {
 async function submitActivity(kind, answers) {
   // 서버는 관리자 계정의 답을 채점하지 않으므로(403) 화면에서만 채점한다. 점수는 저장되지 않는다.
   if (kind === 'quiz' && Store.company?.role === 'admin') {
-    return { details: courseQuiz.map(({ answer: q }) => ({ expected: q.choices[q.correct], explanation: q.explanation, step: q.step })) }
+    return { details: courseQuiz.map(({ answer: q }, i) => ({ correct: answers[i] === q.correct, expected: q.choices[q.correct], explanation: q.explanation, step: q.step })) }
   }
   const button = document.getElementById('next')
   const state = pkgState
@@ -189,7 +190,8 @@ Pages['/pkg/video'] = {
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
       <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
       <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
-      ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요.</p>'}</main>`
+      ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.</p>'}
+      <p class="error" id="watchError" role="alert"></p></main>`
     const fill = s.watched ? 100 : 55
     const ticks = [20, 40, 60, 80]
     return `
@@ -225,11 +227,35 @@ Pages['/pkg/video'] = {
     const s = pkgState
     if (lesson) {
       const next = document.getElementById('next')
-      document.getElementById('player').onended = () => { s.watched = true; next.disabled = false; document.getElementById('videoHint')?.remove() }
+      const player = document.getElementById('player')
+      // 처음 볼 때는 본 곳까지만 옮길 수 있다. 끝까지 보면 서버에 남기고 퀴즈를 연다
+      let seen = s.seen || 0
+      player.ontimeupdate = () => { if (!player.seeking) s.seen = seen = Math.max(seen, player.currentTime) }
+      player.onseeking = () => { if (!s.watched && player.currentTime > seen + 0.5) player.currentTime = seen }
+      player.onratechange = () => { if (!s.watched && player.playbackRate > 2) player.playbackRate = 2 }
+      const finish = async () => {
+        if (s.watched) return
+        const error = document.getElementById('watchError')
+        error.textContent = ''
+        try { if (LIVE) await Api.watched(lesson.id) } catch (err) {
+          if (!error.isConnected) return
+          error.innerHTML = `본 기록을 남기지 못했어요. ${esc(err.message)} <button class="link" type="button">다시 시도</button>`
+          error.querySelector('button').onclick = finish
+          return
+        }
+        s.watched = true
+        next.disabled = false
+        document.getElementById('videoHint')?.remove()
+      }
+      player.onended = finish
       next.onclick = goAfterVideo
       return
     }
-    document.getElementById('player').onclick = () => { s.watched = true; render() }
+    document.getElementById('player').onclick = () => {
+      s.watched = true
+      if (inLearn()) learnState.seen.push(learnState.now.id)
+      render()
+    }
     document.getElementById('replay').onclick = () => { s.watched = false; render() }
     document.getElementById('next').onclick = goAfterVideo
   },
@@ -335,18 +361,20 @@ Pages['/pkg/quiz'] = {
       const empty = list.map((_, k) => (qz.ans[k] ? 0 : k + 1)).filter(Boolean)
       if (empty.length) { qz.warn = `${empty.join(', ')}번 문제를 아직 풀지 않았어요.`; return render() }
       if (qz.mode === 'pre') { s.pre = courseQuiz.filter((q,i) => q.a === qz.ans[i]).length; s.watched = false; return go('/pkg/video') } // 사전 평가는 점수만 기록
+      let checked = null // 서버가 채점한 결과. 정답과 해설은 모두 맞혔을 때만 온다
       if (LIVE) {
         const answers = s.answers ? [...s.answers] : []
         list.forEach((qi,k) => { answers[qi] = courseQuiz[qi].opts.indexOf(qz.ans[k]) })
         const result = await submitActivity('quiz', answers)
         if (!result) return
         s.answers = answers
-        result.details.forEach((detail,i) => Object.assign(courseQuiz[i],
+        checked = result.details
+        checked.forEach((detail,i) => Object.assign(courseQuiz[i],
           {a:detail.expected, why:detail.explanation, step:detail.step + '단계'}))
       }
       const bank = !LIVE && !lesson && qz.mode === 'retry' ? RETRY_QUIZ : courseQuiz
       if (qz.mode === 'retry') s.retries = (s.retries || 0) + 1
-      const wrong = list.filter((qi, k) => bank[qi].a !== qz.ans[k])
+      const wrong = list.filter((qi, k) => checked ? !checked[qi].correct : bank[qi].a !== qz.ans[k])
       if (s.firstScore === null) s.firstScore = courseQuiz.length - wrong.length // 점수는 첫 제출 기준
       s.wrong = wrong
       go(pkgPath('done'))
