@@ -1,6 +1,6 @@
 """LLM 담당의 기능을 불러오는 자리. 문서 정리, 퀴즈, 영상은 여기서 만들지 않는다.
 
-LLM 담당이 ai/ai/connect.py에 아래 두 함수를 만들면 서버를 다시 켤 때 저절로 연결된다.
+LLM 담당이 ai/ai/connect.py에 아래 함수를 만들면 서버를 다시 켤 때 저절로 연결된다. 둘은 따로 연결되고, make_steps가 먼저 있어야 한다.
     make_steps(pdf, sections, progress)                → {'steps': [...], 'note': ''}
     make_content(manual, steps, video_path, progress)  → {'scenes': [...], 'quiz': [...], 'seconds': 123.4}
 없으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
@@ -72,7 +72,7 @@ def load():
         return None
     try:
         module = importlib.import_module('ai.connect')
-        if callable(module.make_steps) and callable(module.make_content):
+        if callable(getattr(module, 'make_steps', None)):
             print('LLM: 연결됐어요.', flush=True)
             return module
     except Exception:
@@ -81,6 +81,7 @@ def load():
 
 
 module = load()
+can_generate = callable(getattr(module, 'make_content', None))
 
 
 def broken(why, step=None, say=''):

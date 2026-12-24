@@ -19,7 +19,7 @@ const document = {
     const tag = html.match(new RegExp(`<[^>]*\\sid="${id}"[^>]*>`))?.[0]
     if (!tag) return null
     return elements[id] ??= { id, value: attribute(tag, 'value') ?? '', disabled: /\sdisabled[\s>]/.test(tag),
-      focus() {}, remove() {}, elements: { image: {}, locator: {} } }
+      isConnected: true, focus() {}, remove() {}, addEventListener() {}, elements: { image: {}, locator: {}, caution: {}, quote: {} } }
   },
 }
 // 브라우저처럼 폼에 그려진 값(고른 option, 체크한 칸)을 읽는다
@@ -46,7 +46,7 @@ const storage = () => { const data = {}; return { getItem: (key) => data[key] ??
 const context = vm.createContext({
   document, FormData, structuredClone, setTimeout, clearTimeout, console,
   location: { protocol: 'http:', hash: '#/review', search: '' }, localStorage: storage(), sessionStorage: storage(),
-  scrollY: 0, scrollTo() {}, fetch() { throw new Error('시험에서는 서버를 부르지 않는다') },
+  scrollY: 0, scrollTo() {}, addEventListener() {}, fetch() { throw new Error('시험에서는 서버를 부르지 않는다') },
 })
 context.window = context
 for (const name of ['pages/prototype/data.js', 'services/prototype-api.js', 'components/prototype-ui.js',

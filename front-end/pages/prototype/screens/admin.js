@@ -303,7 +303,7 @@ function serverCards({ disk, database, llm, addresses }) {
     + card('db', '데이터베이스', 'green', '연결됨', `<p>PostgreSQL ${esc(database.version)} · 응답 ${database.milliseconds < 1 ? '1ms 미만' : `${database.milliseconds}ms`} · 저장한 크기 ${sizeLabel(database.size)}</p>
       <p class="muted small">${database.own ? '이 서버 PC에 저장해요. 자동 백업은 아직 없으니, 서버를 끈 뒤 자료 폴더를 통째로 복사해 두세요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
     + card('model', 'AI 연결', llm.connected ? 'green' : 'gray', llm.connected ? '연결됨' : '연결 대기', `<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 매뉴얼이 없어요.'}</p>
-      <p class="muted small">${llm.connected ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
+      <p class="muted small">${llm.connected ? (llm.content ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '매뉴얼 정리를 할 수 있어요. 영상·퀴즈 만들기는 아직 연결되지 않았어요.') : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
     + card('address', '접속 주소', addresses.length ? 'green' : 'gray', addresses.length ? '다른 기기도 접속' : '이 PC에서만',
       addresses.length ? `${addresses.map((one) => `<p class="server-address"><strong>${esc(one)}</strong> <button class="link" type="button" data-copy="${esc(one)}">복사</button></p>`).join('')}
       <p class="muted small">같은 와이파이의 PC와 휴대폰에서 열 수 있어요. 열리지 않으면 서버 PC의 윈도우 방화벽에서 Python을 허용했는지 확인해 주세요.</p>`
