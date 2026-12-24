@@ -1,4 +1,4 @@
-"""AI 매뉴얼 도우미: 질문을 LLM 담당의 rag.ask로 넘기고 답과 출처를 돌려준다. 관리자만 쓴다. 화면은 ask.js.
+"""AI 매뉴얼 도우미: 질문을 LLM 담당의 connect.ask로 넘기고 답과 출처를 돌려준다. 관리자만 쓴다. 화면은 ask.js.
 
 매뉴얼에서 찾기와 답 쓰기는 ai/ai/rag.py가 한다. 여기서는 물어봐도 되는 매뉴얼인지 확인하고 결과를 화면에 쓸 모양으로 바꾼다.
 rag는 올린 본인의 매뉴얼만 찾고 지웠는지는 보지 않는다. 그래서 둘 다 여기서 먼저 확인하고 이유를 알려 준다.
@@ -14,13 +14,13 @@ from auth import admin_user
 from values import differences
 
 try:
-    from ai import rag
-    from ai.llm.local import LocalModelError, OllamaClient
+    from ai import connect
+    from ai.llm.local import LocalModelError
     from ai.manuals import ManualError
-    client = OllamaClient()
+    client = connect.client()
 except Exception:
-    logging.exception('AI 매뉴얼 도우미: ai/ai/rag.py를 불러오지 못했어요. 나머지 기능은 그대로 쓸 수 있어요.')
-    rag = None
+    logging.exception('AI 매뉴얼 도우미: ai/ai/connect.py를 불러오지 못했어요. 나머지 기능은 그대로 쓸 수 있어요.')
+    connect = None
 
 router = APIRouter(prefix='/questions')
 one_at_a_time = threading.Lock()  # AI는 한 번에 한 질문만 답한다
@@ -58,7 +58,7 @@ def model_error(code):
 def ready(admin=Depends(admin_user)):
     """물어볼 매뉴얼 목록과 지금 AI를 쓸 수 있는지."""
     problem = NOT_LOADED
-    if rag:
+    if connect:
         try:
             client.check_model()
             problem = ''
@@ -83,7 +83,7 @@ class Question(BaseModel):
 
 @router.post('')
 def ask(body: Question, admin=Depends(admin_user)):
-    if not rag:
+    if not connect:
         raise HTTPException(503, NOT_LOADED)
     row = store.one(f'{MANUALS} WHERE m.manual_id=%s', (body.manual,))
     if not row:
@@ -96,7 +96,7 @@ def ask(body: Question, admin=Depends(admin_user)):
         if not one_at_a_time.acquire(timeout=WAIT):
             raise HTTPException(429, BUSY)
         try:
-            result = rag.ask(store.tx, client, account_id=admin['id'], question=store.clean(body.question).strip(), manual_id=body.manual)
+            result = connect.ask(store.tx, admin['id'], body.manual, store.clean(body.question).strip())
         finally:
             one_at_a_time.release()
     except ManualError as err:

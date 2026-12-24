@@ -72,6 +72,16 @@ BEGIN
     END IF;
 END $$;
 
+-- 검색 시 현재 단계의 본문과 모델이 일치하는 벡터만 재사용한다.
+CREATE TABLE IF NOT EXISTS wisync_server.step_embeddings (
+    manual_id bigint NOT NULL REFERENCES wisync.manuals(manual_id) ON DELETE CASCADE,
+    step_no integer NOT NULL CHECK (step_no > 0),
+    text_hash text NOT NULL,
+    model_digest text NOT NULL,
+    embedding real[] NOT NULL CHECK (cardinality(embedding) > 0),
+    PRIMARY KEY (manual_id, step_no)
+);
+
 GRANT USAGE ON SCHEMA wisync_server TO wisync_app_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA wisync_server TO wisync_app_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA wisync_server TO wisync_app_runtime;
