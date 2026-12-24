@@ -1,4 +1,4 @@
-"""내용 확인: 고친 단계 저장, 승인, 검수 기록. 관리자만 쓴다. 화면은 review.js, edit.js."""
+"""내용 확인: 고친 단계 저장, 승인, 확인 기록. 관리자만 쓴다. 화면은 review.js, edit.js."""
 import csv
 import io
 import json
@@ -54,24 +54,28 @@ def check_steps(old, new, sections, every):
         step['issues'] = [issue for issue in base['issues'] if issue in step['issues']]
         step['holds'] = {issue: reason.strip()[:500] for issue, reason in step['holds'].items()
                          if issue in step['issues'] and reason.strip()}
-        found = differences(step)
+        found, reasons = differences(step), step['confirmed']
         step['confirmed'] = {value: step['confirmed'][value].strip()[:500] for value, _ in found
                              if step['confirmed'].get(value, '').strip()}
         if every or not before or any(base[key] != step[key] for key in (*TEXTS, 'confirmed')):
             mismatches += [{'step': number, 'title': step['title'], 'value': value, 'message': message}
                            for value, message in found if value not in step['confirmed']]
+        edits = [key for key in TEXTS if before and base[key] != step[key]]
+        # 고치지 않고 그대로 확인하면 왜 그대로 써도 되는지 사유를 받는다
+        kept = {} if edits else {issue: reasons.get(issue, '').strip()[:500] for issue in base['issues'] if issue not in step['issues']}
+        mismatches += [{'step': number, 'title': step['title'], 'value': issue, 'kept': True,
+                        'message': '내용을 고치지 않았어요. 그대로 써도 되는 이유를 적어 주세요.'} for issue, reason in kept.items() if not reason]
 
         def note(action, item='', was='', now='', reason=''):
             log.append((action, number, step['title'], item, was, now, reason, step['locator']))
 
         if not before:
             note('단계 추가', now=step['detail'])
-        edits = [key for key in TEXTS if before and base[key] != step[key]]
         for key in edits:
             note('수정', TEXTS[key], base[key], step[key])
         for issue in base['issues']:
             if issue not in step['issues']:
-                note('확인', issue, now=step['spec'] if 'spec' in edits else step['detail'])
+                note('확인', issue, now=step['spec'] if 'spec' in edits else step['detail'], reason=kept.get(issue, ''))
         for issue, reason in step['holds'].items():
             if base['holds'].get(issue) != reason:
                 note('보류', issue, reason=reason)
@@ -90,7 +94,7 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
                        JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
                        WHERE m.manual_id=%s AND w.deleted_at IS NULL''', (key,))
     if not row:
-        raise HTTPException(404, '작업을 찾지 못했어요. 이미 지웠을 수 있어요.')
+        raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요.')
     if row['status'] not in ('draft', 'needs_review', 'approved'):
         raise HTTPException(409, '아직 내용을 확인할 수 있는 상태가 아니에요.')
     stale = HTTPException(409, '다른 창에서 먼저 고쳤어요. 화면을 새로 고친 뒤 다시 해 주세요.')
@@ -99,7 +103,7 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
     outline, mismatches, log = check_steps(row['outline'], store.clean([step.model_dump() for step in form.steps]),
                                            row['sections'], form.approve)
     if mismatches:
-        return JSONResponse({'detail': '원문과 다른 값이 있어요. 사유를 적고 확정해 주세요.', 'code': 'source_mismatch',
+        return JSONResponse({'detail': '사유가 필요한 항목이 있어요. 사유를 적고 확정해 주세요.', 'code': 'source_mismatch',
                              'mismatches': mismatches}, status_code=422)
     status = 'needs_review' if any(step['issues'] for step in outline) else 'draft'
     if form.approve:

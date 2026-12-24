@@ -51,7 +51,7 @@ def waiting_ids():
 def get_manual(key):
     row = store.one(f'{LIST} WHERE m.manual_id=%s', (key,))
     if not row:
-        raise HTTPException(404, '작업을 찾지 못했어요. 이미 지웠을 수 있어요.')
+        raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요.')
     return row
 
 
@@ -160,7 +160,7 @@ def remove(key: Key, admin=Depends(admin_user)):
         row = db.execute('''SELECT 1 FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
                             WHERE m.manual_id=%s AND w.deleted_at IS NULL FOR UPDATE''', (key,)).fetchone()
         if not row:
-            raise HTTPException(404, '이미 지운 작업이에요.')
+            raise HTTPException(404, '이미 지운 매뉴얼이에요.')
         if courses.is_making(db, key):
             raise HTTPException(409, '교육 자료를 만드는 중이에요. 끝난 뒤에 지워 주세요.')
         db.execute('UPDATE wisync_server.manual_work SET deleted_at=now(), deleted_by=%s WHERE manual_id=%s', (admin['id'], key))
@@ -195,9 +195,9 @@ def check_outline(outline, sections):
     texts = {section['locator']: flat(section['text']) for section in sections}
     for number, step in enumerate(outline, 1):
         if not all(step[name].strip() for name in ('title', 'detail', 'quote')):
-            raise llm.LlmError(f'LLM 결과의 형식이 맞지 않아요: {number}단계의 title, detail, quote가 비어 있어요.')
+            raise llm.broken(f'{number}단계의 title, detail, quote가 비어 있어요.', number)
         if flat(step['quote']) not in texts.get(step['locator'], ''):
-            raise llm.LlmError(f"LLM 결과의 형식이 맞지 않아요: {number}단계의 원문 근거가 {step['locator']}에 없어요.")
+            raise llm.broken(f"{number}단계의 quote가 {step['locator']}의 글에 없어요.", number)
         step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={})
 
 
@@ -240,7 +240,7 @@ def convert_next():
         known = isinstance(err, (pdf.UnreadablePdf, llm.LlmError))
         if not known:
             logging.exception('변환하지 못했어요.')
-        message = str(err) if known else '변환하지 못했어요. 다시 올려도 안 되면 서버 창의 기록을 확인해 주세요.'
+        message = str(err) if known else '변환하지 못했어요. 다시 올려도 안 되면 서버 담당자에게 알려 주세요.'
         store.execute("UPDATE wisync.manuals SET status='unreadable', error_message=%s WHERE manual_id=%s", (store.clean(message), key))
     return True
 

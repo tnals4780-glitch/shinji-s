@@ -11,7 +11,7 @@ let courseQuiz = lesson ? lesson.quiz : LIVE ? [] : QUIZ
 // 보류로 빠진 단계 안내. 묶음(lesson.held)은 문구, 서버 교육영상은 { id, title } 목록이다.
 function missingNote(held) {
   const list = (held || []).map((h) => typeof h === 'string' ? h : `${h.id}단계 ${h.title}`)
-  return list.length ? `<div class="notice orange small missing">확인 중이라 빠진 내용 ${list.length}개: ${esc(list.join(', '))}</div>` : ''
+  return list.length ? `<div class="notice orange small missing">아직 확인 중이라 뺀 내용 ${list.length}개: ${esc(list.join(', '))}</div>` : ''
 }
 
 function resetLesson() {
@@ -46,7 +46,7 @@ async function listPublished() {
     const [rows, results] = await Promise.all([Api.courses(), Api.call('/results')])
     if (!box.isConnected) return
     const courses = rows.filter(c => c.status === 'published')
-    box.innerHTML = courses.map(c => `<button class="btn big" data-course="${esc(c.id)}">${esc(c.process)} · ${esc(c.version)}</button>`).join('') || '<p>게시된 교육영상이 없습니다.</p>'
+    box.innerHTML = courses.map(c => `<button class="btn big" data-course="${esc(c.id)}">${esc(c.process)} · ${esc(c.version)}</button>`).join('') || '<p>게시한 교육영상이 없어요.</p>'
     box.innerHTML += '<h2>최근 학습 기록</h2>' + results.filter(row => SHOW_GAME || row.kind !== 'game').slice(0,10).map(row =>
       `<p>${esc(row.process)} · ${row.kind === 'quiz' ? '퀴즈' : '게임'} · ${row.score} / ${row.total}</p>`).join('')
     box.querySelectorAll('[data-course]').forEach(button => {
@@ -172,7 +172,7 @@ Pages['/pkg'] = {
           <div class="pkg-title"><h1>판넬 조립 교육</h1>
           <p class="muted small ver">${PKG_INFO.manual} · ${PKG_INFO.rev} · 개정 ${PKG_INFO.revised} · 만든 날 ${PKG_INFO.made}</p>
           <p class="sub">위에서부터 순서대로 배워요. 교육영상마다 영상 보기 → ${SHOW_GAME ? '미니게임 → ' : ''}퀴즈 순서예요.</p></div>
-          ${PKG_INFO.missing.length ? `<div class="notice orange small missing">확인 중이라 빠진 내용 ${PKG_INFO.missing.length}개: ${PKG_INFO.missing.join(', ')}</div>` : ''}
+          ${PKG_INFO.missing.length ? `<div class="notice orange small missing">아직 확인 중이라 뺀 내용 ${PKG_INFO.missing.length}개: ${PKG_INFO.missing.join(', ')}</div>` : ''}
           <div class="overall"><div class="row-between"><strong>${done} / ${COURSES.length} 교육영상 완료</strong><span class="muted small">퀴즈를 모두 맞히면 다음 교육영상이 열려요</span></div>
             <div class="bar"><div data-w="${(done / COURSES.length) * 100}%"></div></div></div>
           <ol class="csteps">${COURSES.map(row).join('')}</ol>
@@ -407,15 +407,15 @@ Pages['/pkg/done'] = {
         <div class="done-head">
           <div class="big-icon ${pass ? '' : 'warn'}">${pass ? '✓' : '!'}</div>
           <div><h1>${pass ? (inLearn() ? '퀴즈를 모두 맞혔어요' : '교육을 마쳤어요') : `틀린 문제 ${wrong.length}개만 다시 풀면 끝나요`}</h1>
-          <p class="sub">${pass ? (inLearn() ? esc(learnState.now.name) : LIVE ? '교육영상 목록으로 돌아갈 수 있습니다.' : '결과를 CSV로 저장하세요.') : '틀린 문제를 다시 확인해 주세요.'}</p></div>
+          <p class="sub">${pass ? (inLearn() ? esc(learnState.now.name) : LIVE ? '교육영상 목록으로 돌아갈 수 있어요.' : '결과를 CSV로 저장해 주세요.') : '틀린 문제를 다시 확인해 주세요.'}</p></div>
         </div>
         <div class="result-cards">
           ${SHOW_GAME ? `<div class="card"><span class="muted small">미니게임 (참고)</span><strong class="huge">${game} / ${courseGames.length}</strong><span class="small">게임 맞힘</span></div>` : ''}
-          <div class="card"><span class="muted small">퀴즈 (첫 제출 점수)</span><strong class="huge">${first} / ${courseQuiz.length}</strong>
-            <button class="link left" id="why">${pass ? '해설 보기 ▾' : '관련 영상 구간 보기 ▾'}</button>
+          <div class="card"><span class="muted small">퀴즈 첫 점수</span><strong class="huge">${first} / ${courseQuiz.length}</strong>
+            <button class="link left" id="why">${pass ? '해설 보기 ▾' : '틀린 문제 보기 ▾'}</button>
             <div id="whyBox" hidden>${pass
-              ? courseQuiz.map((q, i) => `<p class="small">✓ ${i + 1}. ${esc(q.q)} → <b>${esc(q.a)}</b><br><span class="muted">${esc(q.why)} · 영상 ${esc(q.step)} 다시 보기</span></p>`).join('')
-              : wrong.map((i) => `<p class="small">✕ ${i + 1}. ${esc(courseQuiz[i].q)}<br><span class="muted">영상 ${esc(courseQuiz[i].step)} 다시 보기 · 정답·해설은 모두 맞힌 뒤 보여요</span></p>`).join('')}</div>
+              ? courseQuiz.map((q, i) => `<p class="small">✓ ${i + 1}. ${esc(q.q)} → <b>${esc(q.a)}</b><br><span class="muted">${esc(q.why)} · 영상의 ${esc(q.step)}</span></p>`).join('')
+              : wrong.map((i) => `<p class="small">✕ ${i + 1}. ${esc(courseQuiz[i].q)}<br><span class="muted">영상의 ${esc(courseQuiz[i].step)}를 다시 확인해 주세요. 정답과 해설은 모두 맞힌 뒤 보여요</span></p>`).join('')}</div>
           </div>
         </div>
         ${lesson ? '' : `<div class="card">

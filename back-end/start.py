@@ -27,9 +27,7 @@ def read_env(path):
 def prepare_python():
     folder = DATA / 'venv'
     python = folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    lists = [HERE / 'requirements.txt']
-    if (HERE.parent / 'ai/ai/connect.py').is_file():
-        lists.append(HERE.parent / 'ai/requirements.txt')  # LLM 담당의 기능이 연결됐으면 그 패키지도 설치한다
+    lists = [path for path in (HERE / 'requirements.txt', HERE.parent / 'ai/requirements.txt') if path.is_file()]  # 뒤는 LLM 담당의 기능에 필요하다
     wanted = '\n'.join(path.read_text(encoding='utf-8') for path in lists)
     done = folder / 'installed.txt'  # 설치를 마친 목록. 목록이 바뀌면 다시 설치한다
     if not done.is_file() or done.read_text(encoding='utf-8') != wanted:

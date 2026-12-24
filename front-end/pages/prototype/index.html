@@ -3,48 +3,51 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WI-Sync 웹 시제품</title>
+  <title>WI-Sync</title>
   <link rel="icon" type="image/png" href="../../styles/wi-sync-favicon.png" />
-  <link rel="stylesheet" href="../../styles/prototype-fonts.css?v=20261224e" />
+  <link rel="icon" type="image/svg+xml" href="../../styles/wi-sync-favicon.svg" />
+  <link rel="stylesheet" href="../../styles/prototype-fonts.css?v=20261224h" />
   <!-- 저장한 테마(밝게/어둡게)를 화면을 그리기 전에 먼저 적용 -->
-  <script src="theme-init.js?v=20261224e"></script>
-  <link rel="stylesheet" href="../../styles/prototype.css?v=20261224e" />
+  <script src="theme-init.js?v=20261224h"></script>
+  <link rel="stylesheet" href="../../styles/prototype.css?v=20261224h" />
   <!-- 디자인 테마 (IBM Carbon 스타일). 이 줄을 지우면 기본 회색 시제품 모양으로 돌아간다 -->
-  <link rel="stylesheet" href="../../styles/prototype-theme-ibm.css?v=20261224e" />
+  <link rel="stylesheet" href="../../styles/prototype-theme-ibm.css?v=20261224h" />
   <!-- 다크 모드 색 (머리글 오른쪽 해·달 버튼으로 전환) -->
-  <link rel="stylesheet" href="../../styles/prototype-theme-ibm-dark.css?v=20261224e" />
+  <link rel="stylesheet" href="../../styles/prototype-theme-ibm-dark.css?v=20261224h" />
 </head>
 <body>
   <!-- 화면이 그려지는 자리. 주소(#/login 등)가 바뀌면 router.js가 이 안을 바꿔 끼운다. -->
   <div id="app"></div>
 
   <!-- 순서 중요: 데이터 → API 연결 → 공통 부품 → 화면들 → 라우터 -->
-  <script src="data.js?v=20261224e"></script>
+  <script src="data.js?v=20261224h"></script>
   <!-- 서버 주소로 열면 실제 API, 파일로 열면 가짜 데이터 -->
-  <script src="../../services/prototype-api.js?v=20261224e"></script>
-  <script src="../../components/prototype-ui.js?v=20261224e"></script>
-  <script src="screens/index.js?v=20261224e"></script>
-  <script src="screens/login.js?v=20261224e"></script>
-  <script src="screens/signup.js?v=20261224e"></script>
+  <script src="../../services/prototype-api.js?v=20261224h"></script>
+  <script src="../../components/prototype-ui.js?v=20261224h"></script>
+  <script src="screens/index.js?v=20261224h"></script>
+  <script src="screens/login.js?v=20261224h"></script>
+  <script src="screens/signup.js?v=20261224h"></script>
   <!-- 첫 관리자 만들기 (서버 전용) -->
-  <script src="screens/setup.js?v=20261224e"></script>
-  <script src="screens/account.js?v=20261224e"></script>
-  <script src="screens/home.js?v=20261224e"></script>
-  <script src="screens/upload.js?v=20261224e"></script>
-  <script src="screens/review.js?v=20261224e"></script>
-  <script src="screens/preview.js?v=20261224e"></script>
-  <script src="screens/edit.js?v=20261224e"></script>
-  <script src="screens/publish.js?v=20261224e"></script>
+  <script src="screens/setup.js?v=20261224h"></script>
+  <script src="screens/account.js?v=20261224h"></script>
+  <script src="screens/home.js?v=20261224h"></script>
+  <script src="screens/upload.js?v=20261224h"></script>
+  <script src="screens/review.js?v=20261224h"></script>
+  <script src="screens/preview.js?v=20261224h"></script>
+  <script src="screens/edit.js?v=20261224h"></script>
+  <script src="screens/publish.js?v=20261224h"></script>
   <!-- 지금은 흐름에서 뺀 화면 (마지막 단계가 게시로 바뀜) -->
-  <script src="screens/download.js?v=20261224e"></script>
+  <script src="screens/download.js?v=20261224h"></script>
   <!-- 관리 메뉴 (관리자 전용) -->
-  <script src="screens/admin.js?v=20261224e"></script>
-  <script src="screens/results.js?v=20261224e"></script>
+  <script src="screens/admin.js?v=20261224h"></script>
+  <script src="screens/results.js?v=20261224h"></script>
+  <!-- AI 매뉴얼 도우미 (관리자 전용) -->
+  <script src="screens/ask.js?v=20261224h"></script>
   <!-- 결과물(오프라인 HTML 묶음) 안의 작업자 화면 -->
-  <script src="screens/pkg.js?v=20261224e"></script>
+  <script src="screens/pkg.js?v=20261224h"></script>
   <!-- 학습 메뉴 (영상·퀴즈). 작업자 화면을 같이 써서 pkg.js 다음, live-course.js 앞에 둔다 -->
-  <script src="screens/learn.js?v=20261224e"></script>
-  <script src="screens/live-course.js?v=20261224e"></script>
-  <script src="router.js?v=20261224e"></script>
+  <script src="screens/learn.js?v=20261224h"></script>
+  <script src="screens/live-course.js?v=20261224h"></script>
+  <script src="router.js?v=20261224h"></script>
 </body>
 </html>

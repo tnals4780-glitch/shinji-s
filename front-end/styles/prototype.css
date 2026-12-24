@@ -23,14 +23,14 @@ input { font: inherit; }
 .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0; }
 
 /* 로고: 그림의 투명 여백을 뺀 부분만 보이게 놓는다. 결과물(zip)에도 이 CSS와 그림이 같은 폴더로 들어간다 */
-.brand-logo { display: block; flex: none; width: 114px; height: 28px; background: url(wi-sync-logo-navy.png) 57.7% 50% / 107% auto no-repeat; }
-[data-theme="dark"] .brand-logo { background-image: url(wi-sync-logo-white.png); }
+.brand-logo { display: block; flex: none; width: 114px; height: 28px; background: url(wi-sync-logo-navy.svg) 57.7% 50% / 107% auto no-repeat; }
+[data-theme="dark"] .brand-logo { background-image: url(wi-sync-logo-white.svg); }
 .login .brand-logo, .page > .brand-logo { width: 146px; height: 36px; }
 .login-title .brand-logo { width: 211px; height: 52px; }
 .topbar .logo { gap: 12px; min-width: 0; }
 .topbar .course-name { overflow: hidden; text-overflow: ellipsis; }
 /* 좁은 화면의 교육 머리글은 교육영상 이름 자리가 모자라 책 그림만 보인다 */
-@media (max-width: 767px) { .topbar:has(.course-name) .brand-logo { width: 40px; height: 27px; background: url(wi-sync-favicon.png) center / 104% auto no-repeat; } }
+@media (max-width: 767px) { .topbar:has(.course-name) .brand-logo { width: 40px; height: 27px; background: url(wi-sync-favicon.svg) center / 104% auto no-repeat; } }
 
 /* 머리글 */
 .topbar { display: flex; align-items: center; gap: 16px; background: var(--dark); color: #fff; padding: 0 24px; height: 60px; }

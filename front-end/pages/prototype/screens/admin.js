@@ -66,7 +66,7 @@ const SampleMembers = (() => {
     async addAdmin(id) {
       if (find(id)) fail('이미 있는 관리자 ID이거나 사원 번호와 같아요. 다른 ID로 정해 주세요.')
       members.push({ ...person(id, id, '', 'on', new Date().toISOString(), null, 'admin'), temporary: true })
-      return { done: `관리자 ${id}을(를) 추가한 모습이에요. (예시)`, password: 'hkmt-4829-wqpz' }
+      return { done: `관리자를 추가한 모습이에요: ${id} (예시)`, password: 'hkmt-4829-wqpz' }
     },
     async importMembers(file, approval) {
       if (!approval) return { saved: false, approval: 'sample', count: { insert: 2, update: 0, unchanged: 0 }, departments: ['설비팀'], problems: [], problem_count: 0, mixed_lengths: false, examples: [{ number: '00021', name: '김새봄' }, { number: '00022', name: '윤도현' }] }
@@ -81,8 +81,8 @@ const SampleMembers = (() => {
       const m = find(number), joined = m.joined
       m.state = { stop: 'off', open: 'on', reset: m.state, leave: 'left', back: joined ? 'off' : 'none' }[action]
       m.temporary = action === 'reset' || m.temporary
-      if (joined && action !== 'back') logs.unshift({ at: Date.now() / 1000, who: Store.company.manager, what: action === 'leave' ? '이용 정지' : MEMBER_ASK[action][0], target: m.name, why: action === 'leave' ? `퇴사: ${why}` : why })
-      return { done: `${m.name} · ${MEMBER_ASK[action][0]} 처리한 모습이에요. (예시)`, password: action === 'reset' ? 'hkmt-4829-wqpz' : '' }
+      if (joined && action !== 'back') logs.unshift({ at: Date.now() / 1000, who: Store.company.manager, what: MEMBER_ASK[action][0], target: m.name, why })
+      return { done: `${m.name} 님을 처리한 모습이에요: ${MEMBER_ASK[action][0]} (예시)`, password: action === 'reset' ? 'hkmt-4829-wqpz' : '' }
     },
   }
 })()
@@ -156,6 +156,8 @@ function importBody(a) {
   return `<p><b>${esc(a.file.name)}</b></p>
     <ul class="import-list"><li>새로 등록 <b>${c.count.insert}명</b></li><li>이름이나 부서 바꾸기 <b>${c.count.update}명</b></li><li>그대로 <b>${c.count.unchanged}명</b></li>
     ${c.departments.length ? `<li>새 부서 <b>${c.departments.map(esc).join(', ')}</b></li>` : ''}</ul>
+    ${c.updates?.length ? `<div class="notice orange small" id="importUpdates"><strong>정보가 바뀌는 직원이에요. 다른 사람과 번호가 바뀌지 않았는지 확인해 주세요.</strong>
+      <ul>${c.updates.map((u) => `<li>${esc(u.number)} ${u.name[0] === u.name[1] ? esc(u.name[0]) : `이름 <b>${esc(u.name[0])} → ${esc(u.name[1])}</b>`}${u.department[0] === u.department[1] ? '' : ` · 부서 ${esc(u.department[0])} → ${esc(u.department[1])}`}</li>`).join('')}</ul></div>` : ''}
     ${c.examples.length ? `<p class="muted small">예: ${c.examples.map((e) => `${esc(e.number)} ${esc(e.name)}`).join(' · ')}</p>` : ''}
     ${c.mixed_lengths ? '<div class="notice orange small">사원 번호의 자릿수가 서로 달라요. 엑셀에서 앞자리 0이 빠지지 않았는지 확인해 주세요.</div>' : ''}
     <p class="muted small">파일에 없는 직원은 그대로 남아요. 퇴사한 직원은 목록에서 따로 처리해 주세요.</p><div class="import-pick">${pick}</div>`
@@ -229,9 +231,7 @@ Pages['/admin/members'] = {
       try {
         const got = await work()
         if (a.kind === 'hand') {
-          Store.company = null
-          loginNote = got.done
-          return go('/login')
+          return endSession(got.done)
         }
         s.ask = got.password ? { kind: 'password', member: a.member, password: got.password } : null
         s.done = got.done
@@ -299,10 +299,10 @@ function serverCards({ disk, database, llm, addresses }) {
   const waiting = [llm.manuals && `매뉴얼 정리 ${llm.manuals}개`, llm.courses && `교육 자료 ${llm.courses}개`].filter(Boolean).join(', ')
   return card('disk', '저장 공간', ...diskState, `<div class="bar"><div data-w="${Math.min(disk.percent, 100)}%"></div></div>
       <p>${sizeLabel(disk.total)} 중 ${sizeLabel(disk.total - disk.free)} 사용 (${disk.percent}%) · ${sizeLabel(disk.free)} 남음</p><p>WI-Sync의 PDF와 영상 ${sizeLabel(disk.files)}</p>
-      <p class="muted small">서버 PC의 디스크 전체 기준이에요. ${disk.full}%를 넘으면 새로 올릴 수 없어요. 안 쓰는 작업은 변환 작업에서 지워 주세요.</p>`)
+      <p class="muted small">서버 PC의 디스크 전체 기준이에요. ${disk.full}%를 넘으면 새로 올릴 수 없어요. 공간이 모자라면 서버 담당자에게 알려 주세요. 매뉴얼을 지워도 학습 기록을 증명할 PDF와 영상은 남아서 공간이 줄지 않아요.</p>`)
     + card('db', '데이터베이스', 'green', '연결됨', `<p>PostgreSQL ${esc(database.version)} · 응답 ${database.milliseconds < 1 ? '1ms 미만' : `${database.milliseconds}ms`} · 저장한 크기 ${sizeLabel(database.size)}</p>
       <p class="muted small">${database.own ? '이 서버 PC에 저장해요. 자동 백업은 아직 없으니, 서버를 끈 뒤 자료 폴더를 통째로 복사해 두세요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
-    + card('model', 'LLM 연결', llm.connected ? 'green' : 'gray', llm.connected ? '연결됨' : '연결 대기', `<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 작업이 없어요.'}</p>
+    + card('model', 'AI 연결', llm.connected ? 'green' : 'gray', llm.connected ? '연결됨' : '연결 대기', `<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 매뉴얼이 없어요.'}</p>
       <p class="muted small">${llm.connected ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
     + card('address', '접속 주소', addresses.length ? 'green' : 'gray', addresses.length ? '다른 기기도 접속' : '이 PC에서만',
       addresses.length ? `${addresses.map((one) => `<p class="server-address"><strong>${esc(one)}</strong> <button class="link" type="button" data-copy="${esc(one)}">복사</button></p>`).join('')}

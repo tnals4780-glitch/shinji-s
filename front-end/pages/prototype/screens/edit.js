@@ -150,7 +150,7 @@ if (LIVE) {
       const doc = reviewState.doc
       if (!doc || doc.id !== Store.job?.id) return loadingReview()
       if (!draft || draft.id !== doc.id || draft.revision !== doc.revision) {
-        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline) }
+        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline), solved: [] }
         selected = 0
         message = ''
         mismatch = null
@@ -181,35 +181,36 @@ if (LIVE) {
                 ${doc.sections.map(section => `<option value="${esc(section.locator)}" ${step.locator===section.locator?'selected':''}>${esc(section.locator)}</option>`).join('')}
               </select></label>
               <label>원문 근거<textarea name="quote" maxlength="16000" required>${esc(step.quote)}</textarea></label>
-              <label>작업 단계 이미지<select name="image">
+              <label>작업 사진<select name="image">
                 <option value="">사진 연결 안 함</option>
                 ${photoChoices.map(asset => `<option value="${esc(asset.name)}" ${step.image === asset.name ? 'selected' : ''}>${esc(asset.locator)} · ${esc(asset.name)}</option>`).join('')}
               </select></label>
-              <label><input name="ordered" type="checkbox" ${step.ordered?'checked':''}> 작업 순서를 확인했습니다</label>
+              <label><input name="ordered" type="checkbox" ${step.ordered?'checked':''}> 작업 순서를 확인했어요</label>
               ${step.issues.length ? `<p class="notice orange">${step.issues.map((issue) => esc(issue) + (step.holds?.[issue] ? ` <b>(보류 중 · 사유: ${esc(step.holds[issue])})</b>` : '')).join('<br>')}</p>
-                <label><input name="resolved" type="checkbox"> 원문과 대조해 확인 항목을 해결했습니다</label>` : ''}
+                <label><input name="resolved" type="checkbox" ${draft.solved.includes(step) ? 'checked' : ''}> 원문과 비교해 확인할 항목을 해결했어요</label>` : ''}
               ${Object.entries(step.confirmed || {}).map(([value, why]) => `<p class="notice blue small">원문과 다르지만 확정한 값: <b>${esc(value)}</b> · 사유: ${esc(why)}</p>`).join('')}
-              <button class="btn primary" type="submit">검토 저장</button>
+              <button class="btn primary" type="submit">저장</button>
               <button class="btn" type="button" id="rebuild">승인하고 ${MADE_ITEMS} 다시 만들기</button>
               <p class="muted small">${MADE_ITEMS}는 승인한 작업 단계와 똑같이 만들어요. 내용을 바꾸려면 여기서 단계를 고친 뒤 다시 만들어 주세요.</p>
               ${held.length ? `<p class="notice orange small">보류한 단계 ${held.length}개는 빼고 만들어요: ${held.map(({ step: st, no }) => `${no}단계 ${esc(st.title)}`).join(', ')}${numericHeld(draft.outline) ? '<br>수치 항목이 있어서, 확인하기 전에는 게시할 수 없어요.' : ''}</p>` : ''}
              </form>` : ''}
             ${mismatch ? confirmBox(mismatch.list) : ''}
+            <p class="muted small" id="unsavedNote" ${unsaved ? '' : 'hidden'}>저장하지 않은 내용이 있어요.</p>
             <p id="edit-message" role="status">${esc(message)}</p>
           </section>
           <section class="card"><h2>원문</h2>
             <pre id="step-source">${esc(doc.sections.find(section => section.locator === step?.locator)?.text)}</pre>
-            <h2>연결 이미지</h2>
-            ${selectedPhoto ? `<div class="vision-image"><img class="page-image" src="${Api.photo(doc.id, selectedPhoto.name)}" alt="작업지침서 연결 이미지">
+            <h2>연결한 사진</h2>
+            ${selectedPhoto ? `<div class="vision-image"><img class="page-image" src="${Api.photo(doc.id, selectedPhoto.name)}" alt="매뉴얼에 연결한 사진">
               <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="표시 위치 후보">
                 ${regions.map(([x,y,w,h], i) => `<rect x="${x*1000}" y="${y*1000}" width="${w*1000}" height="${h*1000}" class="${step.roi && step.roi.every((value,j)=>value===regions[i][j])?'selected':''}"/><text x="${x*1000}" y="${Math.max(20,y*1000)}">${i+1}</text>`).join('')}
               </svg></div>
-              <p class="muted">${esc(selectedPhoto.locator)} · 담당자가 작업 위치를 확인하세요.</p>` : '<p>연결된 사진이 없습니다.</p>'}
-            ${photoFinding?.status === 'review' ? `<div class="notice blue small"><strong>Vision 검수 초안</strong>
-              <p>${photoFinding.image_kind === 'uncertain' ? '유형 확인 필요' : photoFinding.has_photo ? (photoFinding.has_diagram ? '현장 사진 · 도면/CAD' : '현장 사진') : photoFinding.has_diagram ? '도면/CAD' : '기타 이미지'}</p>
+              <p class="muted">${esc(selectedPhoto.locator)} · 작업 위치가 맞는지 확인해 주세요.</p>` : '<p>연결한 사진이 없어요.</p>'}
+            ${photoFinding?.status === 'review' ? `<div class="notice blue small"><strong>AI가 사진을 확인한 결과</strong>
+              <p>${photoFinding.image_kind === 'uncertain' ? '유형 확인 필요' : photoFinding.has_photo ? (photoFinding.has_diagram ? '현장 사진 · 도면/CAD' : '현장 사진') : photoFinding.has_diagram ? '도면/CAD' : '기타 사진'}</p>
               <p>${esc(photoFinding.description)}</p>
-              <p>원문 일치 표기: ${esc((photoFinding.verified_labels || []).join(', ') || '확인 필요')}</p></div>` :
-              photoFinding?.status === 'unavailable' ? '<p>Vision 자동 검수를 완료하지 못했습니다. 이미지를 직접 확인하세요.</p>' : ''}
+              <p>원문과 같은 글자: ${esc((photoFinding.verified_labels || []).join(', ') || '확인 필요')}</p></div>` :
+              photoFinding?.status === 'unavailable' ? '<p>AI가 사진을 확인하지 못했어요. 직접 확인해 주세요.</p>' : ''}
             ${regions.map((_, index) => `<button type="button" class="btn" data-region="${index}">표시 위치 ${index+1}</button>`).join('')}
           </section>
         </div><a class="btn" href="#/review">내용 확인으로 돌아가기</a></main>`
@@ -228,7 +229,7 @@ if (LIVE) {
       }
       const form = document.getElementById('step-editor')
       function updateDraft() {
-        if (!form) return
+        if (!form || !form.isConnected) return
         const data = new FormData(form)
         const step = draft.outline[selected]
         for (const name of ['title', 'detail', 'locator', 'quote', ...STEP_FIELDS.map(([key]) => key)]) step[name] = data.get(name)
@@ -237,8 +238,18 @@ if (LIVE) {
           step.roi = null
         }
         step.ordered = data.has('ordered')
-        if (data.has('resolved')) { step.issues = []; step.holds = {} }
+        draft.solved = draft.solved.filter((one) => one !== step)
+        if (data.has('resolved')) draft.solved.push(step)
       }
+      // 고칠 때마다 초안에 담아 두고, 저장하지 않고 나가려 하면 묻는다
+      const touched = () => { updateDraft(); mark() }
+      const mark = () => {
+        unsaved = { save: async () => { await save(true); return !unsaved }, drop: () => { draft = null } }
+        const note = document.getElementById('unsavedNote')
+        if (note) note.hidden = false
+      }
+      // 해결했다고 표시한 단계는 확인할 문구를 지워서 보낸다
+      const toSend = () => draft.outline.map((step) => draft.solved.includes(step) ? { ...step, issues: [], holds: {} } : step)
       document.getElementById('step-select').onchange = event => {
         updateDraft()
         mismatch = null
@@ -250,9 +261,12 @@ if (LIVE) {
         mismatch = null
         selected = draft.outline.length ? selected + 1 : 0
         draft.outline.splice(selected, 0, blank())
+        mark()
         render()
       }
       if (!form) return
+      form.addEventListener('input', touched)
+      form.addEventListener('change', touched)
       form.elements.caution.oninput = form.elements.quote.oninput = () => {
         document.getElementById('caution-note').hidden = !cautionDiffers({ caution: form.elements.caution.value, quote: form.elements.quote.value })
       }
@@ -263,7 +277,8 @@ if (LIVE) {
           const step = draft.outline[selected]
           const asset = doc.assets.find(asset => asset.name === step.image)
           step.roi = asset?.vision?.regions?.[Number(button.dataset.region)] || null
-          message = step.roi ? '후보 위치를 선택했습니다. 원문 확인 후 검토 저장을 누르세요.' : ''
+          mark()
+          message = step.roi ? '위치를 골랐어요. 원문을 확인한 뒤 저장을 눌러 주세요.' : ''
           render()
         }
       })
@@ -274,7 +289,8 @@ if (LIVE) {
       // 저장하고 화면의 초안을 서버 값으로 맞춘다 (보던 단계는 그대로)
       const keep = (saved) => {
         reviewState = { ...freshReview(), doc: saved }
-        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline) }
+        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline), solved: [] }
+        unsaved = null
         selected = Math.min(selected, draft.outline.length - 1)
       }
       const fail = (err, run) => {
@@ -286,7 +302,7 @@ if (LIVE) {
         render()
         if (mismatch) document.getElementById('confirmTitle')?.focus()
       }
-      // 고친 단계를 저장·승인하고 콘텐츠를 새로 만든다 (2026-12-21 결정: 직접 수정은 단계 고치고 다시 만들기)
+      // 고친 단계를 저장·승인하고 교육 자료를 새로 만든다 (2026-12-21 결정: 직접 수정은 단계 고치고 다시 만들기)
       document.getElementById('rebuild').onclick = async event => {
         updateDraft()
         event.target.disabled = true
@@ -295,7 +311,7 @@ if (LIVE) {
       async function rebuild() {
         mismatch = null
         try {
-          keep(await Api.review(doc.id, draft.outline, draft.revision))
+          keep(await Api.review(doc.id, toSend(), draft.revision))
           keep(await Api.review(doc.id, draft.outline, draft.revision, true, heldSteps(draft.outline).length > 0))
           await Api.generate(doc.id)
           previewState = freshPreview()
@@ -309,17 +325,19 @@ if (LIVE) {
         event.submitter.disabled = true
         await save()
       }
-      async function save() {
+      // quiet: 나가면서 저장할 때. 되면 다시 그리지 않는다
+      async function save(quiet = false) {
         mismatch = null
         try {
-          keep(await Api.review(doc.id, draft.outline, draft.revision))
-          message = '검토 내용을 저장했습니다.'
-        } catch (err) { fail(err, save) }
+          keep(await Api.review(doc.id, toSend(), draft.revision))
+          message = quiet ? '' : '저장했어요.'
+          if (quiet) return
+        } catch (err) { fail(err, () => save()) }
         show()
       }
       if (mismatch) {
         const run = mismatch.run
-        bindConfirm(mismatch.list, draft.outline, (steps) => { updateDraft(); steps.forEach((st, i) => { draft.outline[i].confirmed = st.confirmed }); run() },
+        bindConfirm(mismatch.list, draft.outline, (steps) => { updateDraft(); steps.forEach((st, i) => { draft.outline[i].confirmed = st.confirmed }); mark(); run() },
           () => { mismatch = null; render() })
       }
     },

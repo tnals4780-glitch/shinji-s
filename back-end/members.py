@@ -16,25 +16,26 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 import store
-from auth import admin_user, forget_tries
+from auth import admin_user, forget_tries, worded
 from database.db.directory import accounts, roster
 from database.db.directory.postgres import DirectoryError, connect
 
 router = APIRouter(prefix='/members')
 
-# 할 일 → (화면에 보일 이름, 할 수 있는 지금 상태, 처리 기록의 종류)
+# 할 일 → (끝난 뒤의 안내, 할 수 있는 지금 상태, 처리 기록의 종류)
 ACTIONS = {
-    'stop': ('이용 정지', ('on',), 'disable'),
-    'open': ('정지 해제', ('off',), 'enable'),
-    'reset': ('비밀번호 초기화', ('on', 'off'), 'password_reset'),
-    'leave': ('퇴사 처리', ('none', 'on', 'off'), 'disable'),
-    'back': ('퇴사 취소', ('left',), None),
+    'stop': ('{} 님의 이용을 정지했어요.', ('on',), 'disable'),
+    'open': ('{} 님의 정지를 해제했어요.', ('off',), 'enable'),
+    'reset': ('{} 님의 비밀번호를 초기화했어요.', ('on', 'off'), 'password_reset'),
+    'leave': ('{} 님을 퇴사 처리했어요.', ('none', 'on', 'off'), 'disable'),
+    'back': ('{} 님의 퇴사를 취소했어요.', ('left',), None),
 }
 STATE = '''CASE WHEN e.employment_status = 'terminated' THEN 'left' WHEN a.account_id IS NULL THEN 'none'
                 WHEN a.status = 'active' THEN 'on' ELSE 'off' END'''
 COLUMNS = {'employee_number': ('사원번호', '사번', 'employee_number'), 'name': ('이름', '성명', 'name'),
            'department_code': ('부서', '부서명', 'department', 'department_code')}
 MAX_PROBLEMS = 50
+ADDED = '관리자 추가'
 
 
 class Person(BaseModel):
@@ -53,6 +54,17 @@ class Action(BaseModel):
     reason: str = Field('', max_length=100)
 
 
+def done_name(kind, why):
+    """처리 기록에 보일 이름. 기록의 종류는 셋뿐이라 퇴사, 관리자 넘기기, 관리자 추가는 서버가 사유 앞에 붙인 글로 알아본다."""
+    if kind == 'disable' and why.startswith('퇴사: '):
+        return {'what': '퇴사 처리', 'why': why.removeprefix('퇴사: ')}
+    if kind == 'disable' and why.startswith('관리자 넘김('):
+        return {'what': '관리자 넘기기', 'why': why}
+    if kind == 'password_reset' and why == ADDED:
+        return {'what': '관리자 추가', 'why': '새 관리자'}
+    return {'what': {'disable': '이용 정지', 'enable': '정지 해제', 'password_reset': '비밀번호 초기화'}[kind], 'why': why}
+
+
 @router.get('')
 def members(admin=Depends(admin_user)):
     with store.directory() as db:
@@ -67,7 +79,6 @@ def members(admin=Depends(admin_user)):
                    extract(epoch FROM a.created_at)::float8, extract(epoch FROM a.last_login_at)::float8, a.must_change_password
             FROM wisync.user_accounts a WHERE a.employee_id IS NULL
             ORDER BY role, number''').fetchall()
-    names = {'disable': '이용 정지', 'enable': '정지 해제', 'password_reset': '비밀번호 초기화'}
     logs = store.many('''SELECT extract(epoch FROM l.created_at)::float8 AS at, coalesce(w.admin_login_id, '') AS who, l.action AS what,
                                 coalesce(e.name, t.admin_login_id) AS target, l.reason AS why
                          FROM wisync.account_admin_logs l
@@ -75,7 +86,7 @@ def members(admin=Depends(admin_user)):
                          JOIN wisync.user_accounts t ON t.account_id = l.target_account_id
                          LEFT JOIN wisync.employees e ON e.employee_id = t.employee_id
                          ORDER BY l.admin_log_id DESC LIMIT 100''')
-    return {'members': people, 'logs': [{**row, 'what': names[row['what']]} for row in logs]}
+    return {'members': people, 'logs': [{**row, **done_name(row['what'], row['why'])} for row in logs]}
 
 
 # ---- 사원 명단 등록 ----
@@ -135,19 +146,20 @@ def register(raw, entries, approval=None, ask=True):
         departments = use_departments(db, entries)
         changes, issues = roster.make_plan(db, entries, None, None)
         count = {kind: sum(one['action'] == kind for one in changes) for kind in ('insert', 'update', 'unchanged')}
-        names = {'employee_number': '사원 번호', 'department_code': '부서', 'name': '이름'}
-        problems = []
-        for one in issues:
-            key, _, rest = one['reason'].partition(' ')
-            problems.append({'line': one['line'], 'reason': f'{names[key]} {rest}' if key in names else one['reason']})
+        problems = [{'line': one['line'], 'reason': worded(one['reason'])} for one in issues]
+        teams = {row['department_id']: row['name'] for row in db.execute('SELECT department_id, name FROM wisync.departments')}
+        # 이미 등록한 사람의 이름이나 부서가 바뀌면 누가 어떻게 바뀌는지 모두 알린다. 번호를 잘못 적으면 다른 사람이 될 수 있다
+        updates = [{'number': one['values'][0], 'name': [one['prior'][1], one['values'][1]],
+                    'department': [teams.get(one['prior'][2], ''), teams.get(one['values'][2], '')]}
+                   for one in changes if one['action'] == 'update']
         file_hash = hashlib.sha256(raw).hexdigest()
-        token = hashlib.sha256(json.dumps([file_hash, departments, problems, [
+        token = hashlib.sha256(json.dumps([file_hash, departments, problems, updates, [
             (one['line'], one['action'], one['fields']) for one in changes]]).encode()).hexdigest()
         if ask and approval is None or problems:
             db.rollback()  # 확인만 하고 아무것도 저장하지 않는다
             lengths = {len(data['employee_number']) for _, data in entries if data}
             return {'saved': False, 'approval': '' if problems else token, 'count': count, 'departments': departments,
-                    'problems': problems[:MAX_PROBLEMS], 'problem_count': len(problems), 'mixed_lengths': len(lengths) > 1,
+                    'problems': problems[:MAX_PROBLEMS], 'problem_count': len(problems), 'mixed_lengths': len(lengths) > 1, 'updates': updates,
                     'examples': [{'number': one['values'][0], 'name': one['values'][1]} for one in changes[:3]]}
         if ask and approval != token:
             raise HTTPException(409, '그사이 명단이 바뀌었어요. 파일을 다시 골라 확인해 주세요.')
@@ -196,7 +208,7 @@ def act(form: Action, admin=Depends(admin_user)):
         raise HTTPException(400, '사유를 적어 주세요.')
     if form.action == 'hand' or store.one('SELECT 1 FROM wisync.user_accounts WHERE admin_login_id=%s', (number,)):
         return act_on_admin(form.action, number, reason, admin)
-    what, allowed, logged = ACTIONS[form.action]
+    done, allowed, logged = ACTIONS[form.action]
     password = temporary_password() if form.action == 'reset' else ''
     with store.directory() as db:
         employee = db.execute('SELECT employee_id, name FROM wisync.employees WHERE employee_number=%s FOR UPDATE',
@@ -223,7 +235,7 @@ def act(form: Action, admin=Depends(admin_user)):
                        (now['account_id'], admin['id'], logged, f'퇴사: {reason}'[:100] if form.action == 'leave' else reason))
     if password:
         forget_tries(number)
-    return {'done': f"{employee['name']} · {what} 처리했어요.", 'password': password}
+    return {'done': done.format(employee['name']), 'password': password}
 
 
 # ---- 관리자 추가와 넘기기 ----
@@ -237,12 +249,12 @@ def add_admin(form: NewAdmin, admin=Depends(admin_user)):
         login = accounts.normalize_admin_login(form.admin_id)
         with connect(store.OWNER_URL) as db:
             accounts.create_admin(db, login, password)
-            write_log(db, login, admin, 'password_reset', '관리자 추가')
+            write_log(db, login, admin, 'password_reset', ADDED)
     except DirectoryError as err:
-        raise HTTPException(400, str(err)) from None
+        raise HTTPException(400, worded(err)) from None
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, '이미 있는 관리자 ID이거나 사원 번호와 같아요. 다른 ID로 정해 주세요.') from None
-    return {'done': f'관리자 {login}을(를) 추가했어요.', 'password': password}
+    return {'done': f'관리자를 추가했어요: {login}', 'password': password}
 
 
 def write_log(db, target, admin, logged, reason):
@@ -285,5 +297,5 @@ def act_on_admin(action, number, reason, admin):
             write_log(db, number, admin, ACTIONS[action][2], reason)
     if password:
         forget_tries(number)
-    return {'done': f'관리자를 {number}에게 넘겼어요.' if action == 'hand' else f'{number} · {ACTIONS[action][0]} 처리했어요.',
+    return {'done': f'관리자를 {number}에게 넘겼어요.' if action == 'hand' else ACTIONS[action][0].format(number),
             'password': password}
