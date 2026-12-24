@@ -1,4 +1,4 @@
-"""마이그레이션 004 시험 (테스트용 PostgreSQL 전용, 가짜 데이터).
+"""마이그레이션 004·005·006 시험 (테스트용 PostgreSQL 전용, 가짜 데이터).
 
 실행(저장소 루트):
     $env:WISYNC_TEST_POSTGRES_URL = 'host=127.0.0.1 port=55433 user=<시험 소유자> dbname=postgres'
@@ -21,7 +21,14 @@ from database.db.directory import accounts
 from database.db.directory.postgres import MIGRATIONS, migrate
 
 ROLLBACK = Path(__file__).resolve().parents[1] / 'rollback' / 'postgresql_004_down.sql'
-GRANTS = MIGRATIONS / 'grants'
+ROLLBACK_005 = ROLLBACK.with_name('postgresql_005_down.sql')
+ROLLBACK_006 = ROLLBACK.with_name('postgresql_006_down.sql')
+NAME_005 = '005_manual_revision.sql'
+NAME_006 = '006_block_terminated_reactivation.sql'
+APPLIED = 'SELECT 1 FROM wisync.schema_migrations WHERE name=%s'
+# revision을 뺀 매뉴얼 행 (005 적용 전후 비교용)
+MANUAL_ROW = '''SELECT manual_id, owner_account_id, title, version_label, revision_date, source_path, source_filename,
+    status, error_message, outline, created_at, downloaded_at, retention_extended FROM wisync.manuals ORDER BY manual_id'''
 TEST_ROLES = ('wisync_app_runtime', 'wisync_directory_operator', 'wisync_auth_runtime')
 PASSED = []
 
@@ -45,14 +52,16 @@ def rejects(name, db, error, sql, params=()):
 
 
 def apply_until(db, last):
-    """001~last 번호까지만 적용하고 postgres.migrate와 같은 형식으로 기록한다(004 이전 DB 재현)."""
+    """001~last 번호까지만 적용하고 postgres.migrate와 같은 형식으로 기록한다(004·005·006 이전 DB 재현).
+    이미 적용한 번호는 건너뛴다."""
     with db.transaction():
         db.execute('CREATE SCHEMA IF NOT EXISTS wisync')
         db.execute('''CREATE TABLE IF NOT EXISTS wisync.schema_migrations (
             name text PRIMARY KEY, sha256 text NOT NULL,
             applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+        applied = {row['name'] for row in db.execute('SELECT name FROM wisync.schema_migrations')}
         for path in sorted(MIGRATIONS.glob('*.sql')):
-            if int(path.name[:3]) <= last:
+            if int(path.name[:3]) <= last and path.name not in applied:
                 db.execute(path.read_text(encoding='utf-8'))
                 db.execute('INSERT INTO wisync.schema_migrations(name, sha256) VALUES (%s, %s)',
                            (path.name, hashlib.sha256(path.read_bytes()).hexdigest()))
@@ -113,9 +122,8 @@ def test_migration(db, base):
     print('1. 003 상태 + 가짜 데이터 → 004 적용')
     apply_until(db, 3)
     ids, active = seed_legacy(db)
-    migrate(db)
-    check('004 적용 기록', db.execute("SELECT 1 FROM wisync.schema_migrations "
-                                       "WHERE name='004_accounts_and_contents.sql'").fetchone())
+    apply_until(db, 4)
+    check('004 적용 기록', db.execute(APPLIED, ('004_accounts_and_contents.sql',)).fetchone())
     check('활성화 대기 계정 삭제', db.execute('SELECT count(*) AS n FROM wisync.user_accounts').fetchone()['n'] == 1)
     row = db.execute('SELECT role_code, status, must_change_password FROM wisync.user_accounts '
                      'WHERE account_id=%s', (active,)).fetchone()
@@ -124,26 +132,86 @@ def test_migration(db, base):
     check('세션 유지', db.execute('SELECT count(*) AS n FROM wisync.account_sessions').fetchone()['n'] == 1)
     check('login_id 칼럼 삭제', not db.execute('''SELECT 1 FROM information_schema.columns
         WHERE table_schema='wisync' AND table_name='user_accounts' AND column_name='login_id' ''').fetchone())
+    with db.transaction():
+        db.execute('''INSERT INTO wisync.manuals(owner_account_id, title, version_label, source_path, source_filename,
+            status, outline) VALUES (%s, '가짜 004 매뉴얼', 'Rev.1', 'manuals/0/old.pdf', 'old.pdf', 'draft',
+            '[{"title": "가짜 단계"}]')''', (active,))
+    before = db.execute(MANUAL_ROW).fetchall()
+    print(f'     004 상태 manuals: {before}')
     after_004 = catalog(db)
 
-    print('2. 되돌리기 → 003 구조와 비교')
+    print('2. 005 적용: manuals.revision 추가 (기존 행은 그대로, revision만 0)')
+    apply_until(db, 5)
+    check('005 적용 기록', db.execute(APPLIED, (NAME_005,)).fetchone())
+    after = db.execute(MANUAL_ROW).fetchall()
+    revisions = db.execute('SELECT revision FROM wisync.manuals ORDER BY manual_id').fetchall()
+    print(f'     005 적용 뒤 manuals: {after}, revision: {revisions}')
+    check('005 적용 뒤 기존 매뉴얼 행 그대로', after == before)
+    check('005 적용 뒤 기존 행 revision = 0', revisions == [{'revision': 0}])
+    rejects('revision 음수 차단', db, errors.CheckViolation, 'UPDATE wisync.manuals SET revision = -1')
+    rejects('revision NULL 차단', db, errors.NotNullViolation, 'UPDATE wisync.manuals SET revision = NULL')
+    with db.transaction():
+        stale = db.execute('''UPDATE wisync.manuals SET revision = revision + 1
+                              WHERE revision = 0 RETURNING revision''').fetchall()
+        late = db.execute('UPDATE wisync.manuals SET revision = revision + 1 WHERE revision = 0').rowcount
+    check('저장할 때 번호 올리기, 옛 번호로 저장하면 0행', stale == [{'revision': 1}] and late == 0)
+    with db.transaction():
+        db.execute('UPDATE wisync.manuals SET revision = 0')
+    after_005 = catalog(db)
+
+    print('3. 006 적용 전 검사: 퇴사자인데 active인 계정이 있으면 데이터를 바꾸지 않고 멈춤')
+    with db.transaction():
+        db.execute("UPDATE wisync.employees SET employment_status='terminated' WHERE employee_id=%s",
+                   (ids['00123'],))
+    try:
+        migrate(db)
+    except errors.RaiseException as exc:
+        check('006 사전 검사가 오류로 멈춤', '퇴사한 사원의 계정' in exc.diag.message_primary)
+    else:
+        raise AssertionError('006 사전 검사가 오류로 멈추지 않음')
+    check('006 미적용·계정 상태 그대로', not db.execute(APPLIED, (NAME_006,)).fetchone() and db.execute(
+        'SELECT status FROM wisync.user_accounts WHERE account_id=%s', (active,)).fetchone()['status'] == 'active')
+    with db.transaction():
+        db.execute("UPDATE wisync.employees SET employment_status='employed' WHERE employee_id=%s",
+                   (ids['00123'],))
+
+    print('4. 006 적용 → 되돌리기 006 → 005 (각 구조와 비교)')
+    migrate(db)
+    check('006 적용 기록', db.execute(APPLIED, (NAME_006,)).fetchone())
+    after_006 = catalog(db)
+    for label, path in (('004', ROLLBACK), ('005', ROLLBACK_005)):
+        try:
+            db.execute(path.read_text(encoding='utf-8'))
+        except errors.RaiseException:
+            db.execute('ROLLBACK')
+            check(f'006이 남아 있으면 {label} 되돌리기 차단', True)
+        else:
+            raise AssertionError(f'006이 남아 있는데 {label} 되돌리기가 실행됨')
+    db.execute(ROLLBACK_006.read_text(encoding='utf-8'))
+    check('006 되돌린 구조 = 005 구조', catalog(db) == after_005)
+    check('006 기록 삭제', not db.execute(APPLIED, (NAME_006,)).fetchone())
+    db.execute(ROLLBACK_005.read_text(encoding='utf-8'))
+    check('005 되돌린 구조 = 004 구조', catalog(db) == after_004)
+    check('005 기록 삭제·매뉴얼 행 그대로', not db.execute(APPLIED, (NAME_005,)).fetchone()
+          and db.execute(MANUAL_ROW).fetchall() == before)
+
+    print('5. 004 되돌리기 → 003 구조와 비교')
     db.execute(ROLLBACK.read_text(encoding='utf-8'))
-    check('004 기록 삭제', not db.execute("SELECT 1 FROM wisync.schema_migrations "
-                                         "WHERE name='004_accounts_and_contents.sql'").fetchone())
+    check('004 기록 삭제', not db.execute(APPLIED, ('004_accounts_and_contents.sql',)).fetchone())
     check('되돌린 구조 = 새로 만든 003 구조', catalog(db) == catalog(base))
     check('되돌린 계정 login_id·역할', db.execute(
         "SELECT a.login_id, r.role_code FROM wisync.user_accounts a JOIN wisync.account_roles r USING (account_id)"
     ).fetchall() == [{'login_id': f'account-{active}', 'role_code': 'learner'}])
 
-    print('3. 재적용')
+    print('6. 재적용 (004·005·006)')
     migrate(db)
-    check('재적용 구조 = 첫 적용 구조', catalog(db) == after_004)
+    check('재적용 구조 = 첫 적용 구조', catalog(db) == after_006)
     check('재적용 후 기존 계정 유지', db.execute('SELECT count(*) AS n FROM wisync.user_accounts').fetchone()['n'] == 1)
     return ids, active
 
 
 def test_accounts(db, ids):
-    print('4. 사원 번호 가입과 차단')
+    print('7. 사원 번호 가입과 차단')
     with db.transaction():
         account = signup(db, '00456')
     check('등록·재직 사원 가입 → 일반 사용자', account['role_code'] == 'member')
@@ -173,7 +241,7 @@ def test_accounts(db, ids):
             "INSERT INTO wisync.employees(employee_number, name, department_id) "
             "SELECT '00456', '가짜', department_id FROM wisync.departments LIMIT 1")
 
-    print('5. 관리자 ID와 운영 명령')
+    print('8. 관리자 ID와 운영 명령')
     accounts.create_admin(db, 'fake-admin', 'FakeAdminPw123')
     row = db.execute("SELECT employee_id, role_code, must_change_password FROM wisync.user_accounts "
                      "WHERE admin_login_id='fake-admin'").fetchone()
@@ -192,10 +260,26 @@ def test_accounts(db, ids):
     accounts.terminate_employee(db, '00456')
     check('퇴사 처리 → 계정 이용 정지', db.execute('SELECT status FROM wisync.user_accounts WHERE employee_id=%s',
                                                    (ids['00456'],)).fetchone()['status'] == 'disabled')
+    status = 'SELECT status FROM wisync.user_accounts WHERE employee_id=%s'
+    try:
+        accounts.set_account_status(db, '00456', 'active')
+    except errors.CheckViolation as exc:
+        check('006: 퇴사자 계정 정지 해제(enable) 차단', '퇴사한 사원의 계정' in exc.diag.message_primary)
+    else:
+        raise AssertionError('006: 퇴사자 계정이 다시 active가 됨')
+    check('006: 차단 후 퇴사자 계정은 그대로 정지', db.execute(status, (ids['00456'],)).fetchone()['status'] == 'disabled')
+    accounts.set_account_status(db, '00456', 'disabled')
+    check('006: 퇴사자 계정 정지(disable)는 허용', True)
+    accounts.set_account_status(db, '00123', 'disabled')
+    accounts.set_account_status(db, '00123', 'active')
+    check('006: 재직자 계정 정지 해제(enable) 허용', db.execute(status, (ids['00123'],)).fetchone()['status'] == 'active')
+    accounts.set_account_status(db, 'fake-admin', 'disabled')
+    accounts.set_account_status(db, 'fake-admin', 'active')
+    check('006: 관리자 ID 정지 해제 허용', True)
 
 
 def test_contents(db, owner):
-    print('6. 세 종류 콘텐츠 저장')
+    print('9. 세 종류 콘텐츠 저장')
     with db.transaction():
         manual = db.execute('''INSERT INTO wisync.manuals(owner_account_id, title, version_label, revision_date,
             source_path, source_filename) VALUES (%s, '가짜 작업지침서', 'Rev.1', '2026-12-01',
@@ -256,7 +340,7 @@ def test_contents(db, owner):
 
 
 def test_grants(db, ids):
-    print('7. 권한(grants/app.sql, grants/directory_004.sql)')
+    print('10. 권한(grants/app.sql, grants/directory_004.sql)')
     for name in ('grants/exchange.sql', 'grants/app.sql', 'grants/directory_004.sql'):
         db.execute((MIGRATIONS / name).read_text(encoding='utf-8'))
     with db.transaction():
@@ -280,7 +364,10 @@ def test_grants(db, ids):
                    "VALUES (%s, 'quiz', %s, 1, 2)", (content, owner))
         db.execute('INSERT INTO wisync.account_admin_logs(target_account_id, actor_account_id, action, reason) '
                    "VALUES (%s, %s, 'disable', '가짜 사유')", (owner, owner))
+        saved = db.execute('''UPDATE wisync.manuals SET outline='[]', revision=revision+1
+                              WHERE manual_id=%s AND revision=0 RETURNING revision''', (manual,)).fetchone()
         db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
+    check('005: 앱 역할이 내용 저장과 함께 revision 올리기', saved == {'revision': 1})
     check('앱 역할 콘텐츠 저장·처리 기록·작업 삭제(CASCADE)', not db.execute(
         'SELECT 1 FROM wisync.content_results WHERE content_id=%s', (content,)).fetchone())
     for label, sql in (('앱 역할의 role_code 지정 차단',
@@ -302,6 +389,15 @@ def test_grants(db, ids):
         accounts.set_account_status(db, 'A-0001', 'disabled')
         accounts.set_account_status(db, 'A-0001', 'active')
     check('운영자 역할 이용 정지·해제', True)
+    for role in ('wisync_app_runtime', 'wisync_directory_operator'):
+        try:
+            with db.transaction():
+                db.execute(f'SET LOCAL ROLE {role}')
+                db.execute("UPDATE wisync.user_accounts SET status='active' WHERE employee_id=%s", (ids['00456'],))
+        except errors.CheckViolation:
+            check(f'006: {role} 역할도 퇴사자 계정 재활성화 차단', True)
+        else:
+            raise AssertionError(f'006: {role} 역할이 퇴사자 계정을 재활성화함')
     try:
         with db.transaction():
             db.execute('SET LOCAL ROLE wisync_directory_operator')
