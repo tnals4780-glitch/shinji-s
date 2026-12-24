@@ -16,6 +16,9 @@ function render() {
   // 자료를 고르지 않고 보기·풀기 주소만 치면 목록부터 보여 준다
   const learnPlay = path.match(/^\/learn\/(video|quiz)\/(play|done)$/)
   if (learnPlay && (!learnState.now || (learnPlay[2] === 'done' && !pkgState.wrong))) return go('/learn/' + learnPlay[1])
+  // 영상을 끝까지 보기 전에는 퀴즈 주소를 바로 열어도 영상으로 보낸다. 서버도 이때 낸 답은 받지 않는다
+  if (path === '/learn/quiz/play' && !isAdmin() && !pkgState.watched) return go('/learn/video/play')
+  if (path === '/pkg/quiz' && LIVE && lesson && Store.company && !isAdmin() && !pkgState.watched) return go('/pkg/video')
   if (path === '/admin') return go('/admin/members')
   if (path === '/admin/jobs') return go('/home') // 변환 작업 현황은 변환 작업에 합쳤다
   // 서버에서 교육영상을 고르지 않고 주소만 치면 목록부터 보여 준다(?course= 주소는 live-course.js가 처리)
@@ -47,7 +50,18 @@ function go(path) {
   location.hash = '#' + path
 }
 
-window.addEventListener('hashchange', render)
+let shownHash = location.hash
+window.addEventListener('hashchange', () => {
+  // 고친 내용을 저장하지 않았으면 있던 화면에 그대로 두고 먼저 묻는다
+  if (unsaved && location.hash !== shownHash) {
+    const target = location.hash
+    history.replaceState(null, '', shownHash)
+    return askUnsaved(() => { location.hash = target })
+  }
+  shownHash = location.hash
+  document.getElementById('unsavedAsk')?.remove()
+  render()
+})
 window.addEventListener('DOMContentLoaded', async () => {
   if (LIVE && !location.hash.startsWith('#/pkg')) {
     const requested = location.hash

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import psycopg
 import uvicorn
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -20,6 +21,7 @@ try:
     import courses
     import manuals
     import members
+    import questions
     import reviews
     import status
 except Exception as err:
@@ -27,7 +29,8 @@ except Exception as err:
         local_db.stop()
     if type(err).__name__ != 'DirectoryError' and not isinstance(err, psycopg.Error):
         raise
-    raise SystemExit(f'데이터베이스를 준비하지 못했어요. 접속 주소와 권한을 확인해 주세요.\n{err}') from None
+    hint = ' 접속 주소와 권한을 확인해 주세요.' if isinstance(err, psycopg.Error) else ''
+    raise SystemExit(f'데이터베이스를 준비하지 못했어요.{hint}\n{err}') from None
 
 FRONTEND = Path(__file__).resolve().parents[1] / 'front-end'
 
@@ -64,6 +67,13 @@ def database_down(request, err):
     return JSONResponse({'detail': '데이터베이스에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.'}, status_code=503)
 
 
+@app.exception_handler(RequestValidationError)
+def bad_input(request, err):
+    # 기본 답은 받은 글을 그대로 돌려주다가 깨진 글자에서 멈춘다. 어느 칸인지만 서버 창에 남긴다
+    logging.warning('받을 수 없는 입력: %s %s', request.url.path, [(one['loc'], one['type']) for one in err.errors()][:5])
+    return JSONResponse({'detail': '입력한 내용을 읽지 못했어요. 너무 길거나 쓸 수 없는 글자가 있는지 확인해 주세요.'}, status_code=400)
+
+
 @app.exception_handler(psycopg.DataError)
 def bad_text(request, err):
     return JSONResponse({'detail': '저장할 수 없는 글자가 들어 있어요. 입력한 내용을 확인해 주세요.'}, status_code=400)
@@ -74,12 +84,13 @@ app.include_router(members.router, prefix='/api')
 app.include_router(manuals.router, prefix='/api')
 app.include_router(reviews.router, prefix='/api')
 app.include_router(courses.router, prefix='/api')
+app.include_router(questions.router, prefix='/api')
 app.include_router(status.router, prefix='/api')
 
 
 @app.api_route('/api/{path:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
 def not_yet(path: str):
-    return JSONResponse({'detail': '아직 만들지 않은 기능이에요. 다음 단계에서 서버에 추가할 예정이에요.'}, status_code=501)
+    return JSONResponse({'detail': '아직 쓸 수 없는 기능이에요.'}, status_code=501)
 
 
 @app.get('/')
@@ -95,6 +106,10 @@ if __name__ == '__main__':
     if auth.has_admin():
         opened = address
         print(f'\n접속 주소: {address}')
+    elif not os.environ.get(auth.store.OWNER_URL):
+        opened = address
+        print(f'\n접속 주소: {address}\n아직 관리자가 없어요. 서버 담당자가 create-admin 명령으로 만들어 주세요. '
+              '방법: front-end/README.md의 "운영 데이터베이스에 반영하기"')
     else:
         opened = f'{address}{auth.PAGE}?setup={auth.SETUP_CODE}#/setup'
         print(f'\n아직 관리자가 없어요. 아래 "첫 관리자 만들기" 주소를 여세요. (다른 사람에게 보내지 마세요)\n{opened}')

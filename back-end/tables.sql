@@ -1,4 +1,5 @@
 -- 데이터베이스 담당의 구조(wisync)에 아직 자리가 없는 값만 담는 서버의 표. 서버를 켤 때 없으면 만든다.
+-- 운영 데이터베이스에서는 서버가 실행하지 않는다. 스키마 소유자가 한 묶음(psql -1)으로 실행한다: front-end/README.md의 "운영 데이터베이스에 반영하기"
 -- wisync에 같은 자리가 생기면 그쪽으로 옮기고 여기서 지운다.
 CREATE SCHEMA IF NOT EXISTS wisync_server;
 

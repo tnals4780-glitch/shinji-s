@@ -1,7 +1,7 @@
 // 시제품 ↔ 백엔드(FastAPI) 연결
 // - 서버 주소(http://…/assets/pages/prototype/)로 열면 실제 API(/api/…)를 쓴다.
 // - index.html을 더블클릭(file://)하면 예전처럼 가짜 데이터로만 움직인다. 슬라이드 캡처도 이 방식.
-// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py, 서버 상태는 status.py. 매뉴얼은 manuals.py·reviews.py, 게시·학습·결과는 courses.py. 문서 정리와 영상·퀴즈 만들기는 LLM 담당의 기능을 llm.py가 불러온다.
+// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py, 서버 상태는 status.py, AI 매뉴얼 도우미는 questions.py. 매뉴얼은 manuals.py·reviews.py, 게시·학습·결과는 courses.py. 문서 정리와 영상·퀴즈 만들기는 LLM 담당의 기능을 llm.py가 불러온다.
 
 const LIVE = location.protocol === 'http:' || location.protocol === 'https:'
 
@@ -19,12 +19,14 @@ const Api = {
     // 로그인 없이 여는 화면(로그인, 가입 등)에서는 로그인 화면으로 보내지 않는다
     const open = typeof PUBLIC_ROUTES !== 'undefined' && PUBLIC_ROUTES.includes(location.hash.replace('#', '') || '/')
     if (res.status === 401 && path !== '/login' && !open) {
-      sessionStorage.clear()
-      go('/login')
+      // 저장하지 않은 내용이 있으면 화면을 지우지 않는다. 새 탭에서 로그인하면 이어서 저장할 수 있다
+      if (unsaved) throw Object.assign(new Error('로그인이 끝났어요. 이 창은 그대로 두고 새 탭에서 로그인한 뒤, 여기로 돌아와 다시 저장해 주세요.'), { status: 401 })
+      if (path === '/session') { sessionStorage.clear(); go('/login') } // 화면을 처음 여는 중이라 지울 것이 없다
+      else endSession('로그인이 끝났어요. 다시 로그인해 주세요.')
     }
     if (!res.ok) {
       const err = new Error(typeof body.detail === 'string' ? body.detail : '요청을 처리하지 못했어요. 입력값을 확인해 주세요.')
-      Object.assign(err, { status: res.status, code: body.code, mismatches: body.mismatches })
+      Object.assign(err, { status: res.status, code: body.code, mismatches: body.mismatches, same: body.same })
       throw err
     }
     return body
@@ -72,7 +74,7 @@ const Api = {
     xhr.onload = () => {
       let body = {}
       try { body = JSON.parse(xhr.responseText) } catch (e) {}
-      if (xhr.status === 401) { sessionStorage.clear(); go('/login') }
+      if (xhr.status === 401) endSession('로그인이 끝났어요. 다시 로그인해 주세요.')
       if (xhr.status >= 200 && xhr.status < 300) return resolve(body)
       const err = new Error(typeof body.detail === 'string' ? body.detail : '요청을 처리하지 못했어요. 입력값을 확인해 주세요.')
       err.status = xhr.status
@@ -85,6 +87,9 @@ const Api = {
   llm: () => Api.call('/llm'),
   addSample: () => Api.call('/manuals/sample', { method: 'POST' }),
   removeManual: (id) => Api.call('/manuals/' + encodeURIComponent(id), { method: 'DELETE' }),
+  // AI 매뉴얼 도우미: 물어볼 매뉴얼 목록과 AI 상태({problem, manuals}), 질문하기
+  questions: () => Api.call('/questions'),
+  ask: (manual, question) => Api.call('/questions', { method: 'POST', data: { manual: Number(manual), question } }),
   // 확인 중인 작업만 받기 전에 한 번 7일 연장. 응답은 GET /manuals/{id}와 같은 모양(expires·days_left·can_extend 포함).
   extend: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/extend', { method: 'POST' }),
   // withoutHeld: 보류한 단계는 빼고 승인. 원문과 다른 값이 있으면 code가 source_mismatch인 오류와 mismatches 목록이 온다.
@@ -94,7 +99,8 @@ const Api = {
   courses: () => Api.call('/courses'),
   course: (id) => Api.call('/courses/' + encodeURIComponent(id)),
   checks: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/checks'),
-  publish: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/publish', { method: 'POST' }),
+  // 이름이 같은 게시 자료가 있으면 code가 same_name인 오류와 same 목록이 온다. same_name에 'down'(예전 것 내리기)이나 'keep'(같이 두기)을 넣어 다시 보낸다
+  publish: (id, same_name = 'ask') => Api.call('/courses/' + encodeURIComponent(id) + '/publish', { method: 'POST', data: { same_name } }),
   unpublish: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/unpublish', { method: 'POST' }),
   // 퀴즈 점수. 관리자는 모두, 직원은 자기 기록만 온다
   results: () => Api.call('/results'),
@@ -117,12 +123,12 @@ function issueType(text) {
 }
 
 // 매뉴얼 상태 → 홈 목록 표시
-// 대기 중·변환 중은 이어서 갈 화면이 없다(next 없음). 변환이 끝나면 확인 필요·검토 전·읽기 실패 중 하나가 된다.
+// 대기 중·변환 중은 이어서 갈 화면이 없다(next 없음). 변환이 끝나면 확인 필요·읽기 실패 중 하나가 된다.
 const MANUAL_STATUS = {
   waiting: { label: '대기 중', tone: 'blue', wait: '대기 중…' },
   converting: { label: '변환 중', tone: 'blue', wait: '변환 중…' },
-  llm_wait: { label: 'LLM 연결 대기', tone: 'gray' }, // 글자는 읽었고, LLM 담당의 기능이 연결되면 이어서 정리한다
-  draft: { label: '검토 전', tone: 'yellow', next: '/review', btn: '이어서 하기' },
+  llm_wait: { label: 'AI 연결 대기', tone: 'gray' }, // 글자는 읽었고, LLM 담당의 기능이 연결되면 이어서 정리한다
+  draft: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   needs_review: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   approved: { label: '확인 완료', tone: 'green', next: '/preview', btn: '미리보기' },
   unreadable: { label: '읽기 실패', tone: 'red', next: '/upload', btn: '다시 올리기' },
@@ -141,12 +147,12 @@ const numericHeld = (outline) => heldSteps(outline).some(({ step }) => Object.ke
 
 // 서버에 아직 API가 없어 가짜 데이터로 보여 주는 화면에 붙이는 안내
 function mockBanner(what) {
-  return LIVE ? `<div class="notice orange small">이 화면은 아직 서버와 연결되지 않았어요. ${what} API가 생기면 연결할 예정이라 지금은 예시 데이터예요.</div>` : ''
+  return LIVE ? `<div class="notice orange small">이 화면은 아직 쓸 수 없어요. ${what} 기능이 생기기 전까지 예시 내용을 보여 드려요.</div>` : ''
 }
 
-// 서버(LIVE)에 아직 API가 없는 기능: 숨기지 않고 보여 주되 "서버 기능 없음" 표시를 붙인다(원인을 찾기 쉽게).
+// 서버(LIVE)에 아직 API가 없는 기능: 숨기지 않고 보여 주되 "아직 쓸 수 없어요" 표시를 붙인다(원인을 찾기 쉽게).
 function noApi(what) {
-  return LIVE ? `<span class="badge orange no-api" title="서버에 이 기능의 API가 아직 없어요">서버 기능 없음: ${what}</span>` : ''
+  return LIVE ? `<span class="badge orange no-api" title="${what} 기능은 아직 만들고 있어요">아직 쓸 수 없어요</span>` : ''
 }
 
 // 서버의 보관 정보(days_left·auto_delete) → "n일 뒤 자동 삭제" 문구. 하루 남으면 빨갛게.
