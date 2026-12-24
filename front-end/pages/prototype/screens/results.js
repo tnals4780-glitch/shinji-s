@@ -114,7 +114,7 @@ Pages['/results'] = {
     document.getElementById('copy').onclick = () => {
       const shown = s.rows.filter((r) => s.rev === 'all' || r[3] === s.rev)
       const txt = [RESULT_HEAD, ...shown.map((r) => [r[0], r[1], r[2] + ' · ' + r[3], r[4], r[5], r[6], r[7], r[8], r[9]])].map((r) => r.join('\t')).join('\n')
-      try { navigator.clipboard.writeText(txt) } catch (e) {}
+      copyText(txt)
       s.copied = true; render()
     }
   },
@@ -123,21 +123,21 @@ Pages['/results'] = {
 // 서버에 연결하면(LIVE) 직원이 학습 메뉴에서 푼 퀴즈 점수를 서버가 모아 준다 (GET /api/results)
 // 한 사람이 같은 자료를 여러 번 풀면 한 줄로 합친다: 첫 점수, 가장 높은 점수, 푼 횟수.
 if (LIVE) {
-  const HEAD = ['이름', '이메일', '매뉴얼 · 판', '첫 점수', '가장 높은 점수', '푼 횟수', '완료', '마지막으로 푼 때']
+  const HEAD = ['이름', '사원 번호', '매뉴얼 · 판', '첫 점수', '가장 높은 점수', '푼 횟수', '완료', '마지막으로 푼 때']
   const live = { rows: null, error: '', manual: 'all', copied: false }
   const when = (seconds) => shortTime(new Date(seconds * 1000).toISOString())
   // 서버는 최근 것부터 준다
   const merge = (list) => {
     const people = new Map()
     for (const r of list) {
-      const key = r.email + '|' + r.course
-      const row = people.get(key) || { name: r.name, email: r.email, manual: `${r.process} · ${r.version}`, last: r.created, best: 0, tries: 0 }
+      const key = r.number + '|' + r.course
+      const row = people.get(key) || { name: r.name, number: r.number, manual: `${r.process} · ${r.version}`, last: r.created, best: 0, tries: 0 }
       Object.assign(row, { first: r.score, total: r.total, best: Math.max(row.best, r.score), tries: row.tries + 1 })
       people.set(key, row)
     }
     return [...people.values()]
   }
-  const cells = (r) => [r.name, r.email, r.manual, `${r.first}/${r.total}`, `${r.best}/${r.total}`, `${r.tries}번`, r.best === r.total ? '예' : '아니요', when(r.last)]
+  const cells = (r) => [r.name, r.number, r.manual, `${r.first}/${r.total}`, `${r.best}/${r.total}`, `${r.tries}번`, r.best === r.total ? '예' : '아니요', when(r.last)]
   const shown = () => live.rows.filter((r) => live.manual === 'all' || r.manual === live.manual)
 
   Pages['/results'] = {
@@ -154,7 +154,7 @@ if (LIVE) {
       const average = rows.length ? Math.round(rows.reduce((sum, r) => sum + r.first / r.total, 0) / rows.length * 100) : 0
       return `${top(`<button class="btn primary big" id="copy">${s.copied ? '✓ 복사했어요' : '표 복사 (엑셀에 붙여 넣기)'}</button>`)}
         <div class="summary">
-          <div class="card"><span class="muted small">퀴즈를 푼 직원</span><strong class="huge">${new Set(rows.map((r) => r.email)).size}명</strong></div>
+          <div class="card"><span class="muted small">퀴즈를 푼 직원</span><strong class="huge">${new Set(rows.map((r) => r.number)).size}명</strong></div>
           <div class="card"><span class="muted small">완료 (퀴즈 모두 맞힘)</span><strong class="huge">${done}건</strong></div>
           <div class="card"><span class="muted small">첫 점수 평균</span><strong class="huge">${average}%</strong></div>
           <div class="card"><label class="muted small" for="manual">매뉴얼</label><select id="manual"><option value="all">모든 매뉴얼</option>${manuals.map((m) => `<option ${s.manual === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
@@ -183,7 +183,7 @@ if (LIVE) {
         // 엑셀이 수식으로 읽지 않게 =+-@로 시작하는 칸 앞에 '를 붙인다
         const safe = (v) => (/^\s*[=+@-]/.test(v) ? "'" + v : v)
         const text = [HEAD, ...shown().map((r) => cells(r).map(safe))].map((r) => r.join('\t')).join('\n')
-        try { await navigator.clipboard.writeText(text); live.copied = true } catch (err) { live.copied = false }
+        live.copied = await copyText(text)
         redraw()
       }
     },

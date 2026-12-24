@@ -3,7 +3,7 @@
 // 서버 주소로 열면 각 화면이 services/prototype-api.js로 실제 API를 부른다.
 
 // 로그인 없이 볼 수 있는 화면 (/pkg… 결과물 화면도 로그인 없이 연다)
-const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/verify', '/pwfind', '/pwreset']
+const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/pwfind']
 
 function render() {
   const path = location.hash.replace('#', '') || '/'

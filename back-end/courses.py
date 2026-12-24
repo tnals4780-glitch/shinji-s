@@ -1,38 +1,40 @@
 """교육 자료: LLM 담당이 만든 영상·퀴즈 받기, 미리보기, 자동 점검, 게시, 학습 결과. 화면은 preview.js, publish.js, learn.js."""
-import json
 import logging
 import re
 import threading
 import time
-import uuid
 
+import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 import llm
-from auth import admin_user, current_user
-from store import DATA, repo
+import store
+from auth import Key, admin_user, current_user
 
-VIDEOS = DATA / 'videos'
-VIDEOS.mkdir(exist_ok=True)
 NUMERIC = re.compile(r'토크|규격|치수|길이|온도|압력|수치|단위|N·m|(?<![a-z])mm(?![a-z])|(?<![a-z])M\d', re.I)  # 화면의 NUMERIC_ITEM과 같다
 router = APIRouter()
 wake = threading.Event()
 progress = {}  # 만드는 중인 자료 id → LLM 담당의 기능이 알려 준 진행 상황
-ROW = '''SELECT c.course_id AS id, c.manual_id AS manual, c.revision, c.status, c.error, c.created, c.published,
-                m.process, m.version, m.revision_date FROM courses c JOIN manuals m ON m.manual_id=c.manual_id'''
+ROW = '''SELECT g.generation_id::text AS id, g.manual_id::text AS manual, w.revision, coalesce(g.error_message, '') AS error,
+                CASE WHEN g.status IN ('waiting', 'generating') THEN 'generating' WHEN g.status = 'failed' THEN 'failed'
+                     WHEN g.published_at IS NOT NULL THEN 'published' WHEN w.replaced THEN 'replaced' ELSE 'review' END AS status,
+                extract(epoch FROM g.created_at)::float8 AS created, extract(epoch FROM g.published_at)::float8 AS published,
+                m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date
+         FROM wisync.generations g JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
+         JOIN wisync.manuals m ON m.manual_id = g.manual_id'''
 
 
-def video_file(key):
-    return VIDEOS / f'{key}.mp4'
+def is_making(db, manual):
+    return db.execute("SELECT 1 FROM wisync.generations WHERE manual_id=%s AND status IN ('waiting', 'generating')",
+                      (manual,)).fetchone() is not None
 
 
-def remove_video(key):
-    try:
-        video_file(key).unlink(missing_ok=True)
-    except OSError:
-        pass  # 누가 보고 있는 파일은 윈도우가 못 지우게 한다. 서버를 다시 켤 때 치운다
+def video_paths(db, where, value):
+    return [row['file_path'] for row in db.execute(f'''SELECT v.file_path FROM wisync.content_videos v
+                JOIN wisync.contents c ON c.content_id = v.content_id
+                JOIN wisync.generations g ON g.generation_id = c.generation_id WHERE {where}''', (value,))]
 
 
 def numbered(outline):
@@ -43,106 +45,177 @@ def numbered(outline):
 
 # ---- 만들기 ----
 @router.post('/manuals/{key}/generate')
-def generate(key: str, options: dict | None = Body(None), admin=Depends(admin_user)):
+def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_user)):
     if options:
         raise HTTPException(501, '작업실 이미지·음성 연결은 아직 만들지 않은 기능이에요.')
-    course = uuid.uuid4().hex
-    with repo.connect(write=True) as db:
-        row = db.execute('SELECT status, revision, mode FROM manuals WHERE manual_id=?', (key,)).fetchone()
+    with store.tx() as db:
+        row = db.execute('''SELECT m.status, m.revision, w.mode FROM wisync.manuals m JOIN wisync_server.manual_work w
+                            ON w.manual_id = m.manual_id WHERE m.manual_id=%s FOR UPDATE OF m''', (key,)).fetchone()
         if not row:
             raise HTTPException(404, '작업을 찾지 못했어요. 이미 지웠을 수 있어요.')
         if row['status'] != 'approved':
             raise HTTPException(409, '내용 확인에서 승인한 뒤에 만들 수 있어요.')
         if not llm.module and row['mode'] != 'sample':
             raise HTTPException(409, 'LLM 연결 대기 중이에요. LLM 담당의 기능이 연결되면 영상과 퀴즈를 만들 수 있어요. 내용은 저장했어요.')
-        if db.execute("SELECT 1 FROM courses WHERE manual_id=? AND status='generating'", (key,)).fetchone():
+        if is_making(db, key):
             raise HTTPException(409, '이미 만들고 있어요. 끝난 뒤에 다시 해 주세요.')
-        db.execute("INSERT INTO courses(course_id, manual_id, revision, status, created) VALUES (?,?,?,'generating',?)",
-                   (course, key, row['revision'], time.time()))
+        course = db.execute('INSERT INTO wisync.generations(manual_id) VALUES (%s) RETURNING generation_id', (key,)).fetchone()['generation_id']
+        db.execute('INSERT INTO wisync_server.generation_work(generation_id, revision) VALUES (%s, %s)', (course, row['revision']))
     progress[course] = '순서를 기다리는 중'
     wake.set()
-    return {'id': course}
+    return {'id': str(course)}
+
+
+def approved_steps(course):
+    outline = store.one('''SELECT s.outline FROM wisync.generations g JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
+                           JOIN wisync_server.approved_outlines s ON s.manual_id = g.manual_id AND s.revision = w.revision
+                           WHERE g.generation_id=%s''', (course,))['outline']
+    return numbered(outline)
 
 
 def build(course):
     """LLM 담당의 기능(예시 자료면 준비해 둔 것)에서 영상과 퀴즈를 받아 저장한다."""
-    row = repo.one('''SELECT m.process, m.version, m.source, m.mode, s.outline FROM courses c
-                      JOIN manuals m ON m.manual_id=c.manual_id
-                      JOIN approved_snapshots s ON s.manual_id=c.manual_id AND s.revision=c.revision
-                      WHERE c.course_id=?''', (course,), ('outline',))
-    steps, held = numbered(row['outline'])
-    making = VIDEOS / f'making-{course}.mp4'
+    row = store.one('''SELECT m.manual_id, m.title, m.version_label, m.source_path, w.mode FROM wisync.generations g
+                       JOIN wisync.manuals m ON m.manual_id = g.manual_id
+                       JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id WHERE g.generation_id=%s''', (course,))
+    steps, _ = approved_steps(course)
+    path = store.new_path('videos', '.mp4')
+    making = (store.FILES / path).with_name(f'making-{course}.mp4')
     try:
-        made = llm.content_of({'name': row['process'], 'version': row['version'], 'pdf': row['source']}, steps, making,
-                              lambda text: progress.__setitem__(course, str(text)), row['mode'] == 'sample')
-        making.replace(video_file(course))
+        manual = {'name': row['title'], 'version': row['version_label'], 'pdf': (store.FILES / row['source_path']).read_bytes()}
+        made = llm.content_of(manual, steps, making, lambda text: progress.__setitem__(course, str(text)), row['mode'] == 'sample')
+        making.replace(store.FILES / path)
+        save_content(course, path, steps, made)
+    except Exception:
+        store.remove_file(path)
+        raise
     finally:
         making.unlink(missing_ok=True)
-    study = [{'id': step['no'], 'title': step['title'], 'detail': step['detail'], 'locator': step['locator']} for step in steps]
-    places = {step['no']: step['locator'] for step in steps}
-    ready = {'status': 'ready', 'error': ''}
-    body = {'study_steps': study,
-            'scenes': [{**one, 'start': scene['start'], 'end': scene['end']} for one, scene in zip(study, made['scenes'])],
-            'quiz': [{**one, 'locator': places[one['step']]} for one in made['quiz']],
-            'cards': [], 'order': [], 'items': {'video': ready, 'quiz': ready},
-            'held': [{'id': step['no'], 'title': step['title']} for step in held], 'video_seconds': made['seconds']}
-    repo.execute("UPDATE courses SET status='review', body=?, error='', generated=? WHERE course_id=?",
-                 (json.dumps(body, ensure_ascii=False), time.time(), course))
-    clean_old(course)
+    clean_old(row['manual_id'], course)
 
 
-def clean_old(course):
-    """새로 만들었으면, 게시한 적 없고 학습 기록도 없는 예전 자료를 치운다."""
-    old = repo.many('''SELECT course_id AS id FROM courses c WHERE manual_id=(SELECT manual_id FROM courses WHERE course_id=?)
-                       AND course_id<>? AND status IN ('review','failed')
-                       AND NOT EXISTS (SELECT 1 FROM results r WHERE r.course_id=c.course_id)''', (course, course))
+def save_content(course, path, steps, made):
+    with store.tx() as db:
+        def add(kind):
+            return db.execute('INSERT INTO wisync.contents(generation_id, content_kind) VALUES (%s, %s) RETURNING content_id',
+                              (course, kind)).fetchone()['content_id']
+
+        video, quiz = add('video'), add('quiz')
+        db.execute('INSERT INTO wisync.content_videos(content_id, file_path, duration_seconds) VALUES (%s, %s, %s)',
+                   (video, path, made['seconds']))
+        db.cursor().executemany('INSERT INTO wisync.video_scenes(content_id, scene_no, title, caption, locator) VALUES (%s, %s, %s, %s, %s)',
+                                [(video, step['no'], step['title'], step['detail'], step['locator']) for step in steps])
+        for number, one in enumerate(made['quiz'], 1):
+            question = db.execute('''INSERT INTO wisync.quiz_questions(content_id, question_no, prompt, step_label, explanation)
+                                     VALUES (%s, %s, %s, %s, %s) RETURNING question_id''',
+                                  (quiz, number, one['prompt'], str(one['step']), one['explanation'])).fetchone()['question_id']
+            db.cursor().executemany('INSERT INTO wisync.quiz_choices(question_id, choice_no, label, is_correct) VALUES (%s, %s, %s, %s)',
+                                    [(question, place, label, place == one['correct'] + 1) for place, label in enumerate(one['choices'], 1)])
+        times = {str(scene['no']): [scene['start'], scene['end']] for scene in made['scenes']}
+        db.execute('UPDATE wisync_server.generation_work SET scene_times=%s WHERE generation_id=%s', (store.as_json(times), course))
+        db.execute("UPDATE wisync.generations SET status='ready', finished_at=now() WHERE generation_id=%s", (course,))
+
+
+def clean_old(manual, course):
+    """새로 만들었으면, 게시하지 않았고 학습 기록도 없는 예전 자료를 치운다."""
+    old = store.many('''SELECT g.generation_id AS id FROM wisync.generations g
+                        JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
+                        WHERE g.manual_id=%s AND g.generation_id<>%s AND g.status IN ('ready', 'failed')
+                          AND g.published_at IS NULL AND NOT w.replaced
+                          AND NOT EXISTS (SELECT 1 FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                                          WHERE c.generation_id = g.generation_id)''', (manual, course))
     for row in old:
-        repo.execute('DELETE FROM courses WHERE course_id=?', (row['id'],))
-        remove_video(row['id'])
+        with store.tx() as db:
+            videos = video_paths(db, 'g.generation_id=%s', row['id'])
+            db.execute('DELETE FROM wisync.generations WHERE generation_id=%s', (row['id'],))
+        for path in videos:
+            store.remove_file(path)
 
 
-def work():
+def make_next():
+    """기다리는 것이 없으면 False."""
+    row = store.one("SELECT generation_id AS id FROM wisync.generations WHERE status='waiting' ORDER BY generation_id LIMIT 1")
+    if not row:
+        return False
+    course = row['id']
+    store.execute("UPDATE wisync.generations SET status='generating' WHERE generation_id=%s", (course,))
+    try:
+        build(course)
+    except psycopg.OperationalError:
+        raise
+    except Exception as err:
+        known = isinstance(err, llm.LlmError)
+        if not known:
+            logging.exception('교육 자료를 만들지 못했어요.')
+        store.execute("UPDATE wisync.generations SET status='failed', finished_at=now(), error_message=%s WHERE generation_id=%s",
+                      (store.clean(str(err)) if known else '교육 자료를 만들지 못했어요. 다시 만들어 주세요.', course))
+    progress.pop(course, None)
+    return True
+
+
+def recover():
+    """만들다 끊긴 것은 실패로 알린다. 순서를 기다리던 것은 이어서 만든다."""
+    store.execute("""UPDATE wisync.generations SET status='failed', finished_at=now(), error_message='만들던 중 서버가 멈췄어요. 다시 만들어 주세요.'
+                     WHERE status='generating'""")
+
+
+def keep_working(recover, do_next, wake):
+    """할 일이 있으면 하나씩 하고 없으면 기다린다. 데이터베이스가 끊기면 다시 이어질 때까지 기다렸다가 계속한다."""
+    ready = False
     while True:
-        row = repo.one("SELECT course_id AS id FROM courses WHERE status='generating' ORDER BY created, rowid LIMIT 1")
-        if not row:
-            wake.wait()
-            wake.clear()
-            continue
         try:
-            build(row['id'])
-        except Exception as err:
-            known = isinstance(err, llm.LlmError)
-            if not known:
-                logging.exception('교육 자료를 만들지 못했어요.')
-            message = str(err) if known else '교육 자료를 만들지 못했어요. 다시 만들어 주세요.'
-            failed = {'status': 'failed', 'error': message}
-            repo.execute("UPDATE courses SET status='failed', error=?, body=? WHERE course_id=?",
-                         (message, json.dumps({'items': {'video': failed, 'quiz': failed}}, ensure_ascii=False), row['id']))
-        progress.pop(row['id'], None)
+            if not ready:
+                recover()
+                ready = True
+            if not do_next():
+                wake.wait()
+                wake.clear()
+        except psycopg.OperationalError as err:
+            logging.error('데이터베이스에 연결하지 못해 기다리고 있어요. %s', err)
+            ready = False
+            time.sleep(5)
 
 
 def start():
-    """서버를 켤 때 한 번. 남은 영상 파일을 치우고 만들기를 시작한다."""
-    known = {row['id'] for row in repo.many('SELECT course_id AS id FROM courses')}
-    for left in VIDEOS.iterdir():
-        if left.name.startswith('making-'):
-            remove_video(left.stem)
-        elif left.suffix == '.mp4' and left.stem not in known:
-            remove_video(left.stem)
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=keep_working, args=(recover, make_next, wake), daemon=True).start()
 
 
 # ---- 보기 ----
 def get_course(key, user):
     """직원은 게시한 자료만 볼 수 있다."""
-    row = repo.one(ROW + ' WHERE c.course_id=?', (key,))
+    row = store.one(ROW + ' WHERE g.generation_id=%s', (key,))
     if not row or (user['role'] != 'admin' and row['status'] != 'published'):
         raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
     return row
 
 
-def body_of(key):
-    return repo.one('SELECT body FROM courses WHERE course_id=?', (key,), ('body',))['body']
+def body_of(row):
+    """화면에 보여 줄 영상 장면과 퀴즈."""
+    if row['status'] in ('generating', 'failed'):
+        item = {'status': row['status'], 'error': row['error']}
+        return {'items': {'video': item, 'quiz': item}} if row['status'] == 'failed' else {}
+    with store.tx() as db:
+        found = db.execute('''SELECT s.scene_no AS id, s.title, s.caption AS detail, s.locator, v.duration_seconds::float8 AS seconds,
+                                     (w.scene_times -> s.scene_no::text ->> 0)::float8 AS start,
+                                     (w.scene_times -> s.scene_no::text ->> 1)::float8 AS end
+                              FROM wisync.contents c JOIN wisync.content_videos v ON v.content_id = c.content_id
+                              JOIN wisync.video_scenes s ON s.content_id = v.content_id
+                              JOIN wisync_server.generation_work w ON w.generation_id = c.generation_id
+                              WHERE c.generation_id=%s ORDER BY s.scene_no''', (row['id'],)).fetchall()
+        quiz = db.execute('''SELECT q.prompt, q.step_label::int AS step, coalesce(q.explanation, '') AS explanation,
+                                    array_agg(h.label ORDER BY h.choice_no) AS choices,
+                                    array_position(array_agg(h.is_correct ORDER BY h.choice_no), true) - 1 AS correct
+                             FROM wisync.contents c JOIN wisync.quiz_questions q ON q.content_id = c.content_id
+                             JOIN wisync.quiz_choices h ON h.question_id = q.question_id
+                             WHERE c.generation_id=%s GROUP BY q.question_id ORDER BY q.question_no''', (row['id'],)).fetchall()
+    seconds = found[0]['seconds'] if found else None
+    scenes = [{name: value for name, value in scene.items() if name != 'seconds'} for scene in found]
+    places = {scene['id']: scene['locator'] for scene in scenes}
+    ready = {'status': 'ready', 'error': ''}
+    return {'study_steps': [{name: scene[name] for name in ('id', 'title', 'detail', 'locator')} for scene in scenes],
+            'scenes': scenes, 'quiz': [{**one, 'locator': places.get(one['step'], '')} for one in quiz],
+            'cards': [], 'order': [], 'items': {'video': ready, 'quiz': ready}, 'video_seconds': seconds,
+            'held': [{'id': step['no'], 'title': step['title']} for step in approved_steps(row['id'])[1]]}
 
 
 @router.get('/llm')
@@ -153,16 +226,17 @@ def llm_state(admin=Depends(admin_user)):
 
 @router.get('/courses')
 def courses(user=Depends(current_user)):
-    rows = repo.many(ROW + ' ORDER BY c.created DESC, c.rowid DESC')
+    rows = store.many(ROW + ' ORDER BY g.generation_id DESC')
     if user['role'] != 'admin':
         return [{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}
                 for row in rows if row['status'] == 'published']
-    return [{**row, 'progress': progress.get(row['id'], '')} for row in rows]
+    return [{**row, 'progress': progress.get(int(row['id']), '')} for row in rows]
 
 
 @router.get('/courses/{key}')
-def course(key: str, user=Depends(current_user)):
-    row, body = get_course(key, user), body_of(key)
+def course(key: Key, user=Depends(current_user)):
+    row = get_course(key, user)
+    body = body_of(row)
     if user['role'] != 'admin':
         # 정답과 해설은 제출한 뒤에만 준다
         body['quiz'] = [{'prompt': one['prompt'], 'choices': one['choices']} for one in body['quiz']]
@@ -171,24 +245,30 @@ def course(key: str, user=Depends(current_user)):
 
 
 @router.get('/courses/{key}/video')
-def course_video(key: str, user=Depends(current_user)):
+def course_video(key: Key, user=Depends(current_user)):
     get_course(key, user)
-    if not video_file(key).is_file():
+    path = video_path(key)
+    if not path:
         raise HTTPException(404, '영상 파일이 없어요. 다시 만들어 주세요.')
-    return FileResponse(video_file(key), media_type='video/mp4')
+    return FileResponse(path, media_type='video/mp4')
+
+
+def video_path(key):
+    """영상 파일의 자리. 없으면 None."""
+    with store.tx() as db:
+        files = [store.FILES / path for path in video_paths(db, 'g.generation_id=%s', key)]
+    return next((path for path in files if path.is_file()), None)
 
 
 # ---- 자동 점검 ----
 def run_checks(row):
-    body = body_of(row['id'])
-    manual = repo.one('SELECT status, revision FROM manuals WHERE manual_id=?', (row['manual'],))
-    outline = repo.one('SELECT outline FROM approved_snapshots WHERE manual_id=? AND revision=?',
-                       (row['manual'], row['revision']), ('outline',))['outline']
-    steps, held = numbered(outline)
-    open_issues = sum(issue not in step['holds'] for step in outline for issue in step['issues'])
+    body = body_of(row)
+    manual = store.one('SELECT status, revision FROM wisync.manuals WHERE manual_id=%s', (row['manual'],))
+    steps, held = approved_steps(row['id'])
+    open_issues = sum(issue not in step['holds'] for step in steps + held for issue in step['issues'])
     numeric = [step for step in held if any(NUMERIC.search(f"{step['title']} {issue}") for issue in step['holds'])]
     items = body.get('items', {})
-    made = [items.get(kind, {}).get('status') == 'ready' for kind in ('video', 'quiz')] + [video_file(row['id']).is_file()]
+    made = [items.get(kind, {}).get('status') == 'ready' for kind in ('video', 'quiz')] + [video_path(row['id']) is not None]
     scenes, questions = body.get('scenes', []), body.get('quiz', [])
     same = [(one['id'], one['title'], one['detail']) for one in scenes] == [(s['no'], s['title'], s['detail']) for s in steps]
     known = {step['no'] for step in steps}
@@ -212,7 +292,7 @@ def run_checks(row):
 
 
 @router.get('/courses/{key}/checks')
-def checks(key: str, admin=Depends(admin_user)):
+def checks(key: Key, admin=Depends(admin_user)):
     row = get_course(key, admin)
     if row['status'] == 'generating':
         raise HTTPException(409, '아직 만드는 중이에요.')
@@ -221,29 +301,31 @@ def checks(key: str, admin=Depends(admin_user)):
 
 # ---- 게시 ----
 @router.post('/courses/{key}/publish')
-def publish(key: str, admin=Depends(admin_user)):
+def publish(key: Key, admin=Depends(admin_user)):
     row = get_course(key, admin)
     if row['status'] != 'review':
         raise HTTPException(409, '이미 게시했어요.' if row['status'] == 'published' else '아직 게시할 수 있는 상태가 아니에요.')
     if not run_checks(row)['passed']:
         raise HTTPException(409, '자동 점검에 걸린 항목이 있어요. 미리보기에서 확인해 주세요.')
-    with repo.connect(write=True) as db:
+    with store.tx() as db:
         # 점검하는 사이에 내용을 고쳤으면 게시하지 않는다
-        done = db.execute('''UPDATE courses SET status='published', published=? WHERE course_id=? AND status='review' AND EXISTS (
-                                 SELECT 1 FROM manuals m WHERE m.manual_id=courses.manual_id AND m.status='approved'
-                                 AND m.revision=courses.revision)''', (time.time(), key)).rowcount
-        if not done:
+        now = db.execute('SELECT status, revision FROM wisync.manuals WHERE manual_id=%s FOR UPDATE', (row['manual'],)).fetchone()
+        if not now or now['status'] != 'approved' or now['revision'] != row['revision'] or not db.execute(
+                "UPDATE wisync.generations SET published_at=now() WHERE generation_id=%s AND status='ready' AND published_at IS NULL",
+                (key,)).rowcount:
             raise HTTPException(409, '방금 내용이 바뀌었어요. 화면을 새로 고친 뒤 다시 해 주세요.')
         # 같은 지침서로 만든 예전 자료는 새 자료로 바꾼다. 학습 기록은 남는다
-        db.execute("UPDATE courses SET status='replaced' WHERE manual_id=? AND course_id<>? AND status='published'",
-                   (row['manual'], key))
+        old = db.execute('''UPDATE wisync.generations SET published_at=NULL WHERE manual_id=%s AND generation_id<>%s
+                            AND published_at IS NOT NULL RETURNING generation_id''', (row['manual'], key)).fetchall()
+        for one in old:
+            db.execute('UPDATE wisync_server.generation_work SET replaced=true WHERE generation_id=%s', (one['generation_id'],))
     return {'ok': True}
 
 
 @router.post('/courses/{key}/unpublish')
-def unpublish(key: str, admin=Depends(admin_user)):
+def unpublish(key: Key, admin=Depends(admin_user)):
     get_course(key, admin)
-    if not repo.execute("UPDATE courses SET status='review' WHERE course_id=? AND status='published'", (key,)):
+    if not store.execute('UPDATE wisync.generations SET published_at=NULL WHERE generation_id=%s AND published_at IS NOT NULL', (key,)):
         raise HTTPException(409, '게시 중인 자료가 아니에요.')
     return {'ok': True}
 
@@ -254,11 +336,10 @@ class Answers(BaseModel):
 
 
 @router.post('/courses/{key}/results/quiz')
-def submit(key: str, form: Answers, user=Depends(current_user)):
+def submit(key: Key, form: Answers, user=Depends(current_user)):
     if user['role'] == 'admin':
         raise HTTPException(403, '관리자가 푼 점수는 저장하지 않아요.')
-    get_course(key, user)
-    questions = body_of(key)['quiz']
+    questions = body_of(get_course(key, user))['quiz']
     if len(form.answers) != len(questions) or any(not 0 <= answer < len(one['choices'])
                                                   for answer, one in zip(form.answers, questions)):
         raise HTTPException(400, '모든 문제에 답해 주세요.')
@@ -266,8 +347,15 @@ def submit(key: str, form: Answers, user=Depends(current_user)):
                 'explanation': one['explanation'], 'step': one['step'], 'locator': one['locator']}
                for answer, one in zip(form.answers, questions)]
     score = sum(one['correct'] for one in details)
-    repo.execute('INSERT INTO results(username, course_id, kind, score, total, details, created) VALUES (?,?,?,?,?,?,?)',
-                 (user['username'], key, 'quiz', score, len(details), json.dumps(details, ensure_ascii=False), time.time()))
+    with store.tx() as db:
+        result = db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total)
+                               SELECT content_id, content_kind, %s, %s, %s FROM wisync.contents
+                               WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
+                            (user['id'], score, len(details), key)).fetchone()
+        if not result:  # 푸는 사이에 관리자가 지웠다
+            raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
+        db.execute('INSERT INTO wisync_server.result_details(content_result_id, details) VALUES (%s, %s)',
+                   (result['content_result_id'], store.as_json(details)))
     return {'score': score, 'total': len(details), 'details': details}
 
 
@@ -275,9 +363,11 @@ def submit(key: str, form: Answers, user=Depends(current_user)):
 def results(user=Depends(current_user)):
     """관리자는 모두, 직원은 자기 기록만. 최근 것부터."""
     mine = user['role'] != 'admin'
-    return repo.many(f'''SELECT r.course_id AS course, r.kind, r.score, r.total, r.created, r.username AS email,
-                                coalesce(p.name, '') AS name, m.process, m.version
-                         FROM results r JOIN courses c ON c.course_id=r.course_id JOIN manuals m ON m.manual_id=c.manual_id
-                         LEFT JOIN members p ON p.username=r.username
-                         {'WHERE r.username=?' if mine else ''} ORDER BY r.created DESC, r.result_id DESC''',
-                     (user['username'],) if mine else ())
+    return store.many(f'''SELECT c.generation_id::text AS course, r.content_kind AS kind, r.score, r.total,
+                                 extract(epoch FROM r.created_at)::float8 AS created, e.employee_number AS number, e.name,
+                                 m.title AS process, m.version_label AS version
+                          FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                          JOIN wisync.generations g ON g.generation_id = c.generation_id JOIN wisync.manuals m ON m.manual_id = g.manual_id
+                          JOIN wisync.user_accounts a ON a.account_id = r.account_id JOIN wisync.employees e ON e.employee_id = a.employee_id
+                          {'WHERE r.account_id=%s' if mine else ''} ORDER BY r.content_result_id DESC''',
+                      (user['id'],) if mine else None)

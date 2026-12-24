@@ -373,7 +373,25 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .adm-chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .adm-chips [aria-pressed="true"] { background: var(--primary); color: #fff; }
 @media (max-width: 1199px) { .admin .table-wrap td { align-items: center; } }
-.adm-act { display: inline-flex; gap: 16px; white-space: nowrap; }
+.adm-act { display: inline-flex; flex-wrap: wrap; gap: 8px 16px; }
+.adm-act .link { white-space: nowrap; }
+.adm-new { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 직원 관리의 창: 임시 비밀번호, 명단 파일 */
+.modal .temp-password { font-size: 24px; letter-spacing: .04em; padding: 16px; background: var(--surface-1); user-select: all; }
+.modal label { margin-top: 8px; }
+.import-list { margin: 8px 0; padding-left: 20px; max-height: 220px; overflow: auto; line-height: 1.7; }
+.import-pick { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.hidden-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.import-pick:has(.hidden-file:focus-visible) .btn { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* 서버 상태의 주소, 내 정보의 점수, 복사할 때만 쓰는 칸 */
+.server-address { overflow-wrap: anywhere; }
+.me-scores { list-style: none; margin: 0; padding: 0; }
+.me-scores li { padding: 8px 0; border-bottom: 1px solid var(--surface-2); }
+.me-scores strong { white-space: nowrap; }
+.copy-box { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; }
+/* 로그인 화면의 새 비밀번호 칸, 비밀번호 찾기 순서 */
+.new-password:not([hidden]) { display: flex; flex-direction: column; gap: 20px; }
+.how { margin: 0; padding-left: 20px; line-height: 1.7; }
 .adm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .adm-grid h2, #logs h2 { font-size: 18px; margin: 0; } .adm-grid p { margin: 8px 0 0; }
 .admin #logs { margin-top: 32px; }

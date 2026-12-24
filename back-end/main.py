@@ -6,21 +6,30 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psycopg
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-import auth
-import courses
-import manuals
-import members
-import reviews
-from store import has_admin
+import local_db
+
+OWN_DATABASE = local_db.start()  # 아래의 store가 데이터베이스에 접속하므로 먼저 켠다
+try:
+    import auth
+    import courses
+    import manuals
+    import members
+    import reviews
+    import status
+except Exception as err:
+    if OWN_DATABASE:
+        local_db.stop()
+    if type(err).__name__ != 'DirectoryError' and not isinstance(err, psycopg.Error):
+        raise
+    raise SystemExit(f'데이터베이스를 준비하지 못했어요. 접속 주소와 권한을 확인해 주세요.\n{err}') from None
 
 FRONTEND = Path(__file__).resolve().parents[1] / 'front-end'
-HOST = os.environ.get('WISYNC_HOST') or '127.0.0.1'
-PORT = int(os.environ.get('WISYNC_PORT') or 8000)
 
 
 class HideDisconnects(logging.Filter):
@@ -43,10 +52,21 @@ async def protect(request, call_next):
     response = await call_next(request)
     response.headers['Cache-Control'] = 'no-store' if request.url.path.startswith('/api') else 'no-cache'
     response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Referrer-Policy'] = 'no-referrer'  # 인증 링크 주소가 밖으로 나가지 않게
+    response.headers['Referrer-Policy'] = 'no-referrer'  # 첫 관리자 주소의 코드가 밖으로 나가지 않게
     response.headers['Content-Security-Policy'] = (
         "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
     return response
+
+
+@app.exception_handler(psycopg.OperationalError)
+def database_down(request, err):
+    logging.error('데이터베이스에 연결하지 못했어요. %s', err)
+    return JSONResponse({'detail': '데이터베이스에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.'}, status_code=503)
+
+
+@app.exception_handler(psycopg.DataError)
+def bad_text(request, err):
+    return JSONResponse({'detail': '저장할 수 없는 글자가 들어 있어요. 입력한 내용을 확인해 주세요.'}, status_code=400)
 
 
 app.include_router(auth.router, prefix='/api')
@@ -54,6 +74,7 @@ app.include_router(members.router, prefix='/api')
 app.include_router(manuals.router, prefix='/api')
 app.include_router(reviews.router, prefix='/api')
 app.include_router(courses.router, prefix='/api')
+app.include_router(status.router, prefix='/api')
 
 
 @app.api_route('/api/{path:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
@@ -63,22 +84,28 @@ def not_yet(path: str):
 
 @app.get('/')
 def home():
-    return RedirectResponse(auth.PAGE + ('#/login' if has_admin() else '#/setup'))
+    return RedirectResponse(auth.PAGE + ('#/login' if auth.has_admin() else '#/setup'))
 
 
 app.mount('/assets', StaticFiles(directory=FRONTEND))
 
 
 if __name__ == '__main__':
-    address = f'http://localhost:{PORT}'
-    if has_admin():
+    address = f'http://localhost:{status.PORT}'
+    if auth.has_admin():
         opened = address
         print(f'\n접속 주소: {address}')
     else:
         opened = f'{address}{auth.PAGE}?setup={auth.SETUP_CODE}#/setup'
         print(f'\n아직 관리자가 없어요. 아래 "첫 관리자 만들기" 주소를 여세요. (다른 사람에게 보내지 마세요)\n{opened}')
+    for other in status.network_addresses():
+        print(f'같은 와이파이의 PC와 휴대폰: {other}')
     print('끄려면 이 창에서 Ctrl+C를 누르거나 창을 닫으세요.\n', flush=True)
     if os.environ.get('WISYNC_OPEN') != '0':
         threading.Timer(1.5, webbrowser.open, [opened]).start()
     manuals.start()
-    uvicorn.run(app, host=HOST, port=PORT, access_log=False)
+    try:
+        uvicorn.run(app, host=status.HOST, port=status.PORT, access_log=False)
+    finally:
+        if OWN_DATABASE:
+            local_db.stop()

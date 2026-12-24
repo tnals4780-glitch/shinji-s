@@ -1,7 +1,7 @@
 """서버 켜기: python back-end/start.py
 
 처음 한 번은 자료 폴더 안에 가상환경을 만들고 필요한 패키지를 설치한다.
-자료 폴더(가상환경, 데이터베이스, .env, outbox.log)는 저장소 밖에 둔다.
+자료 폴더(가상환경, 데이터베이스, PDF와 영상, .env)는 저장소 밖에 둔다.
 WISYNC_DATA_DIR로 정하고, 정하지 않으면 사용자 폴더의 WI-Sync를 쓴다.
 """
 import os

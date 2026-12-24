@@ -13,7 +13,7 @@ from importlib.util import find_spec
 
 from pydantic import BaseModel, Field, ValidationError
 
-from store import DATA
+from store import DATA, clean
 
 SAMPLE = DATA / 'sample'  # manual.pdf, info.json, steps.json, content.json, video.mp4
 
@@ -84,7 +84,7 @@ module = load()
 
 def shaped(kind, result):
     try:
-        return kind.model_validate(result).model_dump()
+        return clean(kind.model_validate(result).model_dump())
     except ValidationError as err:
         first = err.errors()[0]
         where = '.'.join(map(str, first['loc'])) or '전체'
@@ -115,8 +115,9 @@ def content_of(manual, steps, video, progress, sample=False):
     if [scene['no'] for scene in result['scenes']] != numbers:
         raise LlmError('LLM 결과의 형식이 맞지 않아요: 영상 장면이 승인한 단계와 달라요.')
     for number, one in enumerate(result['quiz'], 1):
-        if one['correct'] >= len(one['choices']) or len(set(one['choices'])) < len(one['choices']) or one['step'] not in numbers:
-            raise LlmError(f'LLM 결과의 형식이 맞지 않아요: 퀴즈 {number}번의 보기, 정답 번호, 단계를 확인해 주세요.')
+        if one['correct'] >= len(one['choices']) or len(set(one['choices'])) < len(one['choices']) or one['step'] not in numbers \
+                or not all(text.strip() for text in (one['prompt'], *one['choices'])):
+            raise LlmError(f'LLM 결과의 형식이 맞지 않아요: 퀴즈 {number}번의 문제, 보기, 정답 번호, 단계를 확인해 주세요.')
     if not video.is_file() or not video.stat().st_size:
         raise LlmError('LLM이 영상 파일을 만들지 않았어요.')
     return result

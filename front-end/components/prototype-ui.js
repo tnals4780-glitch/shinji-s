@@ -41,6 +41,18 @@ document.addEventListener('click', (e) => {
   document.querySelectorAll('[data-theme-toggle]').forEach((x) => { x.outerHTML = themeToggle(x.classList.contains('float') ? 'float' : '') })
 })
 
+// 글 복사. 성공하면 true. 같은 와이파이의 다른 기기에서 http 주소로 열면 clipboard가 없어 예전 방식으로 복사한다
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true } catch (e) {}
+  const box = Object.assign(document.createElement('textarea'), { value: text, readOnly: true, className: 'copy-box' })
+  document.body.append(box)
+  box.select()
+  let done = false
+  try { done = document.execCommand('copy') } catch (e) {}
+  box.remove()
+  return done
+}
+
 // 회사 로고. 밝은 화면은 남색 글자, 다크 모드는 흰 글자 (그림은 styles/prototype.css에서 고른다)
 const BRAND_LOGO = '<span class="brand-logo" role="img" aria-label="WI-Sync"></span>'
 
