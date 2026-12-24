@@ -3,12 +3,10 @@ Pages['/'] = {
   title: '화면 목록',
   render() {
     const rows = [
-      ['COM_LOGIN_01', '로그인 (이메일)', '#/login'],
+      ['COM_LOGIN_01', '로그인 (사원 번호·관리자 ID)', '#/login'],
       ['COM_SIGNUP_01', '회원가입 (직원)', '#/signup'],
-      ['COM_SIGNUP_01', '이메일 인증 (다음은 관리자 승인)', '#/verify'],
-      ['COM_PWFIND_01', '비밀번호 찾기', '#/pwfind'],
-      ['COM_PWRESET_01', '비밀번호 재설정 (메일 링크)', '#/pwreset'],
-      ['COM_MYINFO_01', '내 정보 (비밀번호·알림 메일·탈퇴)', '#/me'],
+      ['COM_PWFIND_01', '비밀번호 찾기 (관리자에게 초기화 부탁)', '#/pwfind'],
+      ['COM_MYINFO_01', '내 정보 (비밀번호 변경, 내 점수, 기기)', '#/me'],
       ['CVT_HOME_01', '변환 작업 홈', '#/home'],
       ['CVT_UPLOAD_01', '매뉴얼 업로드', '#/upload'],
       ['CVT_REVIEW_01', '내용 확인(검수)', '#/review'],
@@ -24,7 +22,7 @@ Pages['/'] = {
       ['PKG_QUIZ_01', '안 쓰는 화면 · 퀴즈 (사전 평가 겸용)', '#/pkg/quiz'],
       ['PKG_DONE_01', '안 쓰는 화면 · 학습 완료', '#/pkg/done'],
       ['CVT_DOWNLOAD_01', '안 쓰는 화면 · 다운로드', '#/download'],
-      ['ADM_MEMBER_01', '관리 · 직원 관리 (가입 승인)', '#/admin/members'],
+      ['ADM_MEMBER_01', '관리 · 직원 관리 (등록·정지·초기화, 관리자 추가·넘기기)', '#/admin/members'],
       ['ADM_SERVER_01', '관리 · 서버 상태', '#/admin/server'],
     ]
     return `
@@ -40,7 +38,7 @@ Pages['/'] = {
             <tr><td class="mono">${id}</td><td><a href="${href}">${name}</a></td><td class="mono">${href}</td></tr>`).join('')}
           </tbody>
         </table></div>
-        <p class="muted small">로그인이 필요한 화면은 로그인 전에 누르면 로그인 화면으로 갑니다. 관리자는 admin@example.com, 작업자는 worker@example.com으로 로그인하고 비밀번호는 아무거나 넣으면 됩니다. 작업자는 학습 화면과 내 정보만 열립니다.</p>
+        <p class="muted small">로그인이 필요한 화면은 로그인 전에 누르면 로그인 화면으로 갑니다. 관리자는 admin, 작업자는 00012로 로그인하고 비밀번호는 아무거나 넣으면 됩니다. 작업자는 학습 화면과 내 정보만 열립니다.</p>
       </main>`
   },
 }
