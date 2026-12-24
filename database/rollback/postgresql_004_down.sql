@@ -15,7 +15,7 @@ BEGIN
         RAISE EXCEPTION '004가 적용되지 않은 DB입니다.';
     END IF;
     IF EXISTS (SELECT 1 FROM wisync.schema_migrations WHERE name > '004_accounts_and_contents.sql') THEN
-        RAISE EXCEPTION '004 다음 마이그레이션이 적용되어 있습니다. 먼저 높은 번호부터 되돌리세요(006 → 005 → 004).';
+        RAISE EXCEPTION '004 다음 마이그레이션이 적용되어 있습니다. 먼저 높은 번호부터 되돌리세요(007 → 006 → 005 → 004).';
     END IF;
     IF EXISTS (SELECT 1 FROM wisync.user_accounts WHERE admin_login_id IS NOT NULL) THEN
         RAISE EXCEPTION '관리자 ID 계정이 있어 되돌릴 수 없습니다. 백업 후 해당 계정을 정리하세요.';
