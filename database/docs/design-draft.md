@@ -14,20 +14,33 @@
 | 1 | 관리자 ID | 안 A: `user_accounts.admin_login_id`, 사원 번호 없이. 역할은 `member`·`server_admin` 두 개. `server_admin` ⇔ 관리자 ID(사원 계정은 항상 member, CHECK). 관리자 ID와 사원 번호가 겹치지 않게 트리거 두 개 |
 | 2 | 한 번 생성에 여러 종류 | 예. generations → contents(종류별 하나) |
 | 3 | 생성 상태 | `waiting/generating/ready/failed` + `finished_at` + `published_at` |
-| 4 | 이용 결과 | `content_results`(퀴즈·게임 점수)만 저장. 시청 기록·응답 상세 없음 |
+| 4 | 이용 결과 | `content_results`(퀴즈·게임 점수)만 저장. 시청 기록·응답 상세 없음 → **2026-12-24 변경**: 문항별 결과 `details` 추가(007) |
 | 5 | 관리자 처리 기록 | `account_admin_logs` 생성 |
-| 6 | 내용 확인 데이터 | `manuals.outline` jsonb 한 칸. `video_scenes` 생성, 게임 카드는 장면 제목 사용. review_log(검수기록.csv)는 만들지 않음(**확인 필요**, 백엔드와 협의) |
+| 6 | 내용 확인 데이터 | `manuals.outline` jsonb 한 칸. `video_scenes` 생성, 게임 카드는 장면 제목 사용. review_log(검수기록.csv)는 만들지 않음(**확인 필요**, 백엔드와 협의) → **2026-12-24 변경**: `review_logs`, `approved_outlines` 추가(007) |
 | 7 | 파일 기준 폴더 | 환경 변수 `WISYNC_CONTENT_DIR` |
 | 8 | 약관 동의·업로드 권한 확인 | 저장하지 않음 |
-| 9 | 기존 SQLite | PostgreSQL로 옮기고 SQLite 파일은 보존만(지우거나 고치지 않음). 이관 스크립트는 아직 없음 |
+| 9 | 기존 SQLite | PostgreSQL로 옮기고 SQLite 파일은 보존만(지우거나 고치지 않음). 이관 스크립트는 아직 없음. 2026-12-24 PR #36부터 백엔드도 PostgreSQL을 씀 |
 | 10 | 운영 DB | 확인되지 않음 → 테스트용 PostgreSQL에만 적용. 004의 삭제 SQL은 그대로 두고 문서에 "운영 DB 적용 전 백업과 별도 승인 필요" 표시 |
 | 11 | 사원 번호 형식 | **확인 필요**. TEXT + UNIQUE + 앞자리 0 보존만 적용(자릿수 CHECK 없음) |
 | 12 | 퇴사자 계정 | 운영자 CLI `terminate`가 이용 정지(트리거 자동 처리 없음). 퇴사자의 새 가입은 트리거로 차단 |
 
 2026-12-23 이후 확인한 점:
-- 9번(SQLite 보존만)과 달리, develop에 들어온 백엔드(`back-end/store.py`)가 현재 SQLite(`db/training.py`, `training.sqlite`)를 사용합니다. 이메일 가입·이메일 인증·관리자 승인 방식이라 004 구조와 다릅니다. 다른 팀원 담당, 확인 필요.
+- (2026-12-23) 백엔드가 SQLite와 이메일 가입을 쓰고 있었습니다. → (2026-12-24, PR #36 `310c6a9`) 백엔드가 PostgreSQL `wisync`, 사원 번호 가입, 관리자 ID로 바뀌어 9번과 1번 결정에 맞게 됐습니다. 백엔드는 wisync에 자리가 없는 값을 `wisync_server` 스키마(`back-end/tables.sql`)에 둡니다.
 - 12번 보완: 퇴사자 계정을 다시 `active`로 바꾸지 못하게 006(`006_block_terminated_reactivation.sql`) 트리거로 막았습니다.
 - 팀원 요청: 내용 확인(outline) 저장 때 옛 화면이 덮어쓰지 않도록 `manuals.revision`(integer, 기본 0)을 005(`005_manual_revision.sql`)로 추가했습니다. 번호는 서버가 저장할 때 1씩 올립니다(트리거 없음).
+
+2026-12-24 결정(owner "진행해줘", 직전 테이블 점검의 추천안 승인) → 007(`007_backend_alignment.sql`, PR #36 백엔드 기준으로 다시 맞춤):
+- `back-end/`(store.py, tables.sql, local_db.py, auth.py, members.py, courses.py, reviews.py, manuals.py, status.py)와 `front-end/`를 읽고 맞췄습니다. 다른 팀원 담당이라 코드는 고치지 않았습니다.
+- 007은 백엔드가 `wisync_server`에 두는 값의 자리만 wisync에 만들고 값은 옮기지 않음(옮기는 일은 백엔드가 쓰는 곳을 바꿀 때 함께). 지금 백엔드의 SQL이 007 뒤에도 그대로 동작해야 함.
+- 새 테이블 `approved_outlines`(승인 내용, 백엔드 표와 같은 이름), `review_logs`(검토 기록). 007 되돌리기는 두 표에 행이 있으면 멈춤.
+- `replaced` 상태는 wisync에 두지 않고 "매뉴얼당 게시본 하나" 제약만 둠. 백엔드가 새 게시본을 먼저 게시하므로 커밋 때 검사하는 제약(EXCLUDE … DEFERRABLE INITIALLY DEFERRED)으로 함. 중복 게시가 있으면 007이 데이터를 바꾸지 않고 멈춤.
+- `generations.manual_revision`은 기본값 0(지금 백엔드가 이 칼럼 없이 INSERT함).
+- 그 밖의 칼럼: `video_scenes.start_seconds`·`end_seconds`, `content_results.details`. 백엔드가 쓰지 않는 `manuals.reviewed_at`, `quiz_questions.locator`는 넣지 않음.
+- `manuals.downloaded_at`, `retention_extended`는 그대로 둠(현재 화면·백엔드는 쓰지 않음).
+- 예시 자료 표시(`mode`), 원문 글(`sections`)은 백엔드 내부 값이라 `wisync_server`에 둠.
+- 제약 이름 정리(`generations_finished_check`·`generations_published_check`, `exchange_receipt_import_batch_id_*`).
+- 새 테이블 권한은 007 안에서 줌(백엔드가 실행하는 grants 파일 목록이 고정이라). 기존 grants 파일은 그대로.
+- 006 되돌리기도 다음 번호가 남아 있으면 멈추게 하고, 004·005 되돌리기 오류 문구의 순서를 007부터로 고침.
 
 초안과 달라진 구현:
 - `content_quizzes` 테이블은 만들지 않았습니다. 퀴즈 전체 정보가 없어서 `quiz_questions`가 `contents`를 바로 참조합니다(초안 3.2의 대안).
@@ -42,7 +55,7 @@
 | 저장소 | 내용 | 비고 |
 | --- | --- | --- |
 | PostgreSQL `wisync` 001~003 | 부서, 사원, 계정(login_id + 활성화 토큰), 역할(admin·educator·learner, 다대다), 세션, 사원 반입(교환) | 콘텐츠 테이블 없음 |
-| SQLite 001~012 | users(username·email), manuals, courses(body JSON), results, approved_snapshots, publication_requests, review_log, password_resets, media_cleanup | 교육 화면 저장소. 사용하는 백엔드(`Back_end`)는 이 저장소에 없음 → 다른 팀원 담당, 확인 필요 |
+| SQLite 001~012 | users(username·email), manuals, courses(body JSON), results, approved_snapshots, publication_requests, review_log, password_resets, media_cleanup | 교육 화면 저장소. 사용하는 백엔드(`Back_end`)는 이 저장소에 없음 → 다른 팀원 담당, 확인 필요 (2026-12-24 정정: 저장소의 `back-end/`가 잠시 `db/training.py`로 썼다가 PR #36부터 PostgreSQL로 바꿈. 지금은 쓰는 곳 없음) |
 
 프론트엔드에서 확인한 사실:
 - 가입·로그인 화면은 **이메일 방식**입니다(`signup.js`, `login.js`, `account.js`). 서버 연결 시 로그인 칸은 "아이디"로 바뀌고 `POST /api/login {username, password, new_password}`를 부릅니다. 첫 로그인 암호 변경(409 응답 → 새 암호 두 번)은 이미 화면에 있습니다.
@@ -290,10 +303,10 @@ schema_migrations                                      [기존, postgres.py가 �
 | grants/directory.sql | 대체 | 새 grants 파일 추가(기존 파일은 그대로) |
 | SQLite 001 users | 대체 | user_accounts로 |
 | SQLite 001 manuals, courses, results | 대체 | manuals / generations·contents·자식 / content_results |
-| SQLite 002 approved_snapshots, publication_requests | 불필요(확인 필요) | 화면은 published 상태만 사용 |
+| SQLite 002 approved_snapshots, publication_requests | 불필요(확인 필요) | 화면은 published 상태만 사용 (2026-12-24: 승인 내용은 백엔드가 생성·분석에 써서 007 `approved_outlines`로 추가. publication_requests는 쓰지 않음) |
 | SQLite 003 revision_date, 004 보관 칼럼 | 대체 | manuals.revision_date, downloaded_at, retention_extended |
 | SQLite 005 email·mail_prefs·warned·password_resets | 불필요 | 이메일 미사용 |
-| SQLite 006 owner, review_log | owner 대체 / review_log 확인 필요 | 검수기록.csv 다운로드 API 있음 → 질문 6 |
+| SQLite 006 owner, review_log | owner 대체 / review_log 확인 필요 | 검수기록.csv 다운로드 API 있음 → 질문 6 (2026-12-24: 007 `review_logs`로 추가) |
 | SQLite 007·008 디렉터리 연결·보호 | 불필요 | 계정이 PG 하나로 합쳐지면 동기화가 필요 없음 |
 | SQLite 009 인덱스 | 불필요 | 대상 테이블 대체 |
 | SQLite 010 email_key | 불필요 | |
@@ -301,6 +314,8 @@ schema_migrations                                      [기존, postgres.py가 �
 | SQLite 012 | 불필요 | 이름 변경만 |
 
 ## 6. 프론트엔드와 맞지 않는 부분 (프론트엔드는 다른 팀원 담당, 고치지 않음)
+
+> 2026-12-24 확인: PR #36 이후 화면에서 이메일 가입·인증·메일 재설정이 모두 빠지고 사원 번호·관리자 ID 방식으로 바뀌어 1~7번은 해결됐습니다. 아래는 당시 기록입니다.
 
 1. `front-end/pages/prototype/screens/signup.js`: 이메일·이름·이메일 인증 가입. 규칙은 사원 번호 + 비밀번호만. 이름 칸과 `#/verify` 화면이 필요 없음.
 2. `screens/login.js`: 파일 모드에서 "이메일" 칸과 `type=email`. 사원 번호 칸(`type=text`, 앞자리 0 보존)이 필요. 관리자 ID도 같은 칸으로 받을지 확인 필요.
