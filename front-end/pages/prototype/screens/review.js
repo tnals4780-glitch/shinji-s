@@ -17,7 +17,7 @@ function confirmBox(list) {
     <span class="small">원문을 다시 보고, 그래도 이 값이 맞으면 사유를 적고 확정해 주세요. 아직 저장하지 않았어요.</span>
     ${list.map((row, i) => `<label class="small">${row.step}단계 ${esc(row.title)} · ${esc(row.value)}
       <input class="choice-input" data-why="${i}" maxlength="500" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /></label>`).join('')}
-    <span class="muted small">사유·확정한 사람·일시는 결과물 안 검수기록.csv에 남아요.</span>
+    <span class="muted small">사유·확정한 사람·일시는 검수 기록에 남아요.</span>
     <button class="btn" type="button" id="confirmOk" disabled>원문과 다르지만 이 값으로 확정</button>
     <button class="link" type="button" id="confirmNo">값을 다시 고칠게요</button></div>`
 }
@@ -38,12 +38,12 @@ function bindConfirm(list, steps, onOk, onNo) {
 }
 const isMismatch = (err) => err.code === 'source_mismatch' && err.mismatches?.length
 
-// 남은 항목을 모두 보류했을 때: 보류한 단계만 빼고 만들 수 있다. 수치 항목이 섞여 있으면 다운로드는 막힌다고 알린다.
+// 남은 항목을 모두 보류했을 때: 보류한 단계만 빼고 만들 수 있다. 수치 항목이 섞여 있으면 게시는 막힌다고 알린다.
 function heldPanel(s) {
   const held = heldSteps(s.doc.outline)
   return `<div class="card held-panel"><strong>남은 항목을 모두 보류했어요</strong>
     <p class="small">보류한 항목이 있는 단계는 통째로 빼고 만들어요. 작업자 화면에는 "확인 중이라 빠진 내용 ${held.length}개"로 알려요: ${held.map(({ step, no }) => `${no}단계 ${esc(step.title)}`).join(', ')}</p>
-    ${numericHeld(s.doc.outline) ? '<div class="notice orange small">보류한 항목에 수치가 있어요. 만들어서 미리보기까지는 할 수 있지만, 이 항목을 확인하기 전에는 게시하거나 다운로드할 수 없어요.</div>' : ''}
+    ${numericHeld(s.doc.outline) ? '<div class="notice orange small">보류한 항목에 수치가 있어요. 만들어서 미리보기까지는 할 수 있지만, 이 항목을 확인하기 전에는 게시할 수 없어요.</div>' : ''}
     ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
     <button class="btn primary" id="approve" ${s.busy ? 'disabled' : ''}>${s.busy ? '만드는 중…' : '보류한 내용은 빼고 만들기'}</button>
     <span class="muted small">보류를 풀려면 아래 목록에서 항목을 눌러 값을 확인해 주세요.</span></div>`
@@ -94,9 +94,6 @@ Pages['/review'] = {
     if (LIVE) s.hold = ITEMS.map((r, i) => (r.held ? i : -1)).filter((i) => i >= 0)
     const item = ITEMS[s.index]
     const left = ITEMS.length - s.done.length - s.hold.length
-    const keep = LIVE
-      ? `${leftLabel(s.doc)}${s.doc.can_extend && s.doc.days_left <= 1 ? ' · <button class="link" id="extend">7일 연장</button>' : ''}`
-      : s.extended ? '8일 뒤 자동 삭제' : '<b class="del-soon">내일 자동 삭제</b> · <button class="link" id="extend">7일 연장</button>'
     // 쪽 그림을 만들 수 없는 원문(TXT 등)은 이 단계에 연결한 사진을 대신 보여 준다
     const picture = !LIVE ? ph('작업 그림', 'tall')
       : item.image ? `<div class="source-view"><img class="page-image" src="${Api.photo(s.doc.id, item.image)}" alt="${esc(item.title)} 작업 사진" /></div>`
@@ -127,7 +124,7 @@ Pages['/review'] = {
             <h1>내용 확인</h1>
             <p class="sub">확인이 필요한 항목만 골라 보여 드려요. 원문과 비교해 맞는 값을 눌러 주세요.</p>
           </div>
-          <div class="title-side"><strong id="left">남은 항목 ${left}개</strong><span class="small keep" id="keep">${keep}</span><a href="#/edit" class="btn" id="all">전체 내용 보기·수정</a>${LIVE ? reviewLogLink(s.doc) : ''}</div>
+          <div class="title-side"><strong id="left">남은 항목 ${left}개</strong><a href="#/edit" class="btn" id="all">전체 내용 보기·수정</a>${LIVE ? reviewLogLink(s.doc) : ''}</div>
         </div>
         ${LIVE && left <= 0 ? heldPanel(s) : ''}
         <div class="review">
@@ -162,7 +159,7 @@ Pages['/review'] = {
             ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
             <button class="link" id="hold">정할 수 없어요 · 보류(사유 적기)</button>
             ${s.holding ? `<div class="hold-box"><input class="choice-input" id="holdWhy" placeholder="보류 사유 (필수) 예: 현장 담당자 확인 필요" />
-              ${NUMERIC_ITEM.test(`${item.title} ${item.diff}`) ? '<div class="notice orange small">수치 항목이에요. 보류로 남기면 미리보기 자동 점검을 통과하지 못해 다운로드할 수 없어요.</div>' : '<div class="muted small">보류한 항목이 있는 단계는 교육영상에 넣지 않고, 작업자 화면에 "확인 중이라 빠진 내용"으로 알려요.</div>'}
+              ${NUMERIC_ITEM.test(`${item.title} ${item.diff}`) ? '<div class="notice orange small">수치 항목이에요. 보류로 남기면 미리보기 자동 점검을 통과하지 못해 게시할 수 없어요.</div>' : '<div class="muted small">보류한 항목이 있는 단계는 교육영상에 넣지 않고, 작업자 화면에 "확인 중이라 빠진 내용"으로 알려요.</div>'}
               <button class="btn" id="holdOk" disabled>보류하기</button></div>` : ''}
             <div class="grow"></div>
             <button class="btn primary big" id="next" ${s.choice !== null && !s.busy ? '' : 'disabled'}>${s.busy ? '저장하는 중…' : item.automatic ? '원문 대조 확인 저장' : '확인하고 다음 항목'}</button>
@@ -204,7 +201,7 @@ Pages['/review'] = {
       const remain = ITEMS.findIndex((_, i) => !s.done.includes(i) && !s.hold.includes(i))
       if (remain === -1) {
         // 다 확인하면 처음 상태로 되돌려 두고 미리보기로 (영상·게임·퀴즈 자동 생성)
-        reviewState = { index: 0, done: [], hold: [], choice: null, open: [], holding: false, extended: s.extended }
+        reviewState = { index: 0, done: [], hold: [], choice: null, open: [], holding: false }
         go('/preview')
       } else {
         s.index = remain
@@ -234,15 +231,8 @@ Pages['/review'] = {
       document.getElementById('next').disabled = s.choice === null
       document.querySelectorAll('.choice').forEach((c) => c.classList.remove('sel'))
     }
-    const ex = document.getElementById('extend')
-    if (ex) ex.onclick = async () => {
-      if (!LIVE) { s.extended = true; rerender(); return }
-      ex.disabled = true
-      try { s.doc = await Api.extend(s.doc.id); s.error = '' } catch (err) { s.error = err.message }
-      rerender()
-    }
     document.getElementById('all').onclick = () => { editState.tab = 'text'; editState.sel = 0 }
-    // 보류: 사유를 적어야 보류할 수 있다. 수치 항목은 보류하면 다운로드가 막힌다고 함께 알린다.
+    // 보류: 사유를 적어야 보류할 수 있다. 수치 항목은 보류하면 게시가 막힌다고 함께 알린다.
     document.getElementById('hold').onclick = () => { s.holding = !s.holding; s.mismatch = null; rerender() }
     const why = document.getElementById('holdWhy')
     if (why) why.oninput = () => { document.getElementById('holdOk').disabled = !why.value.trim() }
@@ -320,8 +310,7 @@ function emptyReview() {
       <h1>내용 확인</h1>
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
       ${doc.error ? `<div class="notice orange">${esc(doc.error)}</div>` : ''}
-      ${doc.mode === 'demo' ? '<p class="muted">시연 모드입니다. AI 자동 대조 없이 담당자가 원문을 확인합니다.</p>' : ''}
-      <div class="notice green">원문과 작업 단계를 대조한 뒤 승인하세요. 승인하면 검수 결과를 JSON으로 저장하고 콘텐츠 생성을 시작합니다.</div>
+      <div class="notice green">원문과 작업 단계를 대조한 뒤 승인하세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
       <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span><p>${esc(st.quote)}</p></li>`).join('')}</ol>
       ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인본 JSON 다운로드</a>` : ''}
       ${reviewLogLink(doc)}

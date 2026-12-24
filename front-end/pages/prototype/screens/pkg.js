@@ -21,6 +21,23 @@ function resetLesson() {
   pkgState = freshPkg()
 }
 
+// 상단 메뉴 "학습"(learn.js)에서 연 화면인지. 내려받은 묶음에는 학습 메뉴가 없다.
+const inLearn = () => !window.trainingPackage && location.hash.startsWith('#/learn')
+const pkgPath = (kind) => '/' + (inLearn() ? { video: 'learn/video/play', quiz: 'learn/quiz/play', done: 'learn/quiz/done' }[kind] : 'pkg/' + kind)
+
+// 서버의 교육영상 하나를 불러와 작업자 화면에 넣는다
+async function openCourse(id, still = () => true) {
+  const c = await Api.course(id)
+  if (!still()) return false
+  const cards = c.body.cards
+  lesson = {id:c.id, title:c.process, version:c.version, cards, held:c.body.held}
+  courseGames = [{title:'작업 순서 맞추기', bars:cards.map(card=>card.title)}]
+  // 관리자에게는 서버가 정답도 보내 준다(answer). 회원에게는 문제와 보기만 온다.
+  courseQuiz = c.body.quiz.map(q=>({q:q.prompt, opts:q.choices, answer:q}))
+  pkgState = freshPkg()
+  return true
+}
+
 async function listPublished() {
   bindLogout()
   const box = document.getElementById('published')
@@ -36,14 +53,7 @@ async function listPublished() {
         if (box.ariaBusy === 'true') return
         box.ariaBusy = 'true'
         try {
-          const c = await Api.course(button.dataset.course)
-          if (!box.isConnected) return
-          const cards = c.body.cards
-          lesson = {id:c.id, title:c.process, version:c.version, cards, held:c.body.held}
-          courseGames = [{title:'작업 순서 맞추기', bars:cards.map(card=>card.title)}]
-          courseQuiz = c.body.quiz.map(q=>({q:q.prompt, opts:q.choices}))
-          pkgState = freshPkg()
-          go('/pkg/video')
+          if (await openCourse(button.dataset.course, () => box.isConnected)) go('/pkg/video')
         } catch (err) { box.textContent = err.message }
         finally { box.ariaBusy = 'false' }
       }
@@ -52,6 +62,10 @@ async function listPublished() {
 }
 
 async function submitActivity(kind, answers) {
+  // 서버는 관리자 계정의 답을 채점하지 않으므로(403) 화면에서만 채점한다. 점수는 저장되지 않는다.
+  if (kind === 'quiz' && Store.company?.role === 'admin') {
+    return { details: courseQuiz.map(({ answer: q }) => ({ expected: q.choices[q.correct], explanation: q.explanation, step: q.step })) }
+  }
   const button = document.getElementById('next')
   const state = pkgState
   button.disabled = true
@@ -86,6 +100,7 @@ const PKG_LEARNERS = lesson || LIVE ? [] : [{ no: '2024001', name: '홍길동' }
 let pkgLearner = PKG_LEARNERS[0] || null
 
 function pkgHeader(where) {
+  if (inLearn()) return header()
   if (LIVE) return `<header class="topbar"><a class="logo" href="#/pkg">${BRAND_LOGO}<span class="course-name">교육영상 목록</span></a><span>${where}</span>
     <div class="spacer"></div>${esc(Store.company.manager)} 님 ${themeToggle()}</header>`
   return `
@@ -99,6 +114,7 @@ function pkgHeader(where) {
     </header>`
 }
 function learnSteps(now) {
+  if (inLearn()) return `<div class="learn-head for-${now}"><a href="#/learn/${now}" class="link">‹ ${LEARN_KIND[now].title} 목록</a><h1>${esc(learnState.now.name)}</h1><p class="muted small">${esc(learnState.now.rev)}</p></div>`
   const list = [['video', '영상 보기'], ['game', '미니게임'], ['quiz', '퀴즈']].filter(([id]) => SHOW_GAME || id !== 'game')
   const at = list.findIndex(([id]) => id === now)
   return `<div class="learn-steps">${list.map(([, t], i) => `<span class="${i === at ? 'now' : i < at ? 'done' : ''}">${i + 1}. ${t}</span>`).join('')}</div>`
@@ -108,7 +124,7 @@ const AFTER_VIDEO = SHOW_GAME ? '미니게임으로' : '퀴즈로'
 function goAfterVideo() {
   if (SHOW_GAME) return go('/pkg/game')
   pkgState.quiz = { mode: 'post', i: 0, ans: [], list: null, warn: '' }
-  go('/pkg/quiz')
+  go(pkgPath('quiz'))
 }
 function shuffled(arr) { // 바 순서 섞기 (항상 같은 순서로 섞어 화면이 매번 같게)
   return arr.map((b, i) => [b, i]).sort((a, b) => ((a[1] * 7 + 3) % arr.length) - ((b[1] * 7 + 3) % arr.length))
@@ -172,7 +188,8 @@ Pages['/pkg/video'] = {
     const s = pkgState
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
       <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
-      <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button></main>`
+      <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
+      ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요.</p>'}</main>`
     const fill = s.watched ? 100 : 55
     const ticks = [20, 40, 60, 80]
     return `
@@ -201,14 +218,14 @@ Pages['/pkg/video'] = {
           <button class="btn big" id="replay">처음부터 다시 보기</button>
           <button class="btn primary big" id="next" ${s.watched ? '' : 'disabled'}>${AFTER_VIDEO}</button>
         </div>
-        ${s.watched ? '' : '<p class="hint center">영상을 끝까지 보면 퀴즈 버튼이 켜져요. (시제품: 영상을 누르면 끝까지 본 것으로 처리)</p>'}
+        ${s.watched ? '' : '<p class="hint center">영상을 끝까지 보면 퀴즈 버튼이 켜져요. (시제품: 영상을 누르면 끝까지 본 것으로 처리' + (inLearn() ? ', 어느 자료를 열어도 같은 예시가 나와요' : '') + ')</p>'}
       </main>`
   },
   mount() {
     const s = pkgState
     if (lesson) {
       const next = document.getElementById('next')
-      document.getElementById('player').onended = () => { s.watched = true; next.disabled = false }
+      document.getElementById('player').onended = () => { s.watched = true; next.disabled = false; document.getElementById('videoHint')?.remove() }
       next.onclick = goAfterVideo
       return
     }
@@ -303,7 +320,7 @@ Pages['/pkg/quiz'] = {
           <button class="btn big" id="prev" ${qz.i === 0 ? 'disabled' : ''}>‹ 이전 문제</button>
           <button class="btn primary big" id="next">${last ? '제출하기' : '다음 문제 ›'}</button>
         </div>
-        <p class="hint center">보기를 누르면 선택만 돼요. 채점과 해설은 제출한 뒤 학습 완료에서 봐요.</p>
+        <p class="hint center">보기를 누르면 선택만 돼요. 채점과 해설은 제출한 뒤에 봐요.</p>
       </main>`
   },
   mount() {
@@ -332,7 +349,7 @@ Pages['/pkg/quiz'] = {
       const wrong = list.filter((qi, k) => bank[qi].a !== qz.ans[k])
       if (s.firstScore === null) s.firstScore = courseQuiz.length - wrong.length // 점수는 첫 제출 기준
       s.wrong = wrong
-      go('/pkg/done')
+      go(pkgPath('done'))
     }
   },
 }
@@ -361,8 +378,8 @@ Pages['/pkg/done'] = {
       <main class="page worker">
         <div class="done-head">
           <div class="big-icon ${pass ? '' : 'warn'}">${pass ? '✓' : '!'}</div>
-          <div><h1>${pass ? '교육을 마쳤어요' : `틀린 문제 ${wrong.length}개만 다시 풀면 끝나요`}</h1>
-          <p class="sub">${pass ? (LIVE ? '교육영상 목록으로 돌아갈 수 있습니다.' : '결과를 CSV로 저장하세요.') : '틀린 문제를 다시 확인해 주세요.'}</p></div>
+          <div><h1>${pass ? (inLearn() ? '퀴즈를 모두 맞혔어요' : '교육을 마쳤어요') : `틀린 문제 ${wrong.length}개만 다시 풀면 끝나요`}</h1>
+          <p class="sub">${pass ? (inLearn() ? esc(learnState.now.name) : LIVE ? '교육영상 목록으로 돌아갈 수 있습니다.' : '결과를 CSV로 저장하세요.') : '틀린 문제를 다시 확인해 주세요.'}</p></div>
         </div>
         <div class="result-cards">
           ${SHOW_GAME ? `<div class="card"><span class="muted small">미니게임 (참고)</span><strong class="huge">${game} / ${courseGames.length}</strong><span class="small">게임 맞힘</span></div>` : ''}
@@ -379,10 +396,11 @@ Pages['/pkg/done'] = {
         </div>`}
         <div class="bottom-btns">
           ${pass ? '' : `<button class="btn big" id="retry">틀린 문제 다시 풀기 (${wrong.length}개)</button>`}
-          <button class="btn primary big" id="nextCourse" ${pass ? '' : 'disabled'}>${pass ? '교육영상 목록 ›' : '🔒 교육영상 목록'}</button>
+          <button class="btn primary big" id="nextCourse" ${pass || inLearn() ? '' : 'disabled'}>${inLearn() ? '퀴즈 목록' : pass ? '교육영상 목록 ›' : '🔒 교육영상 목록'}</button>
         </div>
         <div class="export-row"><button class="btn" id="export">학습 결과 내보내기 (CSV)</button><span class="muted small">사번·이름·매뉴얼·판·교육영상·사전/사후 점수·다시 푼 횟수·완료 일시를 파일로 저장해 담당자에게 내요.</span></div>
-        ${pass ? '' : '<p class="hint center">퀴즈를 모두 맞히면 다음 교육영상 버튼이 켜져요.</p>'}
+        ${LIVE && inLearn() && Store.company?.role === 'admin' ? '<div class="notice orange small">관리자 계정으로 푼 점수는 저장하지 않아요.</div>' : ''}
+        ${pass || inLearn() ? '' : '<p class="hint center">퀴즈를 모두 맞히면 다음 교육영상 버튼이 켜져요.</p>'}
       </main>`
   },
   mount() {
@@ -393,15 +411,18 @@ Pages['/pkg/done'] = {
     if (retry) retry.onclick = () => {
       if (s.firstScore === null) s.firstScore = 4
       s.quiz = { mode: 'retry', i: 0, ans: [], list: wrong, warn: '' } // 같은 단계의 다른 문제로 낸다
-      go('/pkg/quiz')
+      go(pkgPath('quiz'))
     }
-    document.getElementById('nextCourse').onclick = () => { pkgState = freshPkg(); go('/pkg') }
+    document.getElementById('nextCourse').onclick = () => { const back = inLearn() ? '/learn/quiz' : '/pkg'; pkgState = freshPkg(); go(back) }
     if (LIVE) { document.querySelector('.export-row').remove(); return }
     document.getElementById('export').onclick = () => {
+      // 학습 메뉴에서는 로그인한 사람과 지금 연 자료로 적는다
+      const who = inLearn() ? { no: Store.company?.manager, name: Store.company?.manager } : pkgLearner
+      const item = inLearn() ? learnState.now : null
       const cell = value => '"' + String(value).replace(/^[\s=+@-]/, "'$&").replaceAll('"','""') + '"'
       const csv = '\ufeff사번,이름,매뉴얼,판,교육영상,사전 평가,사후 첫 점수,다시 푼 횟수,완료,완료 일시,기기\n' +
-        [pkgLearner?.no, pkgLearner?.name, lesson?.title || PKG_INFO?.manual, lesson?.version || PKG_INFO?.rev,
-         lesson?.title || '부스바 체결', `${s.pre ?? '-'}/${courseQuiz.length}`, `${s.firstScore ?? '-'}/${courseQuiz.length}`,
+        [who?.no, who?.name, item?.name || lesson?.title || PKG_INFO?.manual, item?.rev || lesson?.version || PKG_INFO?.rev,
+         item?.name || lesson?.title || '부스바 체결', `${s.pre ?? '-'}/${courseQuiz.length}`, `${s.firstScore ?? '-'}/${courseQuiz.length}`,
          s.retries || 0, wrong.length ? '아니오' : '예', new Date().toISOString(), navigator.platform].map(value => cell(value ?? '')).join(',') + '\n'
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'wisync_learning_result.csv'
       document.body.appendChild(a); a.click(); a.remove()

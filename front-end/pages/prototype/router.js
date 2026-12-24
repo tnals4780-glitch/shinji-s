@@ -3,7 +3,7 @@
 // 서버 주소로 열면 각 화면이 services/prototype-api.js로 실제 API를 부른다.
 
 // 로그인 없이 볼 수 있는 화면 (/pkg… 결과물 화면도 로그인 없이 연다)
-const PUBLIC_ROUTES = ['/', '/login', '/signup', '/verify', '/pwfind', '/pwreset']
+const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/verify', '/pwfind', '/pwreset']
 
 function render() {
   const path = location.hash.replace('#', '') || '/'
@@ -12,22 +12,24 @@ function render() {
     if (path === '/pkg/done' && !pkgState.wrong) return go('/pkg')
   }
   if (path === '/pkg/game' && !SHOW_GAME) return go('/pkg/quiz') // 미니게임은 화면 흐름에서 뺐다 (prototype-ui.js의 SHOW_GAME)
+  if (path === '/learn') return go('/learn/video')
+  // 자료를 고르지 않고 보기·풀기 주소만 치면 목록부터 보여 준다
+  const learnPlay = path.match(/^\/learn\/(video|quiz)\/(play|done)$/)
+  if (learnPlay && (!learnState.now || (learnPlay[2] === 'done' && !pkgState.wrong))) return go('/learn/' + learnPlay[1])
   if (path === '/admin') return go('/admin/members')
+  if (path === '/admin/jobs') return go('/home') // 변환 작업 현황은 변환 작업에 합쳤다
   // 서버에서 교육영상을 고르지 않고 주소만 치면 목록부터 보여 준다(?course= 주소는 live-course.js가 처리)
   if (LIVE && !lesson && !new URLSearchParams(location.search).has('course') && /^\/pkg\/(video|game|quiz|pretest|done)$/.test(path)) return go('/pkg')
   const page = Pages[path]
 
   if (!page) return go('/') // 없는 주소는 화면 목록으로
 
-  // 로그인 안 했으면 로그인 화면으로 보낸다
-  if (!PUBLIC_ROUTES.includes(path) && !path.startsWith('/pkg') && !Store.company) { sessionStorage.setItem('after-login', path); return go('/login') }
 
   // 내려받은 묶음에는 Store가 없으므로 웹에서만 확인한다
-  if (!window.trainingPackage) {
-    // 서버 관리자는 변환 작업을 하지 않는다. 회원 화면 주소를 열면 서버 관리로 보낸다
-    if (Store.company?.role === 'server_admin' && !PUBLIC_ROUTES.includes(path) && !/^\/(pkg|admin|me)/.test(path)) return go('/admin/members')
-    // 이메일 인증 전에는 주소를 직접 쳐도 업로드를 열지 않는다
-    if (path === '/upload' && Store.company?.verified === false) return go('/home')
+  if (!window.trainingPackage && !PUBLIC_ROUTES.includes(path) && !path.startsWith('/pkg')) {
+    if (!Store.company) { sessionStorage.setItem('after-login', path); return go('/login') }
+    // 작업자는 학습 메뉴와 내 정보만 연다
+    if (!isAdmin() && !/^\/(learn|me)/.test(path)) return go(homePath())
   }
 
   document.title = `${page.title} · WI-Sync`
@@ -54,10 +56,13 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (!requested || requested === '#/login') {
         enterTeamHome(me)
       } else {
-        Store.company = { name: '', manager: me.username, role: me.role }
+        Store.company = teamMember(me)
       }
     } catch {
       Store.company = null
+      // 관리자가 아직 없으면 로그인 대신 첫 관리자 만들기부터
+      const first = await Api.setupNeeded().catch(() => ({}))
+      if (first.needed && ['', '#/', '#/login', '#/signup'].includes(location.hash)) go('/setup')
     }
   }
   render()

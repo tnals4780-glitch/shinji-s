@@ -16,7 +16,7 @@ function previewData() {
   const steps = b.study_steps || []
   const byId = Object.fromEntries(steps.map((st) => [st.id, st]))
   return {
-    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail })),
+    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail, start: st.start, end: st.end })),
     games: b.cards && b.cards.length ? [{ title: '작업 순서 맞추기', bars: (b.order || []).map((id) => byId[id]?.title || id) }] : [],
     quiz: (b.quiz || []).map((q) => ({ q: q.prompt, a: q.choices[q.correct], step: `${q.step}단계` })),
     video: b.items?.video?.status === 'ready' ? Api.videoUrl(c.id) : null,
@@ -63,8 +63,6 @@ Pages['/preview'] = {
     if (s.scene >= VIDEO_STEPS.length) s.scene = 0
     const job = Store.job || { name: '판넬 조립 작업지침서' }
     const generating = LIVE && s.course.status === 'generating'
-    const publishable = LIVE && s.course.status === 'review' &&
-      ['video', 'game', 'quiz'].every(kind => D.items?.[kind]?.status === 'ready')
     const playLinks = LIVE && ['review', 'published'].includes(s.course.status)
       ? [['video', '교육영상 재생', D.video], ['game', '미니게임 실행', GAMES.length], ['quiz', '퀴즈 풀기', QUIZ.length]]
         .filter(([kind, , available]) => available && (SHOW_GAME || kind !== 'game'))
@@ -79,13 +77,13 @@ Pages['/preview'] = {
       body = `
         <div class="card">
           ${itemNote('video')}
-          <div class="row-between small"><strong>${esc(VIDEO_STEPS[s.scene]?.name || '')}</strong><span id="duration">${LIVE ? playTime(s) : '1분 12초'}</span></div>
+          <div class="row-between small"><strong id="sceneName">${esc(VIDEO_STEPS[s.scene]?.name || '')}</strong><span id="duration">${LIVE ? playTime(s) : '1분 12초'}</span></div>
           ${D.video
             ? `<video class="video" controls playsinline preload="metadata" src="${D.video}"></video>`
             : `<div class="video"><span class="marker">①</span><span class="muted">${LIVE ? '영상이 아직 없어요. 아래 장면별 자막만 먼저 보여 드려요.' : '영상 화면 (매뉴얼 그림 + 번호 표시 + 음성 해설)'}</span></div>`}
           ${!LIVE && s.editing
             ? `<div class="caption-edit"><input id="capInput" value="${esc(s.captions[s.scene])}" /><button class="btn primary" id="capSave">저장 (이 장면 음성만 다시 만들기)</button></div>`
-            : LIVE ? `<p class="caption">${esc(s.captions[s.scene])}</p>` : `<button class="caption" id="capEdit">${esc(s.captions[s.scene])} ✎</button>`}
+            : LIVE ? `<p class="caption" id="sceneText">${esc(s.captions[s.scene])}</p>` : `<button class="caption" id="capEdit">${esc(s.captions[s.scene])} ✎</button>`}
           <div class="scenes">${VIDEO_STEPS.map((v, i) => `<button class="${i <= s.scene ? 'on' : ''}" data-scene="${i}" title="${esc(v.name)}"></button>`).join('')}</div>
         </div>`
     } else if (s.tab === 'game') {
@@ -108,7 +106,7 @@ Pages['/preview'] = {
       <main class="page">
         ${steps(2)}
         <h1>미리보기</h1>
-        <p class="sub">${esc(job.name)} · ${generating ? '교육 콘텐츠를 만드는 중입니다.' : '콘텐츠별 생성 결과를 확인하세요.'}</p>
+        <p class="sub">${esc(job.name)} · ${generating ? `교육영상과 퀴즈를 만드는 중이에요. <span id="making" role="status">${esc(s.course.progress || '')}</span>` : '만든 영상과 퀴즈를 확인하세요.'}</p>
         ${s.error ? `<p class="error" role="alert">${esc(s.error)}</p>` : ''}
         <div class="publish">
           <section class="card gray">
@@ -122,16 +120,10 @@ Pages['/preview'] = {
               ${SHOW_GAME ? `<div class="row-between"><span>🎮 미니게임</span><span class="muted">순서 맞추기 ${GAMES.length}게임</span><a href="#/edit" class="link" data-edit="game">수정</a></div>` : D.items?.game?.status === 'failed' ? '<div class="notice orange small">화면에서 뺀 미니게임을 서버가 만들지 못했어요. 서버는 미니게임까지 준비돼야 게시를 허용해서, 다시 만들어야 해요.</div>' : ''}
               <div class="row-between"><span>✎ 퀴즈</span><span class="muted">${QUIZ.length}문제</span><a href="#/edit" class="link" data-edit="quiz">수정</a></div>
             </div>
-            ${LIVE ? `<div class="card"><h2>교육 화면</h2>${playLinks || '<p>생성된 콘텐츠가 여기에 표시됩니다.</p>'}
-              ${publishable ? '<label><input id="publish-check" type="checkbox"> ${MADE_ITEMS}를 원문과 대조했습니다.</label><button class="btn primary" id="publish" type="button" disabled>승인하고 게시</button>' : ''}
-              ${s.course.status === 'published' ? '<p>게시됨</p><a href="#/download" class="btn">교육 패키지 다운로드</a>' : ''}</div>` : `<div class="card">
-              <h2>받게 될 파일</h2>
-              <p class="small">오프라인 HTML 묶음(zip) 하나. 사내 PC·태블릿에서 인터넷 없이 열 수 있어요.</p>
-              <a href="#/pkg" class="link">작업자 화면으로 열어 보기 ›</a>
-            </div>`}
+            ${LIVE ? `<div class="card"><h2>교육 화면</h2>${playLinks || '<p>생성된 콘텐츠가 여기에 표시됩니다.</p>'}</div>` : ''}
             ${LIVE && ['review', 'published', 'failed'].includes(s.course.status) ? `
               <details class="card" id="studio-media">
-                <summary>영상에 작업실 이미지·음성 연결</summary>
+                <summary>영상에 작업실 이미지·음성 연결 ${noApi('작업실 연결')}</summary>
                 <p>승인된 단계 중 1~32개를 골라 영상을 다시 만듭니다.</p>
                 <form><label>작업실 프로젝트 · 개정 <input name="collection" maxlength="80" required value="${esc((s.course.process + ' ' + s.course.version).slice(0, 80))}"></label>
                   <button class="btn" type="submit">단계별 자료 불러오기</button></form>
@@ -146,12 +138,12 @@ Pages['/preview'] = {
                 <li>✓ 화면 넘침 없음 · 음성·화면 맞음 · 퀴즈 근거 확인</li>
                 ${s.confirmed ? `<li>✓ 원문과 다른 수정 값 확정함 (퀴즈 1번 45 N·m · 사유: ${esc(s.why)})</li>` : `<li class="bad">⚠ 원문과 다른 수정 값 1개 · 퀴즈 1번 정답 45 N·m (원문 40 N·m)
                   <div class="check-btns"><a href="#/edit" class="link" id="fixGo" data-edit="quiz">고치러 가기 ›</a><button class="link" id="confirmVal">원문과 다르지만 이 값으로 확정</button></div>
-                  ${s.confirming ? '<div class="hold-box" id="whyBox"><input class="choice-input" id="confirmWhy" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /><span class="muted small">사유·확정한 사람·일시는 결과물 안 검수기록.csv에 남아요.</span><button class="btn" id="confirmOk" disabled>이 값으로 확정</button></div>' : ''}</li>`}
+                  ${s.confirming ? '<div class="hold-box" id="whyBox"><input class="choice-input" id="confirmWhy" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /><span class="muted small">사유·확정한 사람·일시는 검수 기록에 남아요.</span><button class="btn" id="confirmOk" disabled>이 값으로 확정</button></div>' : ''}</li>`}
               </ul>
             </div>`}
             <div class="bottom-btns side-btns">
               <a href="#/review" class="btn big" id="back">‹ 뒤로 가기</a>
-              ${LIVE ? '<a class="btn primary big" href="#/home">변환 작업으로</a>' : `<button class="btn primary big" id="done" ${s.confirmed ? '' : 'disabled'}>다음 페이지 ›</button>`}
+              ${LIVE ? (['review', 'published'].includes(s.course.status) ? '<a class="btn primary big" href="#/publish">다음 페이지 ›</a>' : '<a class="btn primary big" href="#/home">변환 작업으로</a>') : `<button class="btn primary big" id="done" ${s.confirmed ? '' : 'disabled'}>다음 페이지 ›</button>`}
             </div>
           </aside>
         </div>
@@ -169,18 +161,30 @@ Pages['/preview'] = {
         if (!s.course) return
       }
       bindStudioMedia(s.course)
-      const want = s.course.id + s.course.status
-      if (s.checkingFor !== want) {
-        s.checkingFor = want; s.checks = null
-        Api.checks(s.course.id).then((c) => { if (previewState === s && s.course?.id + s.course?.status === want) { s.checks = { ...c, id: want }; render() } })
-          .catch((err) => { s.checks = { id: want, passed: false, checks: [{ ok: false, label: '자동 점검을 불러오지 못했어요', detail: err.message }] }; render() })
-      }
+      if (s.course.status !== 'generating') loadChecks(s)
       const v = document.querySelector('video.video')
       if (v) v.onerror = () => document.querySelectorAll('#duration').forEach((el) => (el.textContent = '재생 시간을 읽지 못했어요'))
       if (v) v.onloadedmetadata = () => { if (!s.seconds && isFinite(v.duration)) { s.seconds = v.duration; document.querySelectorAll('#duration').forEach((el) => (el.textContent = playTime(s))) } }
     }
     document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { s.tab = b.dataset.tab; s.editing = false; render() }))
-    document.querySelectorAll('[data-scene]').forEach((b) => (b.onclick = () => { s.scene = Number(b.dataset.scene); s.editing = false; render() }))
+    // 장면을 누르면 영상도 그 장면으로 옮기고, 영상이 흘러가면 장면 이름과 설명이 따라간다 (영상이 끊기지 않게 다시 그리지 않는다)
+    const scenes = previewData().scenes
+    const player = LIVE ? document.querySelector('video.video') : null
+    const showScene = (i) => {
+      s.scene = i
+      document.getElementById('sceneName').textContent = scenes[i].name
+      document.getElementById('sceneText').textContent = scenes[i].caption
+      document.querySelectorAll('[data-scene]').forEach((b) => b.classList.toggle('on', Number(b.dataset.scene) <= i))
+    }
+    if (player) player.ontimeupdate = () => {
+      const i = scenes.findIndex((v) => player.currentTime >= v.start && player.currentTime < v.end)
+      if (i >= 0 && i !== s.scene) showScene(i)
+    }
+    document.querySelectorAll('[data-scene]').forEach((b) => (b.onclick = () => {
+      const i = Number(b.dataset.scene)
+      if (player) { player.currentTime = scenes[i].start + 0.05; return showScene(i) }
+      s.scene = i; s.editing = false; render()
+    }))
     const edit = document.getElementById('capEdit')
     if (edit) edit.onclick = () => { s.editing = true; render() }
     const save = document.getElementById('capSave')
@@ -194,22 +198,17 @@ Pages['/preview'] = {
     const co = document.getElementById('confirmOk')
     if (co) co.onclick = () => { s.why = cw.value.trim(); s.confirmed = true; s.confirming = false; render() } // 사유·누른 사람·일시를 검수 기록에 남긴다
     const done = document.getElementById('done')
-    if (done) done.onclick = () => go('/download')
-    const publish = document.getElementById('publish')
-    if (publish) {
-      document.getElementById('publish-check').onchange = event => { publish.disabled = !event.target.checked || !s.checks?.passed }
-      publish.onclick = async () => {
-        publish.disabled = true
-        try {
-          await Api.publish(s.course.id)
-          await loadCourse()
-        } catch (err) {
-          s.error = err.message
-          render()
-        }
-      }
-    }
+    if (done) done.onclick = () => go('/publish')
   },
+}
+
+// 자동 점검 결과를 한 번만 불러온다 (미리보기와 게시 화면이 같이 쓴다)
+function loadChecks(s) {
+  const want = s.course.id + s.course.status
+  if (s.checkingFor === want) return
+  s.checkingFor = want; s.checks = null
+  Api.checks(s.course.id).then((c) => { if (previewState === s && s.course?.id + s.course?.status === want) { s.checks = { ...c, id: want }; render() } })
+    .catch((err) => { s.checks = { id: want, passed: false, checks: [{ ok: false, label: '자동 점검을 불러오지 못했어요', detail: err.message }] }; render() })
 }
 
 function bindStudioMedia(course) {
@@ -300,9 +299,10 @@ async function loadCourse() {
     s.course = fresh
     s.error = ''
     if (changed) { s.captions = null; render() }
+    else if (document.getElementById('making')) document.getElementById('making').textContent = fresh.progress || ''
     if (fresh.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
   } catch (err) {
     s.error = err.message
-    if (location.hash === '#/preview') render()
+    if (['#/preview', '#/publish'].includes(location.hash)) render()
   }
 }
