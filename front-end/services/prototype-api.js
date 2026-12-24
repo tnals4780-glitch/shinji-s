@@ -1,7 +1,7 @@
 // 시제품 ↔ 백엔드(FastAPI) 연결
 // - 서버 주소(http://…/assets/pages/prototype/)로 열면 실제 API(/api/…)를 쓴다.
 // - index.html을 더블클릭(file://)하면 예전처럼 가짜 데이터로만 움직인다. 슬라이드 캡처도 이 방식.
-// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py. 매뉴얼은 manuals.py·reviews.py, 게시·학습·결과는 courses.py. 문서 정리와 영상·퀴즈 만들기는 LLM 담당의 기능을 llm.py가 불러온다.
+// 첫 관리자·가입·로그인·직원 관리의 실제 구현은 back-end/auth.py, back-end/members.py, 서버 상태는 status.py. 매뉴얼은 manuals.py·reviews.py, 게시·학습·결과는 courses.py. 문서 정리와 영상·퀴즈 만들기는 LLM 담당의 기능을 llm.py가 불러온다.
 
 const LIVE = location.protocol === 'http:' || location.protocol === 'https:'
 
@@ -16,7 +16,7 @@ const Api = {
       body: json ? JSON.stringify(data) : data,
     })
     const body = await res.json().catch(() => ({}))
-    // 로그인 없이 여는 화면(비밀번호 찾기·재설정 등)에서는 로그인 화면으로 보내지 않는다
+    // 로그인 없이 여는 화면(로그인, 가입 등)에서는 로그인 화면으로 보내지 않는다
     const open = typeof PUBLIC_ROUTES !== 'undefined' && PUBLIC_ROUTES.includes(location.hash.replace('#', '') || '/')
     if (res.status === 401 && path !== '/login' && !open) {
       sessionStorage.clear()
@@ -35,21 +35,28 @@ const Api = {
   // 첫 관리자 만들기 (관리자가 한 명도 없을 때만). code는 서버 창에 나온 주소에 들어 있다
   setupNeeded: () => Api.call('/setup'),
   setup: (data) => Api.call('/setup', { method: 'POST', data }),
-  // 회원가입과 이메일 인증. mail_server가 false면 메일 대신 서버 창과 outbox.log에 링크가 남는다
+  // 회원가입. 회사가 등록한 사원 번호만 된다: { number, password, agree }
   signup: (data) => Api.call('/signup', { method: 'POST', data }),
-  verify: (token) => Api.call('/signup/verify', { method: 'POST', data: { token } }),
-  resendVerify: (data) => Api.call('/signup/resend', { method: 'POST', data }),
-  // 직원 관리. action: ok 승인 · no 거절 · stop 정지 · open 정지 해제
+  // 직원 관리. action: stop 정지 · open 정지 해제 · reset 비밀번호 초기화(답에 임시 비밀번호) · leave 퇴사 · back 퇴사 취소
   members: () => Api.call('/members'),
-  memberAction: (email, action, reason) => Api.call('/members/action', { method: 'POST', data: { email, action, reason } }),
+  addMember: (data) => Api.call('/members/add', { method: 'POST', data }),
+  memberAction: (number, action, reason) => Api.call('/members/action', { method: 'POST', data: { number, action, reason } }),
+  // 관리자 추가. 답에 임시 비밀번호가 온다. 넘기기는 memberAction(받을 관리자 ID, 'hand', 사유)
+  addAdmin: (admin_id) => Api.call('/members/admins', { method: 'POST', data: { admin_id } }),
+  // 명단 CSV. approval 없이 부르면 확인만 하고, 받은 approval을 같이 보내면 저장한다
+  importMembers: (file, approval) => {
+    const data = new FormData()
+    data.append('file', file)
+    if (approval) data.append('approval', approval)
+    return Api.call('/members/import', { method: 'POST', data })
+  },
   logout: () => Api.call('/logout', { method: 'POST' }).catch(() => {}),
-  changePassword: (current, next) => Api.call('/me/password', { method: 'POST', data: { current, new: next } }),
+  // 내 정보: 부서, 가입일, 로그인한 기기 수
   me: () => Api.call('/me'),
-  saveMail: (email, mail) => Api.call('/me/mail', { method: 'PUT', data: { email, mail } }),
-  forgot: (email) => Api.call('/password/forgot', { method: 'POST', data: { email } }),
-  resetInfo: (token) => Api.call('/password/reset?token=' + encodeURIComponent(token)),
-  resetPassword: (token, next) => Api.call('/password/reset', { method: 'POST', data: { token, new: next } }),
-  leave: (password) => Api.call('/me/leave', { method: 'POST', data: { password } }),
+  logoutOthers: () => Api.call('/me/logout-others', { method: 'POST' }),
+  // 서버 상태(관리자): 저장 공간, 데이터베이스, LLM 연결, 접속 주소
+  status: () => Api.call('/status'),
+  changePassword: (current, next) => Api.call('/me/password', { method: 'POST', data: { current, new: next } }),
   manuals: () => Api.call('/manuals'),
   manual: (id) => Api.call('/manuals/' + encodeURIComponent(id)),
   // 같은 매뉴얼 이름·판으로 올린 작업이 있는지 (올리기 전 안내)

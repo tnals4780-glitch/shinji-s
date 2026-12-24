@@ -1,152 +1,345 @@
 // ADM_MEMBER_01 직원 관리 · ADM_SERVER_01 서버 상태
 // 관리자(role: admin)만 연다. router.js가 작업자를 학습 화면으로 보낸다.
-// 직원 관리는 서버(LIVE)에서 GET /api/members, POST /api/members/action을 쓴다. 서버 상태는 아직 예시 값이다.
-// 직원 상태: verify 이메일 인증 전 → wait 승인 대기 → on 이용 중 / no 거절, on ↔ off 정지
-const NO_API = '<div class="notice orange small" id="noApi"><b>서버 기능 없음</b> · 화면만 먼저 만들었어요. 아래 내용은 예시이고, 버튼을 눌러도 서버에는 반영되지 않아요.</div>'
-const MEMBER_STATE = { verify: ['인증 전', 'gray'], wait: ['승인 대기', 'yellow'], on: ['이용 중', 'green'], off: ['정지', 'red'], no: ['거절', 'red'] }
-
-const adminState = {
-  q: '', memberFilter: 'all', ask: null, error: '', done: '',
-  members: LIVE ? [] : [
-    { name: '최지우', email: 'wait@example.com', role: 'worker', joined: '2026.12.23', last: '-', state: 'wait' },
-    { name: '김관리', email: 'admin@example.com', role: 'admin', joined: '2026.12.18', last: '12.23 09:12', state: 'on' },
-    { name: '이영희', email: 'worker@example.com', role: 'worker', joined: '2026.12.21', last: '12.22 17:40', state: 'on' },
-    { name: '정하늘', email: 'stop@example.com', role: 'worker', joined: '2026.12.18', last: '12.19 10:31', state: 'off' },
-  ],
-  logs: LIVE ? [] : [{ at: '12.22 10:05', who: '김관리', what: '이용 정지', target: '정하늘', why: '퇴사로 계정 사용 중지' }],
+// 직원 관리는 서버(LIVE)에서 /api/members, 서버 상태는 /api/status를 쓴다. 파일로 열면 아래 SampleMembers와 SAMPLE_STATUS를 쓴다.
+// 직원 상태: none 가입 전 → on 이용 중 ↔ off 정지, left 퇴사
+const NO_API = '<div class="notice orange small" id="noApi"><b>예시 화면</b> · 파일로 열어서 예시 값이 나와요. 버튼을 눌러도 서버에는 반영되지 않아요.</div>'
+const MEMBER_STATE = { none: ['가입 전', 'gray'], on: ['이용 중', 'green'], off: ['정지', 'red'], left: ['퇴사', 'gray'] }
+const MEMBER_ACTS = { none: ['leave'], on: ['stop', 'reset', 'leave'], off: ['open', 'reset', 'leave'], left: ['back'] }
+// 할 일 → [버튼, 물어볼 말, 설명, 버튼 색]
+const MEMBER_ASK = {
+  stop: ['이용 정지', '이용을 정지할까요?', '정지하면 바로 로그아웃되고 다시 로그인할 수 없어요. 학습 기록은 남아요.', 'danger'],
+  open: ['정지 해제', '정지를 해제할까요?', '해제하면 쓰던 비밀번호로 다시 로그인할 수 있어요.', 'primary'],
+  reset: ['비밀번호 초기화', '비밀번호를 초기화할까요?', '쓰던 비밀번호와 로그인은 바로 끝나요. 다음 화면에 나오는 임시 비밀번호를 본인에게만 알려 주세요.', 'primary'],
+  leave: ['퇴사 처리', '퇴사 처리할까요?', '바로 로그아웃되고 가입과 로그인을 할 수 없어요. 학습 기록은 남아요.', 'danger'],
+  back: ['퇴사 취소', '퇴사를 취소할까요?', '다시 재직 중으로 바꿔요. 가입했던 직원은 정지 상태로 돌아오니 이어서 정지를 해제해 주세요.', 'primary'],
+  hand: ['넘기기', '관리자를 넘길까요?', '넘기면 내 관리자 계정은 바로 정지되고 로그아웃돼요. 올린 매뉴얼과 학습 결과는 그대로 남아 새 관리자가 이어서 관리해요. 되돌리려면 새 관리자가 정지를 해제해 주면 돼요.', 'danger'],
 }
-// 이메일로 직원 찾기. 가입한 뒤 새로고침해도 방금 가입한 사람은 목록에 다시 넣는다(시제품)
-function memberByEmail(email) {
-  const key = String(email || '').toLowerCase()
-  const mine = signupInfo()
-  if (mine && mine.email.toLowerCase() === key && !adminState.members.some((m) => m.email.toLowerCase() === key)) {
-    adminState.members.push({ name: mine.name, email: mine.email, role: 'worker', joined: todayLabel(), last: '-', state: 'verify' })
+// 관리자끼리 할 수 있는 일. 내 계정은 넘기기만 된다
+const adminActs = (m) => (m.number === Store.company.number ? ['hand'] : m.state === 'on' ? ['stop', 'reset'] : ['open'])
+// 넘겨받을 수 있는 관리자: 이용 중이고, 임시 비밀번호를 본인 것으로 바꾼 사람
+const heirs = () => adminState.members.filter((m) => m.role === 'admin' && m.state === 'on' && !m.temporary && m.number !== Store.company.number)
+const MAX_ROWS = 200 // 한 번에 보여 줄 직원 수. 나머지는 찾기로 본다
+
+const adminState = { q: '', memberFilter: 'all', ask: null, error: '', done: '', busy: false, members: [], logs: [] }
+
+// ── 예시 직원 (파일로 열었을 때). 서버와 같은 모양으로 답한다 ──
+const SampleMembers = (() => {
+  const at = (text) => new Date(text).getTime() / 1000
+  const person = (number, name, department, state, joined, last, role = 'learner') => ({ number, name, department, role, state, joined: joined ? at(joined) : null, last: last ? at(last) : null })
+  const members = [
+    person('admin', 'admin', '', 'on', '2026-12-18T09:00', '2026-12-23T09:12', 'admin'),
+    person('manager', 'manager', '', 'on', '2026-12-20T09:00', '2026-12-22T11:20', 'admin'),
+    person('00012', '이영희', '생산1팀', 'on', '2026-12-21T10:00', '2026-12-22T17:40'),
+    person('00013', '박민수', '생산1팀', 'on', '2026-12-21T10:20', '2026-12-22T08:05'),
+    person('00014', '최지우', '생산2팀', 'none'),
+    person('00015', '정하늘', '생산2팀', 'off', '2026-12-18T13:00', '2026-12-19T10:31'),
+    person('00016', '한가람', '품질팀', 'left', '2026-12-18T13:10', '2026-12-18T15:00'),
+  ]
+  const logs = [{ at: at('2026-12-22T10:05'), who: 'admin', what: '이용 정지', target: '정하늘', why: '분실한 사원증 확인 중' }]
+  const fail = (message, code) => { throw Object.assign(new Error(message), { code }) }
+  const find = (number) => members.find((m) => m.number === String(number).toLowerCase() || m.number === number)
+  return {
+    async members() { return { members: members.map((m) => ({ ...m })), logs: [...logs] } },
+    async login(number, password, next) {
+      if (password === 'xxxxx') fail('잠시 로그인할 수 없어요. 10분 뒤 다시 시도해 주세요.')
+      const m = find(number)
+      if (!m || m.state === 'none' || password === 'x') fail('사원 번호 또는 비밀번호가 맞지 않아요.')
+      if (m.state !== 'on') fail('이용이 정지된 계정이에요. 회사 관리자에게 문의해 주세요.', 'off')
+      if (m.temporary && !next) fail('임시 비밀번호예요.', 'new_password')
+      m.temporary = false
+      m.last = Date.now() / 1000
+      return { username: m.number, name: m.name, role: m.role }
+    },
+    async signup({ number }) {
+      const m = find(number)
+      if (!m || m.role === 'admin') fail('등록되지 않은 사원 번호예요. 번호를 다시 확인해 주세요. 맞는 번호라면 회사 관리자에게 등록을 요청해 주세요.')
+      if (m.state === 'left') fail('가입할 수 없는 사원 번호예요. 회사 관리자에게 문의해 주세요.')
+      if (m.state !== 'none') fail('이미 가입한 사원 번호예요. 비밀번호를 잊었거나 직접 가입한 적이 없다면 회사 관리자에게 알려 주세요.')
+      Object.assign(m, { state: 'on', joined: Date.now() / 1000 })
+      return { username: m.number, name: m.name }
+    },
+    async addMember({ number, name, department }) {
+      if (find(number)) fail('이미 등록된 사원 번호예요.')
+      members.push(person(number, name, department, 'none'))
+      return { done: `${name} 직원을 등록한 모습이에요. (예시)` }
+    },
+    async addAdmin(id) {
+      if (find(id)) fail('이미 있는 관리자 ID이거나 사원 번호와 같아요. 다른 ID로 정해 주세요.')
+      members.push({ ...person(id, id, '', 'on', new Date().toISOString(), null, 'admin'), temporary: true })
+      return { done: `관리자 ${id}을(를) 추가한 모습이에요. (예시)`, password: 'hkmt-4829-wqpz' }
+    },
+    async importMembers(file, approval) {
+      if (!approval) return { saved: false, approval: 'sample', count: { insert: 2, update: 0, unchanged: 0 }, departments: ['설비팀'], problems: [], problem_count: 0, mixed_lengths: false, examples: [{ number: '00021', name: '김새봄' }, { number: '00022', name: '윤도현' }] }
+      if (!find('00021')) members.push(person('00021', '김새봄', '생산1팀', 'none'), person('00022', '윤도현', '설비팀', 'none'))
+      return { saved: true, done: '직원 2명을 새로 등록한 모습이에요. (예시)' }
+    },
+    async memberAction(number, action, why) {
+      if (action === 'hand') {
+        find(Store.company.number).state = 'off'
+        return { done: `관리자를 ${number}에게 넘긴 모습이에요. (예시)` }
+      }
+      const m = find(number), joined = m.joined
+      m.state = { stop: 'off', open: 'on', reset: m.state, leave: 'left', back: joined ? 'off' : 'none' }[action]
+      m.temporary = action === 'reset' || m.temporary
+      if (joined && action !== 'back') logs.unshift({ at: Date.now() / 1000, who: Store.company.manager, what: action === 'leave' ? '이용 정지' : MEMBER_ASK[action][0], target: m.name, why: action === 'leave' ? `퇴사: ${why}` : why })
+      return { done: `${m.name} · ${MEMBER_ASK[action][0]} 처리한 모습이에요. (예시)`, password: action === 'reset' ? 'hkmt-4829-wqpz' : '' }
+    },
   }
-  return adminState.members.find((m) => m.email.toLowerCase() === key)
-}
+})()
+const Members = LIVE ? Api : SampleMembers
 
-// 서버의 직원 목록과 처리 기록을 화면 모양으로 바꿔 담는다
 async function loadMembers() {
-  const got = await Api.members()
-  adminState.members = got.members.map((m) => ({ ...m, joined: ymd(m.joined), last: m.last ? nowLabel(m.last) : '-' }))
-  adminState.logs = got.logs.map((l) => ({ ...l, at: nowLabel(l.at) }))
+  Object.assign(adminState, await Members.members())
 }
 
-function adminPage(title, sub, body, live = false) {
-  return `${header()}<main class="page admin"><h1>${title}</h1><p class="sub">${sub}</p>${live ? '' : NO_API}${body}</main>`
+function adminPage(title, sub, body, live = false, side = '') {
+  return `${header()}<main class="page admin"><div class="title-row"><div><h1>${title}</h1><p class="sub">${sub}</p></div>${side}</div>${live ? '' : NO_API}${body}</main>`
 }
 function chips(id, now, list) {
   return `<div class="adm-chips" id="${id}">${list.map(([k, t]) => `<button type="button" class="btn small" data-f="${k}" aria-pressed="${now === k}">${t}</button>`).join('')}</div>`
 }
 function logTable(list) {
   return `<section class="card" id="logs"><h2>처리 기록</h2><div class="table-wrap"><table class="table"><thead><tr><th>일시</th><th>처리한 사람</th><th>한 일</th><th>대상</th><th>사유</th></tr></thead>
-    <tbody>${list.map((l) => `<tr><td data-l="일시">${l.at}</td><td data-l="처리한 사람">${esc(l.who)}</td><td data-l="한 일">${l.what}</td><td data-l="대상">${esc(l.target)}</td><td data-l="사유">${esc(l.why)}</td></tr>`).join('')}</tbody></table></div></section>`
+    <tbody>${list.map((l) => `<tr><td data-l="일시">${nowLabel(l.at)}</td><td data-l="처리한 사람">${esc(l.who)}</td><td data-l="한 일">${l.what}</td><td data-l="대상">${esc(l.target)}</td><td data-l="사유">${esc(l.why)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">아직 처리한 일이 없어요.</td></tr>'}</tbody></table></div></section>`
 }
-function askBox() {
-  const a = adminState.ask
-  if (!a) return ''
-  const m = adminState.members[a.i]
-  const T = {
-    no: ['가입을 거절할까요?', '거절하면 로그인할 수 없어요. 나중에 다시 승인할 수 있어요.', '거절', 'danger'],
-    stop: ['이용을 정지할까요?', '정지하면 바로 로그아웃되고 다시 로그인할 수 없어요. 학습 기록은 남아요.', '이용 정지', 'danger'],
-    open: ['정지를 해제할까요?', '해제하면 쓰던 비밀번호로 다시 로그인할 수 있어요.', '정지 해제', 'primary'],
-    mail: ['재설정 메일을 보낼까요?', '가입한 이메일로 30분 동안 쓸 수 있는 링크를 보내요. 관리자는 비밀번호를 볼 수 없어요.', '메일 보내기', 'primary'],
-  }[a.kind]
-  return `<div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="askTitle"><div class="modal">
-    <h2 id="askTitle">${T[0]}</h2><p>${esc(m.name)} · ${esc(m.email)}</p><p class="muted">${T[1]}</p>
-    <label>사유 (필수, 처리 기록에 남아요)<input id="why" maxlength="100"></label><div class="error" role="alert">${adminState.error}</div>
-    <div class="modal-btns"><button class="btn" id="askCancel">취소</button><button class="btn ${T[3]}" id="askOk">${T[2]}</button></div></div></div>`
-}
-const todayLabel = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}.${z(d.getMonth() + 1)}.${z(d.getDate())}` }
 const nowLabel = (seconds) => { const d = seconds ? new Date(seconds * 1000) : new Date(), z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}.${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}` }
 
+// ── 창: 직원 한 명 처리, 직원 등록, 명단 파일, 임시 비밀번호 ──
+function memberDialog() {
+  const s = adminState, a = s.ask
+  if (!a) return ''
+  const error = `<div class="error" id="askError" role="alert">${esc(s.error)}</div>`
+  const frame = (title, body, buttons) => `<div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="askTitle"><form class="modal" id="askForm" novalidate>
+    <h2 id="askTitle">${title}</h2>${body}<div class="modal-btns">${buttons}</div></form></div>`
+  const cancel = '<button class="btn" type="button" id="askCancel">취소</button>'
+  const ok = (label, tone = 'primary') => `<button class="btn ${tone}" id="askOk" ${s.busy ? 'disabled' : ''}>${label}</button>`
+  const who = (m) => `<p>${m.role === 'admin' ? '관리자' : esc(m.name)} · ${esc(m.number)}</p>`
+  if (a.kind === 'password') {
+    return frame('임시 비밀번호를 전해 주세요', `${who(a.member)}
+      <p class="temp-password" id="tempPassword">${esc(a.password)}</p>
+      <p class="muted">이 창을 닫으면 다시 볼 수 없어요. 본인에게만 알려 주세요. 처음 로그인할 때 본인이 새 비밀번호를 정해요.</p>`,
+    `<button class="btn" type="button" id="copyPassword">복사</button><button class="btn primary" type="button" id="askCancel">전했어요</button>`)
+  }
+  if (a.kind === 'add') {
+    const teams = [...new Set(s.members.map((m) => m.department).filter(Boolean))].sort()
+    return frame('직원 등록', `<p class="muted">등록한 직원은 사원 번호로 직접 가입할 수 있어요.</p>
+      <label>사원 번호<input id="addNumber" maxlength="64" placeholder="예: 00012 (앞자리 0까지)" autocomplete="off" value="${esc(a.number || '')}"></label>
+      <label>이름<input id="addName" maxlength="120" autocomplete="off" value="${esc(a.name || '')}"></label>
+      <label>부서<input id="addDepartment" maxlength="64" list="teams" autocomplete="off" value="${esc(a.department || '')}"></label>
+      <datalist id="teams">${teams.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>${error}`, cancel + ok('등록'))
+  }
+  if (a.kind === 'admin') {
+    return frame('관리자 추가', `<p class="muted">매뉴얼과 직원을 함께 관리할 사람이에요. 사원 번호와 다른 관리자 ID를 정하면 임시 비밀번호가 나와요.</p>
+      <label>관리자 ID<input id="adminId" maxlength="64" placeholder="예: line2-admin" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(a.id || '')}"></label>
+      <p class="muted small">영문 소문자로 시작하는 3자 이상이에요. 숫자와 . _ - 도 쓸 수 있어요.</p>${error}`, cancel + ok('추가'))
+  }
+  if (a.kind === 'hand' && !heirs().length) {
+    return frame('넘겨받을 관리자가 없어요', `<p>먼저 "관리자 추가"로 새 담당자의 계정을 만들어 주세요. 새 담당자가 로그인해 비밀번호를 정하면 넘길 수 있어요.</p>`,
+      '<button class="btn primary" type="button" id="askCancel">확인</button>')
+  }
+  if (a.kind === 'import') return frame('명단 파일 올리기', importBody(a) + error, cancel + (a.check?.approval ? ok(a.check.count.insert + a.check.count.update ? `${a.check.count.insert + a.check.count.update}명 저장` : '저장') : ''))
+  const [label, title, text, tone] = MEMBER_ASK[a.kind]
+  return frame(title, `${who(a.member)}<p class="muted">${text}</p>
+    ${a.kind === 'hand' ? `<label>넘겨받을 관리자<select id="heir">${heirs().map((m) => `<option ${a.heir === m.number ? 'selected' : ''}>${esc(m.number)}</option>`).join('')}</select></label>` : ''}
+    <label>사유 (필수${a.member.joined && a.kind !== 'back' ? ', 처리 기록에 남아요' : ''})<input id="why" maxlength="90" autocomplete="off" value="${esc(a.why || '')}"></label>${error}`, cancel + ok(label, tone))
+}
+
+function importBody(a) {
+  const c = a.check
+  const pick = `<label class="btn" for="importFile">${a.file ? '다른 파일 고르기' : 'CSV 파일 고르기'}</label><input type="file" id="importFile" accept=".csv,text/csv" class="hidden-file">`
+  const guide = `<p class="muted">엑셀 첫 줄에 <b>사원 번호, 이름, 부서</b>를 적고 "CSV UTF-8"로 저장해 올려 주세요. <button class="link" type="button" id="template">양식 받기</button></p>`
+  if (!c) return `${guide}<div class="import-pick">${pick}${busyText()}</div>`
+  if (c.problem_count) {
+    return `<p><b>${esc(a.file.name)}</b></p><div class="notice red small">고쳐야 할 곳이 ${c.problem_count}개 있어요. 아직 아무것도 저장하지 않았어요.</div>
+      <ul class="import-list small">${c.problems.map((p) => `<li>${p.line}번째 줄 · ${esc(p.reason)}</li>`).join('')}</ul><div class="import-pick">${pick}</div>`
+  }
+  return `<p><b>${esc(a.file.name)}</b></p>
+    <ul class="import-list"><li>새로 등록 <b>${c.count.insert}명</b></li><li>이름이나 부서 바꾸기 <b>${c.count.update}명</b></li><li>그대로 <b>${c.count.unchanged}명</b></li>
+    ${c.departments.length ? `<li>새 부서 <b>${c.departments.map(esc).join(', ')}</b></li>` : ''}</ul>
+    ${c.examples.length ? `<p class="muted small">예: ${c.examples.map((e) => `${esc(e.number)} ${esc(e.name)}`).join(' · ')}</p>` : ''}
+    ${c.mixed_lengths ? '<div class="notice orange small">사원 번호의 자릿수가 서로 달라요. 엑셀에서 앞자리 0이 빠지지 않았는지 확인해 주세요.</div>' : ''}
+    <p class="muted small">파일에 없는 직원은 그대로 남아요. 퇴사한 직원은 목록에서 따로 처리해 주세요.</p><div class="import-pick">${pick}</div>`
+}
+const busyText = () => (adminState.busy ? '<span class="muted small" role="status">확인하는 중…</span>' : '')
+
 // 표 안쪽만 따로 그린다. 검색 칸을 다시 그리면 한글 입력이 중간에 끊긴다.
-// 승인 대기인 직원을 맨 위에 둔다
 function memberRows() {
   const s = adminState, q = s.q.trim().toLowerCase()
-  const act = (m, kind, label) => `<button class="link" ${kind === 'ok' ? 'data-ok' : `data-ask="${kind}"`} data-i="${m.i}" aria-label="${esc(m.name)} ${label}">${label}</button>`
-  const mail = LIVE ? [] : [['mail', '재설정 메일']] // 서버에 비밀번호 재설정이 생기면 LIVE에서도 보여 준다
-  const ACTS = {
-    wait: [['ok', '승인'], ['no', '거절']], no: [['ok', '승인']], verify: [],
-    on: [['stop', '이용 정지'], ...mail], off: [['open', '정지 해제'], ...mail],
-  }
-  const rows = s.members.map((m, i) => ({ ...m, i })).filter((m) => (m.name + ' ' + m.email).toLowerCase().includes(q) && (s.memberFilter === 'all' || s.memberFilter === m.state))
-    .sort((a, b) => (b.state === 'wait') - (a.state === 'wait'))
-  return rows.map((m) => `<tr><td data-l="이름"><strong>${esc(m.name)}</strong></td><td data-l="이메일">${esc(m.email)}</td><td data-l="역할">${m.role === 'admin' ? '관리자' : '작업자'}</td><td data-l="가입일">${m.joined}</td><td data-l="마지막 로그인">${m.last}</td>
+  const rows = s.members.filter((m) => `${m.name} ${m.number} ${m.department}`.toLowerCase().includes(q) && (s.memberFilter === 'all' || s.memberFilter === m.state))
+  const button = (m, kind) => `<button class="link" type="button" data-ask="${kind}" data-n="${esc(m.number)}" aria-label="${esc(m.name)} ${MEMBER_ASK[kind][0]}">${MEMBER_ASK[kind][0]}</button>`
+  const empty = !s.loaded ? '불러오는 중…' : q ? '맞는 직원이 없어요. 이름, 사원 번호, 부서를 다시 확인해 주세요.' : '이 상태인 직원이 없어요.'
+  return rows.slice(0, MAX_ROWS).map((m) => `<tr><td data-l="사원 번호">${esc(m.number)}</td><td data-l="이름"><strong>${m.role === 'admin' ? `관리자${m.number === Store.company.number ? ' (나)' : ''}` : esc(m.name)}</strong></td><td data-l="부서">${esc(m.department) || '-'}</td>
+        <td data-l="가입일">${m.joined ? ymd(m.joined) : '-'}</td><td data-l="마지막 로그인">${m.last ? nowLabel(m.last) : '-'}</td>
         <td data-l="상태"><span class="badge ${MEMBER_STATE[m.state][1]}">${MEMBER_STATE[m.state][0]}</span></td>
-        <td data-l="관리">${m.role === 'admin' ? '-' : `<span class="adm-act">${ACTS[m.state].map(([k, l]) => act(m, k, l)).join('') || '-'}</span>`}</td></tr>`).join('') || `<tr><td colspan="7">${q ? '맞는 직원이 없어요. 이름이나 이메일을 다시 확인해 주세요.' : '이 상태인 직원이 없어요.'}</td></tr>`
+        <td data-l="관리"><span class="adm-act">${(m.role === 'admin' ? adminActs(m) : MEMBER_ACTS[m.state]).map((kind) => button(m, kind)).join('')}</span></td></tr>`).join('')
+    + (rows.length > MAX_ROWS ? `<tr><td colspan="7" class="muted">${rows.length}명 중 ${MAX_ROWS}명만 보여요. 직원 찾기로 좁혀 주세요.</td></tr>` : '')
+    || `<tr><td colspan="7" class="muted">${empty}</td></tr>`
 }
 
 Pages['/admin/members'] = {
   title: '직원 관리',
   render() {
     const s = adminState, n = (k) => s.members.filter((m) => m.state === k).length
-    return adminPage('직원 관리', '가입한 직원을 승인하고, 이용을 정지할 수 있어요.', `
-      <div class="adm-bar"><label class="adm-search">직원 찾기<input id="q" type="search" placeholder="이름 또는 이메일" value="${esc(s.q)}"></label>
-      ${chips('memberFilter', s.memberFilter, [['all', `전체 ${s.members.length}`], ['wait', `승인 대기 ${n('wait')}`], ['on', `이용 중 ${n('on')}`], ['off', `정지 ${n('off')}`]])}</div>
+    const people = s.members.filter((m) => m.role !== 'admin').length
+    return adminPage('직원 관리', '직원을 등록하면 사원 번호로 직접 가입할 수 있어요.', `
       ${s.done ? `<div class="notice green small" role="status">${esc(s.done)}</div>` : ''}
-      <div class="table-wrap" id="memberTable"><table class="table"><thead><tr><th>이름</th><th>이메일</th><th>역할</th><th>가입일</th><th>마지막 로그인</th><th>상태</th><th>관리</th></tr></thead>
+      ${s.error && !s.ask ? `<div class="notice red small" role="alert">${esc(s.error)}</div>` : ''}
+      ${s.loaded && !people ? '<div class="notice orange small" id="noPeople">아직 등록한 직원이 없어요. 직원을 등록해야 가입할 수 있어요.</div>' : ''}
+      <div class="adm-bar"><label class="adm-search">직원 찾기<input id="q" type="search" placeholder="이름, 사원 번호, 부서" value="${esc(s.q)}"></label>
+      ${chips('memberFilter', s.memberFilter, [['all', `전체 ${s.members.length}`], ...Object.keys(MEMBER_STATE).map((k) => [k, `${MEMBER_STATE[k][0]} ${n(k)}`])])}</div>
+      <div class="table-wrap" id="memberTable"><table class="table"><thead><tr><th>사원 번호</th><th>이름</th><th>부서</th><th>가입일</th><th>마지막 로그인</th><th>상태</th><th>관리</th></tr></thead>
       <tbody>${memberRows()}</tbody></table></div>
-      <div class="error" role="alert">${s.ask ? '' : esc(s.error)}</div>
-      ${logTable(s.logs)}${askBox()}`, LIVE)
+      ${logTable(s.logs)}${memberDialog()}`, LIVE, `<div class="adm-new"><button class="btn" type="button" id="importOpen">명단 파일 올리기</button><button class="btn" type="button" id="adminOpen">관리자 추가</button><button class="btn primary" type="button" id="addOpen">+ 직원 등록</button></div>`)
   },
   async mount() {
+    // 화면을 열 때마다 목록을 새로 받는다. 화면 안에서 다시 그릴 때는 redraw만 부른다
+    Object.assign(adminState, { ask: null, done: '', error: '', busy: false })
     this.bind()
-    if (!LIVE) return
-    // 서버: 화면을 열 때마다 목록을 새로 받는다. 화면 안에서 다시 그릴 때는 bind만 부른다
-    Object.assign(adminState, { ask: null, done: '', error: '' })
-    try { await loadMembers() } catch (err) { adminState.error = err.message }
-    if (location.hash === '#/admin/members') this.redraw()
+    try { await loadMembers(); adminState.loaded = true } catch (err) { adminState.error = err.message }
+    this.redraw()
   },
   redraw() {
+    if (location.hash !== '#/admin/members') return
+    const keep = document.activeElement?.id
     document.getElementById('app').innerHTML = this.render()
     this.bind()
+    const el = adminState.ask ? (keep && document.getElementById(keep)) || document.querySelector('#askForm input:not([type=file]), #askForm .btn') : null
+    if (el) el.focus()
   },
   bind() {
     bindLogout()
     const s = adminState, $ = (id) => document.getElementById(id)
-    const render = LIVE ? () => Pages['/admin/members'].redraw() : window.render
+    const redraw = () => this.redraw()
+    const open = (ask) => { Object.assign(s, { ask, error: '', done: '', busy: false }); redraw() }
+    const bindRows = () => document.querySelectorAll('[data-ask]').forEach((b) => (b.onclick = () => open({ kind: b.dataset.ask, member: s.members.find((m) => m.number === b.dataset.n) })))
     $('q').oninput = (e) => { s.q = e.target.value; document.querySelector('#memberTable tbody').innerHTML = memberRows(); bindRows() }
-    document.querySelectorAll('#memberFilter [data-f]').forEach((b) => (b.onclick = () => { s.memberFilter = b.dataset.f; render() }))
-    const send = async (m, kind, why) => {
-      try { s.done = (await Api.memberAction(m.email, kind, why)).done; s.error = '' } catch (err) { s.done = ''; s.error = err.message }
-      s.ask = null
-      await loadMembers().catch(() => {})
-      if (location.hash === '#/admin/members') render()
-    }
-    const log = (what, m, why) => { s.logs.unshift({ at: nowLabel(), who: Store.company.manager, what, target: m.name, why }); s.done = `${m.name} · ${what} 처리한 모습이에요. (예시, 서버에는 반영되지 않아요)` }
-    const bindRows = () => {
-      document.querySelectorAll('[data-ask]').forEach((b) => (b.onclick = () => { s.ask = { kind: b.dataset.ask, i: Number(b.dataset.i) }; s.error = ''; s.done = ''; render(); $('why').focus() }))
-      document.querySelectorAll('[data-ok]').forEach((b) => (b.onclick = () => { const m = s.members[Number(b.dataset.i)]; if (LIVE) { b.disabled = true; return send(m, 'ok', '') } m.state = 'on'; log('가입 승인', m, '-'); render() }))
-    }
+    document.querySelectorAll('#memberFilter [data-f]').forEach((b) => (b.onclick = () => { s.memberFilter = b.dataset.f; redraw() }))
+    $('addOpen').onclick = () => open({ kind: 'add' })
+    $('importOpen').onclick = () => open({ kind: 'import' })
+    $('adminOpen').onclick = () => open({ kind: 'admin' })
     bindRows()
-    if (!s.ask) return
-    $('askCancel').onclick = () => { s.ask = null; render() }
-    $('askOk').onclick = () => {
-      const why = $('why').value.trim()
-      if (!why) { s.error = '사유를 적어 주세요.'; render(); return document.getElementById('why').focus() }
-      const m = s.members[s.ask.i], kind = s.ask.kind
-      if (LIVE) { $('askOk').disabled = true; return send(m, kind, why) }
-      const [what, state] = { no: ['가입 거절', 'no'], stop: ['이용 정지', 'off'], open: ['정지 해제', 'on'], mail: ['재설정 메일', m.state] }[kind]
-      m.state = state; log(what, m, why); s.ask = null; render()
+    const a = s.ask
+    if (!a) return
+
+    $('askCancel').onclick = () => { s.ask = null; s.error = ''; redraw() }
+    $('askForm').onkeydown = (e) => { if (e.key === 'Escape' && a.kind !== 'password') $('askCancel').click() }
+    // 서버에 보내고, 되면 창을 닫고 목록을 새로 받는다. 안 되면 창에 이유를 보여 준다
+    const send = async (work) => {
+      s.busy = true; s.error = ''; redraw()
+      try {
+        const got = await work()
+        if (a.kind === 'hand') {
+          Store.company = null
+          loginNote = got.done
+          return go('/login')
+        }
+        s.ask = got.password ? { kind: 'password', member: a.member, password: got.password } : null
+        s.done = got.done
+        await loadMembers().catch(() => {})
+      } catch (err) { s.error = err.message; if (a.kind === 'import') a.check = null }
+      s.busy = false
+      redraw()
+    }
+    const fail = (text, id) => { $('askError').textContent = text; $(id)?.focus() }
+    $('askForm').onsubmit = (e) => {
+      e.preventDefault()
+      if (s.busy) return
+      if (a.kind === 'add') {
+        Object.assign(a, { number: $('addNumber').value.trim(), name: $('addName').value.trim(), department: $('addDepartment').value.trim() })
+        const blank = [['number', 'addNumber'], ['name', 'addName'], ['department', 'addDepartment']].find(([key]) => !a[key])
+        if (blank) return fail('사원 번호, 이름, 부서를 모두 적어 주세요.', blank[1])
+        return send(() => Members.addMember({ number: a.number, name: a.name, department: a.department }))
+      }
+      if (a.kind === 'admin') {
+        a.id = $('adminId').value.trim().toLowerCase()
+        if (!/^[a-z][a-z0-9_.-]{2,63}$/.test(a.id)) return fail('영문 소문자로 시작하는 3자 이상으로 적어 주세요. 영문, 숫자, . _ - 만 쓸 수 있어요.', 'adminId')
+        a.member = { number: a.id, name: a.id, role: 'admin' }
+        return send(() => Members.addAdmin(a.id))
+      }
+      if (a.kind === 'import') return a.check?.approval && send(() => Members.importMembers(a.file, a.check.approval))
+      if (a.kind === 'password') return
+      if (!$('why')) return
+      a.why = $('why').value.trim()
+      a.heir = $('heir')?.value
+      if (!a.why) return fail('사유를 적어 주세요.', 'why')
+      send(() => Members.memberAction(a.heir || a.member.number, a.kind, a.why))
+    }
+    if ($('copyPassword')) $('copyPassword').onclick = async () => {
+      const done = await copyText(a.password)
+      if ($('copyPassword')) $('copyPassword').textContent = done ? '✓ 복사했어요' : '직접 옮겨 적어 주세요'
+    }
+    if ($('template')) $('template').onclick = () => {
+      // 맨 앞의 표시(BOM)가 있어야 엑셀이 한글을 바르게 연다
+      const link = Object.assign(document.createElement('a'), { download: '직원 명단 양식.csv', href: URL.createObjectURL(new Blob(['\ufeff사원 번호,이름,부서\r\n'], { type: 'text/csv' })) })
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    }
+    if ($('importFile')) $('importFile').onchange = async (e) => {
+      if (!e.target.files[0]) return
+      Object.assign(a, { file: e.target.files[0], check: null }); s.error = ''; s.busy = true; redraw()
+      try { a.check = await Members.importMembers(a.file) } catch (err) { s.error = err.message }
+      s.busy = false
+      if (s.ask === a) redraw()
     }
   },
+}
+
+// ── 서버 상태 ──
+const SAMPLE_STATUS = {
+  checked: new Date('2026-12-23T09:30').getTime() / 1000, disk: { total: 100e9, free: 18e9, percent: 82, files: 6.4e9, busy: 80, full: 95 },
+  database: { version: '17.12', size: 48e6, milliseconds: 2, own: true }, llm: { connected: false, manuals: 2, courses: 0 }, addresses: ['http://192.168.0.10:8000'],
+}
+// 윈도우 탐색기와 같은 값이 나오게 1024 단위로 센다
+const sizeLabel = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}GB` : `${(bytes / 1024 ** 2).toFixed(1)}MB`)
+const serverState = { now: null, error: '', down: false }
+
+function serverCards({ disk, database, llm, addresses }) {
+  const card = (id, title, tone, state, body) => `<section class="card" id="${id}"><div class="row-between"><h2>${title}</h2><span class="badge ${tone}">${state}</span></div>${body}</section>`
+  const diskState = disk.percent >= disk.full ? ['red', '가득 참'] : disk.percent >= disk.busy ? ['orange', '확인 필요'] : ['green', '여유 있음']
+  const waiting = [llm.manuals && `매뉴얼 정리 ${llm.manuals}개`, llm.courses && `교육 자료 ${llm.courses}개`].filter(Boolean).join(', ')
+  return card('disk', '저장 공간', ...diskState, `<div class="bar"><div data-w="${Math.min(disk.percent, 100)}%"></div></div>
+      <p>${sizeLabel(disk.total)} 중 ${sizeLabel(disk.total - disk.free)} 사용 (${disk.percent}%) · ${sizeLabel(disk.free)} 남음</p><p>WI-Sync의 PDF와 영상 ${sizeLabel(disk.files)}</p>
+      <p class="muted small">서버 PC의 디스크 전체 기준이에요. ${disk.full}%를 넘으면 새로 올릴 수 없어요. 안 쓰는 작업은 변환 작업에서 지워 주세요.</p>`)
+    + card('db', '데이터베이스', 'green', '연결됨', `<p>PostgreSQL ${esc(database.version)} · 응답 ${database.milliseconds < 1 ? '1ms 미만' : `${database.milliseconds}ms`} · 저장한 크기 ${sizeLabel(database.size)}</p>
+      <p class="muted small">${database.own ? '이 서버 PC에 저장해요. 자동 백업은 아직 없으니, 서버를 끈 뒤 자료 폴더를 통째로 복사해 두세요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
+    + card('model', 'LLM 연결', llm.connected ? 'green' : 'gray', llm.connected ? '연결됨' : '연결 대기', `<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 작업이 없어요.'}</p>
+      <p class="muted small">${llm.connected ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
+    + card('address', '접속 주소', addresses.length ? 'green' : 'gray', addresses.length ? '다른 기기도 접속' : '이 PC에서만',
+      addresses.length ? `${addresses.map((one) => `<p class="server-address"><strong>${esc(one)}</strong> <button class="link" type="button" data-copy="${esc(one)}">복사</button></p>`).join('')}
+      <p class="muted small">같은 와이파이의 PC와 휴대폰에서 열 수 있어요. 열리지 않으면 서버 PC의 윈도우 방화벽에서 Python을 허용했는지 확인해 주세요.</p>`
+        : '<p class="muted small">다른 PC나 휴대폰에서도 열려면 서버의 자료 폴더에 있는 .env에 WISYNC_HOST=0.0.0.0을 적고 서버를 다시 켜 주세요.</p>')
 }
 
 Pages['/admin/server'] = {
   title: '서버 상태',
   render() {
-    const card = (id, t, tone, state, body) => `<section class="card" id="${id}"><div class="row-between"><h2>${t}</h2><span class="badge ${LIVE ? 'gray' : tone}">${LIVE ? `예시 · ${state}` : state}</span></div>${body}</section>`
+    const s = serverState
     return adminPage('서버 상태', '저장 공간과 연결 상태를 확인해요.', `
-      <div class="adm-bar"><span class="muted small" id="checked">마지막 확인 12.23 09:30</span><button class="btn" id="again" type="button">다시 확인</button></div>
-      <div class="adm-grid">
-      ${card('disk', '저장 공간', 'orange', '확인 필요', '<div class="bar"><div data-w="82%"></div></div><p>100GB 중 82GB 사용 · 18GB 남음</p><p class="muted small">80%를 넘으면 노란 표시, 95%를 넘으면 새 업로드를 막아요. 쓰지 않는 자료는 변환 작업에서 지워 주세요.</p>')}
-      ${card('model', 'AI 모델', 'green', '연결됨', '<p>응답 1.8초</p><p class="muted small">끊기면 새 작업은 대기 줄에서 기다려요.</p>')}
-      ${card('db', '데이터베이스', 'green', '연결됨', '<p>마지막 백업 12.23 03:00</p><p class="muted small">끊기면 로그인과 저장이 모두 멈춰요.</p>')}
-      </div>`)
+      <div class="adm-bar"><span class="muted small" id="checked" role="status">${s.now ? `마지막 확인 ${nowLabel(s.now.checked)}` : s.error ? '' : '확인하는 중…'}</span><button class="btn" id="again" type="button">다시 확인</button></div>
+      ${s.error ? `<div class="notice red small" role="alert" id="serverError">${esc(s.error)}${s.down ? ' 끊긴 동안에는 로그인과 저장이 모두 멈춰요.' : ''}</div>` : ''}
+      ${s.now ? `<div class="adm-grid">${serverCards(s.now)}</div>` : ''}`, LIVE)
   },
-  mount() {
+  async mount() {
+    Object.assign(serverState, { now: null, error: '' })
+    this.bind()
+    await this.check()
+  },
+  async check() {
+    try {
+      const now = LIVE ? await Api.status() : { ...SAMPLE_STATUS, checked: serverState.now ? Date.now() / 1000 : SAMPLE_STATUS.checked }
+      Object.assign(serverState, { now, error: '' })
+    } catch (err) {
+      Object.assign(serverState, { now: null, down: err.status === 503, error: err.status ? err.message : '서버에 연결하지 못했어요. 서버가 켜져 있는지 확인해 주세요.' })
+    }
+    if (location.hash !== '#/admin/server') return
+    document.getElementById('app').innerHTML = this.render()
+    document.querySelectorAll('[data-w]').forEach((el) => (el.style.width = el.dataset.w))
+    this.bind()
+  },
+  bind() {
     bindLogout()
-    document.getElementById('again').onclick = () => { document.getElementById('checked').textContent = `마지막 확인 ${nowLabel()} (예시)` }
+    const again = document.getElementById('again')
+    again.onclick = () => { again.disabled = true; this.check() }
+    document.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = async () => { b.textContent = (await copyText(b.dataset.copy)) ? '✓ 복사했어요' : '직접 옮겨 적어 주세요' }))
   },
 }

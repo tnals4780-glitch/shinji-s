@@ -1,27 +1,27 @@
 """매뉴얼: PDF 업로드, 글자 읽기, LLM 담당의 단계 목록 받기, 작업 목록, 삭제, 원문 쪽 그림. 관리자만 쓴다. 화면은 upload.js, home.js."""
 import datetime
-import json
 import logging
 import re
 import threading
-import time
-import uuid
 from unicodedata import normalize
 
+import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 import courses
 import llm
 import pdf
-from auth import admin_user
-from store import repo
+import store
+from auth import Key, admin_user
 
 MAX_BYTES = 50 * 1024 * 1024
 router = APIRouter(prefix='/manuals')
 wake = threading.Event()
-LIST = '''manual_id AS id, process, version, revision_date, filename, status, error, created, mode, revision,
-          owner_username AS owner, outline, sections='[]' AS unread'''
+LIST = '''SELECT m.manual_id::text AS id, m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date,
+                 m.source_filename AS filename, m.status, coalesce(m.error_message, '') AS error,
+                 extract(epoch FROM m.created_at)::float8 AS created, w.mode, m.revision, m.outline, w.sections = '[]' AS unread
+          FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id'''
 
 
 def flat(text):
@@ -41,7 +41,7 @@ def summary(row, waiting):
     row['issues'] = issue_count(outline)
     row['steps'] = len(outline)
     row['ahead'] = waiting.index(row['id']) if row['id'] in waiting else 0
-    if row.pop('unread') == 0 and row['status'] == 'waiting' and not llm.module:
+    if not row.pop('unread') and row['status'] == 'waiting' and not llm.module:
         row['status'] = 'llm_wait'  # 글자는 읽었고, 단계로 나눌 LLM 담당의 기능을 기다린다
     row['auto_delete'] = False  # 관리자가 지울 때까지 남긴다
     return row
@@ -49,13 +49,14 @@ def summary(row, waiting):
 
 def waiting_ids():
     """차례를 기다리는 작업. LLM 연결을 기다리는 것은 세지 않는다."""
-    left = '' if llm.module else "AND (status='converting' OR sections='[]' OR mode='sample')"
-    return [row['id'] for row in repo.many(f'''SELECT manual_id AS id FROM manuals
-                                               WHERE status IN ('converting','waiting') {left} ORDER BY created, rowid''')]
+    left = '' if llm.module else "AND (m.status = 'converting' OR w.sections = '[]' OR w.mode = 'sample')"
+    return [row['id'] for row in store.many(f'''
+        SELECT m.manual_id::text AS id FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
+        WHERE m.status IN ('converting', 'waiting') {left} ORDER BY m.manual_id''')]
 
 
 def get_manual(key):
-    row = repo.one(f'SELECT {LIST} FROM manuals WHERE manual_id=?', (key,), ('outline',))
+    row = store.one(f'{LIST} WHERE m.manual_id=%s', (key,))
     if not row:
         raise HTTPException(404, '작업을 찾지 못했어요. 이미 지웠을 수 있어요.')
     return row
@@ -64,26 +65,26 @@ def get_manual(key):
 def detail(key):
     row = get_manual(key)
     outline = row['outline']
-    more = repo.one('SELECT sections, assets FROM manuals WHERE manual_id=?', (key,), ('sections', 'assets'))
-    return {**summary(row, waiting_ids()), **more, 'outline': outline, 'analysis_available': row['status'] == 'approved'}
+    sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
+    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [], 'outline': outline,
+            'analysis_available': row['status'] == 'approved'}
 
 
 @router.get('')
 def manuals(admin=Depends(admin_user)):
     waiting = waiting_ids()
-    return [summary(row, waiting) for row in
-            repo.many(f'SELECT {LIST} FROM manuals ORDER BY created DESC, rowid DESC', keys=('outline',))]
+    return [summary(row, waiting) for row in store.many(f'{LIST} ORDER BY m.manual_id DESC')]
 
 
 @router.get('/same')
 def same(process: str, version: str, admin=Depends(admin_user)):
     waiting = waiting_ids()
     return [summary(row, waiting) for row in
-            repo.many(f'SELECT {LIST} FROM manuals WHERE process=? AND version=? ORDER BY created DESC, rowid DESC',
-                      (process.strip(), version.strip()), ('outline',))]
+            store.many(f'{LIST} WHERE m.title=%s AND m.version_label=%s ORDER BY m.manual_id DESC',
+                       (process.strip(), version.strip()))]
 
 
-def save_upload(source, filename, process, version, revision_date, username, mode='llm'):
+def save_upload(source, filename, process, version, revision_date, owner, mode='llm'):
     if not source.startswith(b'%PDF-') and b'%PDF-' not in source[:1024]:
         raise HTTPException(400, 'PDF 파일이 아니에요. PDF만 올릴 수 있어요.')
     try:
@@ -92,16 +93,19 @@ def save_upload(source, filename, process, version, revision_date, username, mod
         raise HTTPException(400, str(err)) from None
     if not 1 <= pages <= pdf.MAX_PAGES:
         raise HTTPException(400, f'{pdf.MAX_PAGES}쪽 이하 PDF만 올릴 수 있어요. 이 파일은 {pages}쪽이에요.')
-    key = uuid.uuid4().hex
-    with repo.connect(write=True) as db:
-        family = process.casefold()
-        # 같은 이름·판을 일부러 새로 올리면 묶음 이름만 다르게 해 따로 둔다
-        if db.execute('SELECT 1 FROM manuals WHERE family=? AND version=?', (family, version)).fetchone():
-            family += '\n' + key
-        db.execute('''INSERT INTO manuals(manual_id, family, version, process, filename, source, sections, outline, assets,
-                                          status, mode, created, revision_date, owner_username)
-                      VALUES (?,?,?,?,?,?,'[]','[]','[]','waiting',?,?,?,?)''',
-                   (key, family, version, process, filename, source, mode, time.time(), revision_date, username))
+    if store.disk()['percent'] >= store.FULL:
+        raise HTTPException(507, f'저장 공간이 {store.FULL}% 넘게 차서 올릴 수 없어요. 안 쓰는 작업을 지운 뒤 다시 올려 주세요.')
+    path = store.new_path('manuals', '.pdf')
+    (store.FILES / path).write_bytes(source)
+    try:
+        with store.tx() as db:
+            key = db.execute('''INSERT INTO wisync.manuals(owner_account_id, title, version_label, revision_date, source_path, source_filename)
+                                VALUES (%s, %s, %s, %s, %s, %s) RETURNING manual_id''',
+                             (owner, process, version, revision_date, path, filename)).fetchone()['manual_id']
+            db.execute('INSERT INTO wisync_server.manual_work(manual_id, mode) VALUES (%s, %s)', (key, mode))
+    except Exception:
+        store.remove_file(path)
+        raise
     wake.set()
     return detail(key)
 
@@ -128,7 +132,7 @@ async def upload(request: Request, admin=Depends(admin_user)):
             raise HTTPException(413, '50MB 이하 파일만 올릴 수 있어요.')
         filename = re.split(r'[\\/]', file.filename or '')[-1][:200] or 'manual.pdf'
         source = await file.read()
-    return await run_in_threadpool(save_upload, source, filename, process, version, revision_date, admin['username'])
+    return await run_in_threadpool(save_upload, source, filename, process, version, revision_date, admin['id'])
 
 
 @router.post('/sample')
@@ -138,36 +142,35 @@ def add_sample(admin=Depends(admin_user)):
         raise HTTPException(404, '자료 폴더에 예시 자료가 없어요.')
     info = llm.sample_json('info.json')
     return save_upload((llm.SAMPLE / 'manual.pdf').read_bytes(), 'manual.pdf', info['process'], info['version'],
-                       info['revision_date'], admin['username'], 'sample')
+                       info['revision_date'], admin['id'], 'sample')
 
 
 @router.get('/{key}')
-def manual(key: str, admin=Depends(admin_user)):
+def manual(key: Key, admin=Depends(admin_user)):
     return detail(key)
 
 
 @router.get('/{key}/pages/{number}')
-def page(key: str, number: int, admin=Depends(admin_user)):
-    row = repo.one('SELECT source FROM manuals WHERE manual_id=?', (key,))
-    image = row and pdf.page_image(row['source'], number)
+def page(key: Key, number: int, admin=Depends(admin_user)):
+    row = store.one('SELECT source_path FROM wisync.manuals WHERE manual_id=%s', (key,))
+    image = row and (store.FILES / row['source_path']).is_file() and pdf.page_image(read_source(row), number)
     if not image:
         raise HTTPException(404, '원문 쪽을 찾지 못했어요.')
     return Response(image, media_type='image/jpeg')
 
 
 @router.delete('/{key}')
-def remove(key: str, admin=Depends(admin_user)):
-    with repo.connect(write=True) as db:
-        if not db.execute('SELECT 1 FROM manuals WHERE manual_id=?', (key,)).fetchone():
+def remove(key: Key, admin=Depends(admin_user)):
+    with store.tx() as db:
+        row = db.execute('SELECT source_path FROM wisync.manuals WHERE manual_id=%s FOR UPDATE', (key,)).fetchone()
+        if not row:
             raise HTTPException(404, '이미 지운 작업이에요.')
-        if db.execute("SELECT 1 FROM courses WHERE manual_id=? AND status='generating'", (key,)).fetchone():
+        if courses.is_making(db, key):
             raise HTTPException(409, '교육 자료를 만드는 중이에요. 끝난 뒤에 지워 주세요.')
-        videos = [row['course_id'] for row in db.execute('SELECT course_id FROM courses WHERE manual_id=?', (key,))]
-        db.execute('DELETE FROM results WHERE course_id IN (SELECT course_id FROM courses WHERE manual_id=?)', (key,))
-        for table in ('publication_requests', 'courses', 'approved_snapshots', 'review_log', 'manuals'):
-            db.execute(f'DELETE FROM {table} WHERE manual_id=?', (key,))
-    for name in videos:
-        courses.remove_video(name)
+        videos = courses.video_paths(db, 'g.manual_id=%s', key)
+        db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (key,))  # 교육 자료, 점수, 기록도 함께 지워진다
+    for path in (row['source_path'], *videos):
+        store.remove_file(path)
     return {'ok': True}
 
 
@@ -176,8 +179,8 @@ def page_names(pages):
     return ', '.join(map(str, pages[:10])) + '쪽' + (f' 외 {len(pages) - 10}쪽' if len(pages) > 10 else '')
 
 
-def set_waiting(key):
-    repo.execute("UPDATE manuals SET status='waiting' WHERE manual_id=? AND status='converting'", (key,))
+def read_source(row):
+    return (store.FILES / row['source_path']).read_bytes()
 
 
 def read_text(key, source):
@@ -186,10 +189,11 @@ def read_text(key, source):
     blank = [page['page'] for page in pages if not page['lines'] and not page['tables']]
     if len(blank) == len(pages):
         raise pdf.UnreadablePdf('글자를 읽을 수 없는 스캔본이에요. 텍스트형 PDF로 다시 올려 주세요.')
-    sections = [section for page in pages for section in pdf.sections(page)]
+    sections = store.clean([section for page in pages for section in pdf.sections(page)])
     note = f'글자가 없어 읽지 못한 쪽: {page_names(blank)}. 빠진 작업이 있는지 원문에서 확인해 주세요.' if blank else ''
-    repo.execute('UPDATE manuals SET sections=?, error=? WHERE manual_id=?',
-                 (json.dumps(sections, ensure_ascii=False), note, key))
+    with store.tx() as db:
+        db.execute('UPDATE wisync_server.manual_work SET sections=%s WHERE manual_id=%s', (store.as_json(sections), key))
+        db.execute('UPDATE wisync.manuals SET error_message=%s WHERE manual_id=%s', (note, key))
     return sections, note
 
 
@@ -205,46 +209,57 @@ def check_outline(outline, sections):
 
 
 def convert(key):
-    row = repo.one('SELECT source, sections, error, mode FROM manuals WHERE manual_id=?', (key,), ('sections',))
+    row = store.one('''SELECT m.source_path, coalesce(m.error_message, '') AS error, w.sections, w.mode FROM wisync.manuals m
+                       JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id WHERE m.manual_id=%s''', (key,))
     if not row:
         return
-    sections, note = (row['sections'], row['error']) if row['sections'] else read_text(key, row['source'])
+    source = read_source(row)
+    sections, note = (row['sections'], row['error']) if row['sections'] else read_text(key, source)
     if row['mode'] == 'sample':
         result = llm.sample_outline()
     elif llm.module:
-        result = llm.outline_of(row['source'], sections, lambda text: None)
+        result = llm.outline_of(source, sections, lambda text: None)
     else:
-        return set_waiting(key)
+        store.execute("UPDATE wisync.manuals SET status='waiting' WHERE manual_id=%s AND status='converting'", (key,))
+        return
     outline = result['steps']
     check_outline(outline, sections)
-    repo.execute("""UPDATE manuals SET outline=?, status=?, error=? WHERE manual_id=? AND status='converting'""",
-                 (json.dumps(outline, ensure_ascii=False), 'needs_review' if issue_count(outline) else 'draft',
-                  ' '.join(filter(None, [note, result['note']])), key))
+    store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
+                  (store.as_json(outline), 'needs_review' if issue_count(outline) else 'draft',
+                   ' '.join(filter(None, [note, result['note']])), key))
 
 
-def work():
+def convert_next():
+    """기다리는 것이 없으면 False."""
     # LLM이 연결되지 않았으면 글자를 아직 안 읽은 것과 예시 자료만 꺼낸다
-    ready = '' if llm.module else "AND (sections='[]' OR mode='sample')"
-    while True:
-        row = repo.one(f"SELECT manual_id AS id FROM manuals WHERE status='waiting' {ready} ORDER BY created, rowid LIMIT 1")
-        if not row:
-            wake.wait()
-            wake.clear()
-            continue
-        key = row['id']
-        repo.execute("UPDATE manuals SET status='converting' WHERE manual_id=?", (key,))
-        try:
-            convert(key)
-        except Exception as err:
-            known = isinstance(err, (pdf.UnreadablePdf, llm.LlmError))
-            if not known:
-                logging.exception('변환하지 못했어요.')
-            message = str(err) if known else '변환하지 못했어요. 다시 올려도 안 되면 서버 창의 기록을 확인해 주세요.'
-            repo.execute("UPDATE manuals SET status='unreadable', error=? WHERE manual_id=?", (message, key))
+    ready = '' if llm.module else "AND (w.sections = '[]' OR w.mode = 'sample')"
+    row = store.one(f'''SELECT m.manual_id AS id FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
+                        WHERE m.status='waiting' {ready} ORDER BY m.manual_id LIMIT 1''')
+    if not row:
+        return False
+    key = row['id']
+    store.execute("UPDATE wisync.manuals SET status='converting' WHERE manual_id=%s", (key,))
+    try:
+        convert(key)
+    except psycopg.OperationalError:
+        raise
+    except Exception as err:
+        known = isinstance(err, (pdf.UnreadablePdf, llm.LlmError))
+        if not known:
+            logging.exception('변환하지 못했어요.')
+        message = str(err) if known else '변환하지 못했어요. 다시 올려도 안 되면 서버 창의 기록을 확인해 주세요.'
+        store.execute("UPDATE wisync.manuals SET status='unreadable', error_message=%s WHERE manual_id=%s", (store.clean(message), key))
+    return True
+
+
+def recover():
+    """하던 변환이 끊겼으면 실패로 알린다. 변환은 이 서버만 하므로 남은 '변환 중'은 모두 끊긴 것이다."""
+    store.execute("""UPDATE wisync.manuals SET status='unreadable', error_message='변환하던 중 서버가 멈췄어요. 다시 올려 주세요.'
+                     WHERE status='converting'""")
 
 
 def start():
-    """서버를 켤 때 한 번. 하던 변환이 끊겼으면 실패로 알리고, 기다리던 작업은 이어서 한다."""
-    repo.recover_interrupted_jobs()
-    threading.Thread(target=work, daemon=True).start()
+    """서버를 켤 때 한 번. 기다리던 작업은 이어서 한다."""
+    store.remove_leftovers()
+    threading.Thread(target=courses.keep_working, args=(recover, convert_next, wake), daemon=True).start()
     courses.start()
