@@ -1,5 +1,42 @@
 # 변경 기록 (database/)
 
+## 2026-12-24 — PostgreSQL 007 백엔드 자리 맞춤, 되돌리기 순서 검사
+
+상태: 미커밋. owner 요청: develop → DB 병합(PR #34, #36) 뒤 팀원 작업에 맞춰 DB 정리, 직전 테이블 점검 추천안 승인("진행해줘"). PR #36(`310c6a9`)에서 백엔드가 PostgreSQL로 바뀌어 같은 날 007을 다시 맞췄습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.
+
+### 추가
+
+- `migrations/postgresql/007_backend_alignment.sql`: 데이터를 지우거나 옮기지 않음. 지금 백엔드 SQL은 그대로 동작
+  - 사전 검사: 한 매뉴얼에 게시본(`published_at`)이 둘 이상이면 아무것도 바꾸지 않고 멈춤(P0001, 매뉴얼 3.5절).
+  - 칼럼: `generations.manual_revision`(NN, 0 이상, 기본 0), `video_scenes.start_seconds`·`end_seconds`(둘 다 비거나 둘 다, 0 ≤ 시작 ≤ 끝), `content_results.details`(jsonb 배열, 기본 `[]`).
+  - 제약: `generations_one_published`(매뉴얼당 게시본 하나, EXCLUDE, 커밋 때 검사). `replaced` 상태는 두지 않음.
+  - 테이블: `approved_outlines`(PK manual_id+revision, FK manuals CASCADE), `review_logs`(FK manuals CASCADE, actor_account_id → user_accounts RESTRICT, action은 백엔드 낱말 여섯 개 CHECK). 백엔드 `wisync_server`의 같은 이름 표와 칼럼이 같음.
+  - 제약 이름: `generations_check`·`generations_check1` → `generations_finished_check`·`generations_published_check`, `exchange_receipt_import_id_fkey`·`_key` → `exchange_receipt_import_batch_id_fkey`·`_key`.
+  - 권한: 역할 `wisync_app_runtime`이 있으면 새 테이블 SELECT·INSERT와 시퀀스 USAGE(백엔드가 실행하는 grants 파일 목록이 고정이라 007 안에 둠).
+- `rollback/postgresql_007_down.sql`: 007을 되돌림. 승인 내용·검토 기록에 행이 있으면 멈춤. 새 칼럼 값은 사라짐.
+
+### 변경
+
+- `rollback/postgresql_006_down.sql`: 006 다음 마이그레이션이 남아 있으면 멈추는 검사와 머리말 한 줄.
+- `rollback/postgresql_004_down.sql`, `postgresql_005_down.sql`: 오류 문구와 머리말의 되돌리기 순서를 `(007 → 006 → 005 → 004)`로(동작은 같음).
+- `tests/check_postgres_004.py`: 004~007 시험(71 → 102개). 007 사전 검사, 006 칼럼의 모든 행이 007 적용·되돌리기 뒤 그대로인지, 007이 남아 있을 때 004·005·006 되돌리기 차단, 기록이 있으면 007 되돌리기 차단, 새 칼럼·테이블 제약, 지금 백엔드처럼 `manual_revision` 없이 생성·새 게시본 먼저 게시, 앱 역할 권한.
+- `docs/manual/README.md`: 007 기준. 1장 백엔드 현황, 2.1 PostgreSQL 16 이상 필요, 2.2 `GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE, SET TRUE`(백엔드 요구)와 내장 서버, 2.3 백엔드의 `WISYNC_MIGRATION_DATABASE_URL`과 켤 때 자동 적용, 3.1~3.5, 5장 트리·칼럼, 6장 새 화면(사원 번호 가입, 관리자 ID 첫 관리자·추가·넘기기, 직원 관리, 서버 상태)과 상태·역할 대응, 7.2 화면과 일치, 9.2 승인 내용·검토 기록, 9.3 `wisync_server` ↔ wisync 대응, 12장 오류(23P01, 004 되돌리기 의존성).
+- `README.md`, `docs/design-draft.md`: 백엔드가 PostgreSQL을 쓰고 SQLite는 쓰지 않는다는 현황, 007 반영, 커밋 상태 정정.
+
+### 결정 (2026-12-24 owner, 추천안대로)
+
+- 운영 DB에서는 앱 서버 환경에 `WISYNC_MIGRATION_DATABASE_URL`을 비워 자동 migrate를 끄고, 백업·승인 뒤 CLI로만 적용한다. 개발·시험 DB는 자동 적용 가능(매뉴얼 2.3, 3.1).
+- `wisync_server` 값을 wisync로 옮기는 일은 백엔드 담당에게 요청한다. 옮기기 전까지 007의 새 자리는 비어 있다(매뉴얼 9.3).
+- 퇴사 취소는 재직 상태만 되돌리고 계정은 정지 그대로 둔다. 다시 쓰게 하려면 관리자가 정지 해제(`enable`)한다(매뉴얼 4.1, 보류 표시 삭제).
+
+### 확인한 사실 (다른 팀원 담당, 확인 필요)
+
+- 백엔드(`back-end/store.py`)는 `WISYNC_MIGRATION_DATABASE_URL`이 있으면 켤 때마다 `migrate`, `grants/exchange.sql`·`app.sql`·`directory_004.sql`, `back-end/tables.sql`을 실행합니다. 004 이전 DB면 멈춥니다.
+- 백엔드는 `wisync_server` 스키마에 `manual_work`, `approved_outlines`, `review_logs`, `generation_work`, `result_details`를 둡니다. 007과 이름이 겹치는 표는 스키마가 달라 충돌하지 않습니다(임시 DB에서 확인).
+- `wisync_server` 표가 wisync 표를 참조하므로 004 되돌리기는 의존성 오류로 멈춥니다(아무것도 바뀌지 않음).
+- 사원 번호 가입, 관리자 ID(첫 관리자는 한 번용 주소, 추가는 스키마 소유자 접속), 관리자 넘기기(넘기는 관리자 계정 정지)는 승인된 설계와 맞습니다. 사원 계정을 관리자로 바꾸는 코드는 없습니다.
+- 001~006 마이그레이션, 기존 grants 4개, SQLite 001~012, `db/training.py`는 바꾸지 않았습니다(`git diff`로 확인).
+
 ## 2026-12-23 — PostgreSQL 005 매뉴얼 revision, 006 퇴사자 계정 재활성화 차단, database/ 정리
 
 상태: 미커밋. owner 승인: 묶음 A, 묶음 B(I2), 팀원 요청(manuals.revision). owner 결정으로 처음 005로 만든 퇴사자 차단을 006으로, revision을 005로 번호를 바꿨습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.

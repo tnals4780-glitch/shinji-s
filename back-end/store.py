@@ -1,82 +1,128 @@
-"""저장: database 폴더의 Repository를 그대로 쓰고, 회원 기능에 필요한 표만 같은 파일에 더한다.
+"""저장: PostgreSQL 연결과 파일 폴더.
 
-계정(이메일, 비밀번호 해시, 역할)은 database의 users 표에 있다. 이름·상태·가입일은 여기 members 표에 둔다.
-직원 상태: verify 이메일 인증 전 → wait 승인 대기 → on 이용 중 / no 거절, on ↔ off 정지
+계정, 사원, 매뉴얼, 교육 자료, 점수는 데이터베이스 담당의 wisync 표에 둔다(database/docs/manual).
+그 구조에 아직 자리가 없는 값만 tables.sql의 wisync_server 표에 둔다.
+PDF와 영상은 파일 폴더에 두고 표에는 그 안의 경로만 적는다.
 """
-import hashlib
 import os
-import secrets
+import shutil
 import sys
-import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path += [str(ROOT), str(ROOT / 'ai')]  # database.… 과 ai.llm.… 을 찾기 위해
-from database.db.training import Repository, apply_sql, normalize_email  # noqa: E402
+sys.path += [str(ROOT), str(ROOT / 'ai')]  # database.… 과 ai.… 를 찾기 위해
+from database.db.directory.postgres import DirectoryError, connect, migrate  # noqa: E402
 
 DATA = Path(os.environ.get('WISYNC_DATA_DIR') or Path.home() / 'WI-Sync')
-DATA.mkdir(parents=True, exist_ok=True)
+FILES = Path(os.environ.get('WISYNC_CONTENT_DIR') or DATA / 'files')
+for _folder in ('manuals', 'videos'):
+    (FILES / _folder).mkdir(parents=True, exist_ok=True)
+LEFTOVERS = DATA / 'files-to-delete.txt'
+BUSY, FULL = 80, 95  # 저장 공간이 이만큼(%) 차면 서버 상태에 표시하고, 새 업로드를 막는다
 
-TABLES = '''
-CREATE TABLE IF NOT EXISTS members (
-    username TEXT PRIMARY KEY REFERENCES users(username) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('verify','wait','on','off','no')),
-    joined REAL NOT NULL,             -- 가입하고 필수 약관에 동의한 때
-    last_login REAL,
-    news INTEGER NOT NULL DEFAULT 0   -- 소식 받기(선택) 동의
-);
-CREATE TABLE IF NOT EXISTS email_verifications (
-    token TEXT PRIMARY KEY,           -- 링크 토큰의 SHA-256 (토큰 자체는 저장하지 않음)
-    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
-    expires REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY,           -- 쿠키 값의 SHA-256
-    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
-    expires REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS member_log (
-    member_log_id INTEGER PRIMARY KEY,
-    created REAL NOT NULL,
-    actor_username TEXT NOT NULL,
-    actor_name TEXT NOT NULL,
-    action TEXT NOT NULL,
-    target_username TEXT NOT NULL,
-    target_name TEXT NOT NULL,
-    reason TEXT NOT NULL
-);
-'''
-
-repo = Repository(DATA / 'training.sqlite')
-with repo.connect(write=True) as _db:
-    apply_sql(_db, TABLES)
+OWNER_URL = 'WISYNC_MIGRATION_DATABASE_URL'  # 표를 만들고 첫 관리자를 넣을 때만 쓰는 접속
+GRANTS = ROOT / 'database' / 'migrations' / 'postgresql' / 'grants'
 
 
-def token_hash(token):
-    return hashlib.sha256(token.encode()).hexdigest()
+def prepare():
+    """표와 권한을 준비한다. 표를 만드는 접속 주소가 있을 때만 한다."""
+    with connect(OWNER_URL) as db:
+        if db.execute("SELECT to_regclass('wisync.schema_migrations') AS made").fetchone()['made']:
+            names = {row['name'][:3] for row in db.execute('SELECT name FROM wisync.schema_migrations')}
+            if names and '004' not in names:
+                # 004는 예전 계정을 지운다. 쓰던 데이터베이스는 사람이 백업하고 직접 적용해야 한다
+                raise DirectoryError('쓰던 데이터베이스예요. database/docs/manual의 3장대로 백업하고 적용한 뒤 다시 켜 주세요.')
+        migrate(db)
+        db.commit()
+        db.autocommit = True
+        for path in (GRANTS / 'exchange.sql', GRANTS / 'app.sql', GRANTS / 'directory_004.sql',
+                     Path(__file__).with_name('tables.sql')):
+            db.execute(path.read_text(encoding='utf-8'))
 
 
-def new_token(db, table, username, seconds):
-    """링크·쿠키에 쓸 값을 만들고 해시만 저장한다. table은 코드에 적은 이름만 넘긴다."""
-    token = secrets.token_urlsafe(32)
-    db.execute(f'DELETE FROM {table} WHERE expires < ?', (time.time() - 7 * 86400,))
-    db.execute(f'INSERT INTO {table}(token, username, expires) VALUES (?,?,?)',
-               (token_hash(token), username, time.time() + seconds))
-    return token
+if os.environ.get(OWNER_URL):
+    prepare()
+if not os.environ.get('DATABASE_URL'):
+    raise DirectoryError('데이터베이스 접속 주소(DATABASE_URL)가 없어요.')
+pool = ConnectionPool(os.environ['DATABASE_URL'], min_size=2, max_size=12, timeout=10, open=False,
+                      check=ConnectionPool.check_connection, kwargs={'row_factory': dict_row})
+pool.open(wait=True, timeout=15)
 
 
-def find_member(db, email):
-    return db.execute('''SELECT u.username, u.email, u.digest, u.role, m.name, m.state
-                         FROM users u JOIN members m ON m.username=u.username
-                         WHERE u.email_key=?''', (normalize_email(email),)).fetchone()
+@contextmanager
+def tx():
+    """한 묶음으로 저장한다. 오류가 나면 모두 취소된다."""
+    with pool.connection() as db:
+        yield db
 
 
-def set_state(db, username, state):
-    db.execute('UPDATE members SET state=? WHERE username=?', (state, username))
-    # database 쪽 코드가 보는 사용 가능 여부도 같이 맞춘다
-    db.execute('UPDATE users SET enabled=? WHERE username=?', (int(state == 'on'), username))
+@contextmanager
+def directory():
+    """사원 명단을 다루는 묶음. 이 안에서만 명단 담당 권한을 쓴다."""
+    with tx() as db:
+        db.execute('SET LOCAL ROLE wisync_directory_operator')
+        yield db
 
 
-def has_admin():
-    return repo.one("SELECT 1 FROM users WHERE role='admin'") is not None
+def one(sql, args=None):
+    with tx() as db:
+        return db.execute(sql, args).fetchone()
+
+
+def many(sql, args=None):
+    with tx() as db:
+        return db.execute(sql, args).fetchall()
+
+
+def execute(sql, args=None):
+    with tx() as db:
+        return db.execute(sql, args).rowcount
+
+
+def clean(value):
+    """데이터베이스에 넣을 수 없는 글자(빈 문자, 짝이 깨진 문자)를 뺀다."""
+    if isinstance(value, str):
+        return value.replace('\0', '').encode('utf-8', 'ignore').decode()
+    if isinstance(value, dict):
+        return {clean(key): clean(item) for key, item in value.items()}
+    return [clean(item) for item in value] if isinstance(value, list) else value
+
+
+def as_json(value):
+    return Jsonb(clean(value))
+
+
+# ---- 파일 ----
+def disk():
+    """PDF와 영상을 두는 디스크의 전체, 남은 공간(바이트)과 쓴 비율(%)."""
+    space = shutil.disk_usage(FILES)
+    return {'total': space.total, 'free': space.free, 'percent': round(100 * (1 - space.free / space.total), 1)}
+
+
+def new_path(folder, ending):
+    return f'{folder}/{uuid.uuid4().hex}{ending}'
+
+
+def remove_file(path):
+    """누가 보고 있는 파일은 윈도우가 못 지우게 한다. 적어 두었다가 서버를 다시 켤 때 지운다."""
+    try:
+        (FILES / path).unlink(missing_ok=True)
+    except OSError:
+        with open(LEFTOVERS, 'a', encoding='utf-8') as file:
+            file.write(path + '\n')
+
+
+def remove_leftovers():
+    for left in (FILES / 'videos').glob('making-*'):
+        remove_file(f'videos/{left.name}')
+    if LEFTOVERS.is_file():
+        paths = LEFTOVERS.read_text(encoding='utf-8').split()
+        LEFTOVERS.unlink()
+        for path in paths:
+            remove_file(path)

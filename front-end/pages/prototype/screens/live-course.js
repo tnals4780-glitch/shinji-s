@@ -45,7 +45,7 @@
     const result = state[kind].result
     if (!result) return ''
     return `<section class="card" aria-live="polite"><h2>${labels[kind]} 점수 ${result.score} / ${result.total}</h2>
-      <ol>${result.details.map(row => `<li><strong>${row.correct ? '정답' : '다시 확인'} · ${escape(row.expected)}</strong>
+      <ol>${result.details.map(row => `<li><strong>${row.correct ? '정답' : '다시 확인'} · ${escape(row.expected ?? row.answer)}</strong>
         <p>${escape(row.explanation)}</p>${row.locator ? `<p class="muted small">${escape(row.locator)}</p>` : ''}</li>`).join('')}</ol></section>`
   }
 
@@ -197,7 +197,7 @@
     }
     if (!state.course && !state.catalog) {
       if (!state.loading) {
-        const content = courseId ? (/^[0-9a-f]{32}$/.test(courseId)
+        const content = courseId ? (/^\d{1,18}$/.test(courseId)
           ? Promise.all([request('/api/session'), request(endpoint)]).then(([session, course]) => {
               if (!['review', 'published'].includes(course.status)) throw new Error('현재 열 수 있는 상태의 교육영상이 아닙니다.')
               state.role = session.role

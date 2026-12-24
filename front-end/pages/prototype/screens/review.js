@@ -10,12 +10,25 @@ function freshReview() {
 }
 let reviewState = freshReview()
 
+// 작업 단계의 칸들. 내용 확인에서는 읽기만 하고 직접 수정(edit.js)에서 고친다
+const STEP_FIELDS = [['part', '부품'], ['tool', '공구'], ['spec', '규격'], ['condition', '적용 조건'], ['direction', '방향'], ['caution', '주의사항']]
+// 띄어쓰기와 칸 구분을 뺀 글이 원문 근거 안에 그대로 있는지 (서버의 values.py와 같은 기준)
+const plainText = (text) => String(text || '').normalize('NFKC').toLowerCase()
+  .replace(/([a-z])\s*[·⋅.*/-]\s*(?=c?m(?![a-z]))/g, '$1').replace(/[\s|]+/g, '')
+const cautionDiffers = (step) => String(step.caution || '').trim().split(/\n|(?<=[.!?])\s+/).some((line) => !plainText(step.quote).includes(plainText(line)))
+const CAUTION_NOTE = '원문 근거에 그대로 없는 주의사항이에요. 뜻이 달라지지 않았는지 원문과 견줘 보세요.'
+function stepFacts(step) {
+  const rows = [['detail', '작업 설명'], ...STEP_FIELDS].filter(([key]) => step[key])
+  return `<dl class="facts">${rows.map(([key, label]) => `<dt>${label}</dt><dd>${esc(step[key])}${key === 'caution' && cautionDiffers(step)
+    ? ` <span class="badge orange" title="${CAUTION_NOTE}">원문과 다름</span>` : ''}</dd>`).join('')}</dl>`
+}
+
 // 원문과 다른 값 확정 칸 (내용 확인·직접 수정에서 같이 쓴다). list = 서버가 알려 준 [{ step, title, value, message }]
 function confirmBox(list) {
   return `<div class="hold-box confirm-box" id="confirmBox" role="group" aria-labelledby="confirmTitle">
     <strong id="confirmTitle" tabindex="-1">원문과 다른 값이 ${list.length}개 있어요</strong>
     <span class="small">원문을 다시 보고, 그래도 이 값이 맞으면 사유를 적고 확정해 주세요. 아직 저장하지 않았어요.</span>
-    ${list.map((row, i) => `<label class="small">${row.step}단계 ${esc(row.title)} · ${esc(row.value)}
+    ${list.map((row, i) => `<label class="small">${row.step}단계 ${esc(row.title)} · ${esc(row.value)}<br><span class="muted">${esc(row.message)}</span>
       <input class="choice-input" data-why="${i}" maxlength="500" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /></label>`).join('')}
     <span class="muted small">사유·확정한 사람·일시는 검수 기록에 남아요.</span>
     <button class="btn" type="button" id="confirmOk" disabled>원문과 다르지만 이 값으로 확정</button>
@@ -50,6 +63,8 @@ function heldPanel(s) {
 }
 const reviewLogLink = (doc) => `<a class="link small" href="${Api.reviewLog(doc.id)}" download>검수기록 받기(CSV)</a>`
 
+// "토크: 12 N·m", "토크 40"처럼 토크 값만 적힌 줄: [1] 이름 부분, [2] 값
+const TORQUE_LINE = /^(토크[ \t]*[:：]?[ \t]*)(\d[\d.,~∼±\t -]*(?:[A-Za-z][A-Za-z·⋅∙.*/\t -]*)?(?:±[ \t]*[\d.]+[ \t]*%?)?)$/m
 // 지금 보여 줄 항목 목록 (가짜 데이터 또는 서버 단계에서 만든 목록)
 function reviewItems() {
   const doc = reviewState.doc
@@ -61,12 +76,13 @@ function reviewItems() {
       const automatic = issue.startsWith('AI 검수: ')
       const page = (step.locator.match(/(\d+)쪽/) || [])[1]
       // 토크 문제는 규격 칸이 아니라 정리 내용의 "토크 …" 줄에서 값을 고른다 (공정표 단계)
-      const torque = /토크/.test(issue) && (step.detail || '').match(/^토크\s+(.+)$/m)
+      // "토크 렌치로 조인다"처럼 값이 아닌 글은 고르지 않는다. 값만 적힌 줄이어야 한다
+      const torque = /토크/.test(issue) && (step.detail || '').match(TORQUE_LINE)
       const field = !automatic && step.spec ? 'spec' : 'detail'
       let candidates, apply
       if (torque) {
-        candidates = [[torque[1].trim(), '원문 표 토크 칸 그대로']]
-        apply = (st, v) => { st.detail = st.detail.replace(/^토크\s+.+$/m, () => '토크 ' + v) }
+        candidates = [[torque[2].trim(), '원문 표 토크 칸 그대로']]
+        apply = (st, v) => { st.detail = st.detail.replace(TORQUE_LINE, (_, label) => label + v) }
       } else {
         candidates = [[step[field], field === 'spec' ? '정리한 규격' : '정리한 내용']]
         if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장'])
@@ -149,6 +165,7 @@ Pages['/review'] = {
             <h2>${esc(item.title)}</h2>
             <div class="notice orange">${LIVE ? esc(item.problem) : `${item.problem}<br><b>${item.diff}</b>`}</div>
             ${item.held ? `<div class="notice blue small">보류 중 · 사유: ${esc(item.held)}</div>` : ''}
+            ${LIVE ? `${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계의 부품·공구·규격·주의사항 고치기</a>` : ''}
             ${s.error ? `<div class="error" role="alert">${esc(s.error)}</div>` : ''}
             <strong class="small">${item.automatic ? '원문과 비교한 뒤 기존 내용을 유지하거나 수정하세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
             ${item.candidates.map(([v, from]) => `
@@ -231,6 +248,7 @@ Pages['/review'] = {
       document.getElementById('next').disabled = s.choice === null
       document.querySelectorAll('.choice').forEach((c) => c.classList.remove('sel'))
     }
+    if (LIVE) document.getElementById('editStep').onclick = () => { editState.step = ITEMS[s.index].stepIndex + 1 }
     document.getElementById('all').onclick = () => { editState.tab = 'text'; editState.sel = 0 }
     // 보류: 사유를 적어야 보류할 수 있다. 수치 항목은 보류하면 게시가 막힌다고 함께 알린다.
     document.getElementById('hold').onclick = () => { s.holding = !s.holding; s.mismatch = null; rerender() }
@@ -311,7 +329,7 @@ function emptyReview() {
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
       ${doc.error ? `<div class="notice orange">${esc(doc.error)}</div>` : ''}
       <div class="notice green">원문과 작업 단계를 대조한 뒤 승인하세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
-      <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span><p>${esc(st.quote)}</p></li>`).join('')}</ol>
+      <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span>${stepFacts(st)}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
       ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인본 JSON 다운로드</a>` : ''}
       ${reviewLogLink(doc)}
       ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}

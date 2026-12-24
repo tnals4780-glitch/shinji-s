@@ -3,10 +3,10 @@
 // 서버 주소로 열면 각 화면이 services/prototype-api.js로 실제 API를 부른다.
 
 // 로그인 없이 볼 수 있는 화면 (/pkg… 결과물 화면도 로그인 없이 연다)
-const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/verify', '/pwfind', '/pwreset']
+const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/pwfind']
 
 function render() {
-  const path = location.hash.replace('#', '') || '/'
+  const path = location.hash.replace('#', '') || '/login' // 주소를 적지 않으면 로그인부터. 화면 목록은 #/ 로 연다
   if (window.trainingPackage) {
     if (!path.startsWith('/pkg') || !Pages[path] || (!pkgLearner && path !== '/pkg/who')) return go('/pkg/who')
     if (path === '/pkg/done' && !pkgState.wrong) return go('/pkg')
@@ -22,7 +22,7 @@ function render() {
   if (LIVE && !lesson && !new URLSearchParams(location.search).has('course') && /^\/pkg\/(video|game|quiz|pretest|done)$/.test(path)) return go('/pkg')
   const page = Pages[path]
 
-  if (!page) return go('/') // 없는 주소는 화면 목록으로
+  if (!page) return go(Store.company ? homePath() : '/login') // 없는 주소는 처음 화면으로
 
 
   // 내려받은 묶음에는 Store가 없으므로 웹에서만 확인한다

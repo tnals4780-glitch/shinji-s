@@ -328,6 +328,11 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .topbar a.me { text-decoration: none; }
 .topbar a.me:hover { color: var(--primary); text-decoration: underline; }
 .topbar .learner { font-size: 14px; color: var(--primary); padding: 0 12px; text-decoration: none; white-space: nowrap; }
+/* 작업 단계의 부품·공구·규격·주의사항 */
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; font-size: 14px; line-height: 1.5; }
+.facts dt { color: var(--ink-muted); }
+.facts dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.facts .badge { margin-top: 4px; }
 .hold-box { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--surface-1); }
 .held-panel { margin-bottom: 16px; }
 .checks h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 16px; }
@@ -352,8 +357,8 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .qset { padding: 8px 4px; }
 .small-drop { min-height: 88px; padding: 16px; margin: 16px 0; text-align: center; }
 .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
-.summary .card { display: flex; flex-direction: column; gap: 4px; }
-.summary select { font: inherit; padding: 8px; margin-top: 4px; }
+.summary .card { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.summary select { font: inherit; padding: 8px; margin-top: 4px; width: 100%; }
 .table-wrap { overflow-x: auto; }
 @media (max-width: 1199px) { .summary { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 767px) { .topbar .menu a { padding: 0 6px; font-size: 13px; } }
@@ -373,7 +378,25 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .adm-chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .adm-chips [aria-pressed="true"] { background: var(--primary); color: #fff; }
 @media (max-width: 1199px) { .admin .table-wrap td { align-items: center; } }
-.adm-act { display: inline-flex; gap: 16px; white-space: nowrap; }
+.adm-act { display: inline-flex; flex-wrap: wrap; gap: 8px 16px; }
+.adm-act .link { white-space: nowrap; }
+.adm-new { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 직원 관리의 창: 임시 비밀번호, 명단 파일 */
+.modal .temp-password { font-size: 24px; letter-spacing: .04em; padding: 16px; background: var(--surface-1); user-select: all; }
+.modal label { margin-top: 8px; }
+.import-list { margin: 8px 0; padding-left: 20px; max-height: 220px; overflow: auto; line-height: 1.7; }
+.import-pick { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.hidden-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.import-pick:has(.hidden-file:focus-visible) .btn { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* 서버 상태의 주소, 내 정보의 점수, 복사할 때만 쓰는 칸 */
+.server-address { overflow-wrap: anywhere; }
+.me-scores { list-style: none; margin: 0; padding: 0; }
+.me-scores li { padding: 8px 0; border-bottom: 1px solid var(--surface-2); }
+.me-scores strong { white-space: nowrap; }
+.copy-box { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; }
+/* 로그인 화면의 새 비밀번호 칸, 비밀번호 찾기 순서 */
+.new-password:not([hidden]) { display: flex; flex-direction: column; gap: 20px; }
+.how { margin: 0; padding-left: 20px; line-height: 1.7; }
 .adm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .adm-grid h2, #logs h2 { font-size: 18px; margin: 0; } .adm-grid p { margin: 8px 0 0; }
 .admin #logs { margin-top: 32px; }
@@ -440,6 +463,7 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 /* 서버 연결: 내용 확인·직접 수정 */
 @media (max-width: 767px) { .page.narrow .bottom-btns > * { white-space: normal; } }
 #step-editor textarea { min-height: 96px; max-height: 320px; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--field-line); background: var(--surface-1); color: var(--ink); font: inherit; font-size: 15px; line-height: 1.6; resize: vertical; field-sizing: content; }
+#step-editor textarea.short { min-height: 48px; }
 #step-editor label:has(> input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: 8px; }
 #step-editor input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; flex: 0 0 auto; margin: 0; }
 video.video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; }
