@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import psycopg
 import uvicorn
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -20,6 +21,7 @@ try:
     import courses
     import manuals
     import members
+    import questions
     import reviews
     import status
 except Exception as err:
@@ -64,6 +66,13 @@ def database_down(request, err):
     return JSONResponse({'detail': '데이터베이스에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.'}, status_code=503)
 
 
+@app.exception_handler(RequestValidationError)
+def bad_input(request, err):
+    # 기본 답은 받은 글을 그대로 돌려주다가 깨진 글자에서 멈춘다. 어느 칸인지만 서버 창에 남긴다
+    logging.warning('받을 수 없는 입력: %s %s', request.url.path, [(one['loc'], one['type']) for one in err.errors()][:5])
+    return JSONResponse({'detail': '입력한 내용을 읽지 못했어요. 너무 길거나 쓸 수 없는 글자가 있는지 확인해 주세요.'}, status_code=400)
+
+
 @app.exception_handler(psycopg.DataError)
 def bad_text(request, err):
     return JSONResponse({'detail': '저장할 수 없는 글자가 들어 있어요. 입력한 내용을 확인해 주세요.'}, status_code=400)
@@ -74,12 +83,13 @@ app.include_router(members.router, prefix='/api')
 app.include_router(manuals.router, prefix='/api')
 app.include_router(reviews.router, prefix='/api')
 app.include_router(courses.router, prefix='/api')
+app.include_router(questions.router, prefix='/api')
 app.include_router(status.router, prefix='/api')
 
 
 @app.api_route('/api/{path:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
 def not_yet(path: str):
-    return JSONResponse({'detail': '아직 만들지 않은 기능이에요. 다음 단계에서 서버에 추가할 예정이에요.'}, status_code=501)
+    return JSONResponse({'detail': '아직 쓸 수 없는 기능이에요.'}, status_code=501)
 
 
 @app.get('/')

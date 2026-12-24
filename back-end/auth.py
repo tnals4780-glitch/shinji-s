@@ -5,6 +5,7 @@
 """
 import hashlib
 import os
+import re
 import secrets
 import threading
 import time
@@ -24,7 +25,7 @@ PAGE = '/assets/pages/prototype/index.html'
 COOKIE = 'wisync_session'
 SESSION_SECONDS = 12 * 3600
 LOCK_SECONDS = 600
-LOGIN_TRIES, SIGNUP_TRIES = 5, 20
+LOGIN_TRIES, PLACE_TRIES, SIGNUP_TRIES = 5, 30, 20  # 한 사람에게 틀린 횟수, 한 PC에서 모두 합해 틀린 횟수, 없는 번호로 가입한 횟수
 
 SETUP_CODE = secrets.token_urlsafe(24)  # 관리자가 없을 때 서버 창에만 보여 주는 값. 서버를 켤 때마다 바뀐다
 # 로그인 칸에는 사원 번호나 관리자 ID를 넣는다. 관리자는 사원이 아니어서 이름 대신 ID를 보여 준다
@@ -64,11 +65,52 @@ class Password(BaseModel):
     new: str = Field(max_length=180)
 
 
-def hashed(password):
+# database의 안내 문구를 화면의 말투로 바꾼다. 없는 문구는 그대로 보여 준다
+WORDING = {
+    '비밀번호는 영문과 숫자를 섞어 12~128자로 입력하세요.': '비밀번호는 영문과 숫자를 섞어 12~128자로 정해 주세요.',
+    '관리자 ID는 영문 소문자로 시작하는 3~64자(영문·숫자·._-)여야 합니다.':
+        '관리자 ID는 영문 소문자로 시작하는 3~64자로 정해 주세요. 영문, 숫자, . _ - 를 쓸 수 있어요.',
+    'CSV 열 개수가 헤더와 다릅니다.': '칸 수가 첫 줄과 달라요.',
+    'employee_number 값이 비어 있거나 길이·문자 규칙에 맞지 않습니다.': '사원 번호가 비어 있거나 너무 길어요.',
+    'name 값이 비어 있거나 길이·문자 규칙에 맞지 않습니다.': '이름이 비어 있거나 너무 길어요.',
+    'department_code 값이 비어 있거나 길이·문자 규칙에 맞지 않습니다.': '부서가 비어 있거나 너무 길어요.',
+    '같은 사번이 CSV에서 중복됩니다.': '파일에 같은 사원 번호가 두 번 있어요.',
+    '활성 상태의 등록 부서를 찾을 수 없습니다.': '쓸 수 없는 부서예요. 부서 이름을 확인해 주세요.',
+}
+EASY_WORDS = ('password', 'passw0rd', 'p@ssw0rd', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'qwerty', 'qwer', 'asdf', 'zxcv', 'admin', 'welcome',
+              'letmein', 'iloveyou', 'wisync', 'wi-sync', 'company', 'login', 'test', 'user', '1q2w3e4r', '1q2w3e', '1q2w')
+
+
+def worded(text):
+    return WORDING.get(str(text), str(text))
+
+
+def is_easy(password, login):
+    """누구나 먼저 넣어 볼 비밀번호: 로그인 번호가 들어 있거나, 흔한 낱말과 이어진 글자(1234, abcd, 1111)를 빼면 남는 것이 거의 없거나 숫자뿐이다."""
+    left = password.lower()
+    if len(login) >= 3 and login.lower() in left:
+        return True
+    for word in EASY_WORDS:
+        left = left.replace(word, ' ')
+    kept, run = '', ''
+    for letter in left + '\0':
+        if run and ord(letter) - ord(run[-1]) in ((0, 1) if len(run) == 1 else (ord(run[-1]) - ord(run[-2]),)):
+            run += letter
+            continue
+        kept += run if len(run) < 3 else ''
+        run = letter
+    kept = re.sub(r'[^a-z0-9가-힣]', '', kept)
+    return len(kept) < 4 or kept.isdigit()
+
+
+def hashed(password, login):
     try:
-        return accounts.hash_password(password)
+        digest = accounts.hash_password(password)
     except DirectoryError as err:
-        raise HTTPException(400, str(err)) from None
+        raise HTTPException(400, worded(err)) from None
+    if is_easy(password, login):
+        raise HTTPException(400, '쉽게 알아맞힐 수 있는 비밀번호예요. 사원 번호, password, 1234처럼 흔한 글자를 빼고 정해 주세요.')
+    return digest
 
 
 # ---- 여러 번 틀리면 잠시 막기 ----
@@ -76,8 +118,10 @@ def note_try(kind, place, who, limit, text):
     """시도를 먼저 세고 확인한다. 동시에 여러 번 보내도 정한 횟수를 넘기지 못한다."""
     now = time.time()
     with lock:
-        for key in [key for key, times in tries.items() if not times or now - times[-1] > LOCK_SECONDS]:
-            del tries[key]
+        for key in list(tries):
+            tries[key] = [at for at in tries[key] if now - at < LOCK_SECONDS]
+            if not tries[key]:
+                del tries[key]
         times = tries.setdefault((kind, place, who), [])
         if len(times) >= limit:
             raise HTTPException(429, text)
@@ -85,8 +129,13 @@ def note_try(kind, place, who, limit, text):
 
 
 def note_login(username, place):
-    """ID와 접속한 PC를 함께 센다. ID만 세면 누구나 일부러 틀려서 다른 사람(특히 관리자)을 못 들어오게 할 수 있다."""
-    note_try('login', place, username.lower(), LOGIN_TRIES, '이 기기에서 여러 번 틀려 잠시 로그인할 수 없어요. 10분 뒤 다시 시도해 주세요.')
+    """ID와 접속한 PC를 함께 센다. ID만 세면 누구나 일부러 틀려서 다른 사람(특히 관리자)을 못 들어오게 할 수 있다.
+
+    번호를 바꿔 가며 같은 비밀번호를 넣어 보는 것도 막으려고 PC에서 틀린 횟수도 모두 합해 센다.
+    """
+    text = '이 기기에서 여러 번 틀려 잠시 로그인할 수 없어요. 10분 뒤 다시 시도해 주세요.'
+    note_try('login', place, username.lower(), LOGIN_TRIES, text)
+    note_try('place', place, '', PLACE_TRIES, text)
 
 
 def forget_tries(username, place=None):
@@ -94,6 +143,8 @@ def forget_tries(username, place=None):
     with lock:
         for key in [key for key in tries if key[0] == 'login' and key[2] == username.lower() and place in (None, key[1])]:
             del tries[key]
+        if place and tries.get(('place', place, '')):  # 맞힌 것은 틀린 횟수에서 뺀다
+            tries[('place', place, '')].pop()
 
 
 # ---- 첫 관리자 ----
@@ -114,6 +165,7 @@ def setup(form: Setup):
         raise HTTPException(503, '이 서버에서는 관리자를 만들 수 없어요. 서버 담당자가 database의 create-admin 명령으로 만들어 주세요.')
     try:
         login = accounts.normalize_admin_login(form.admin_id)
+        hashed(form.password, login)
         with connect(store.OWNER_URL) as db:
             db.execute("SELECT pg_advisory_xact_lock(hashtext('wisync first admin'))")
             if db.execute("SELECT 1 FROM wisync.user_accounts WHERE role_code='server_admin'").fetchone():
@@ -122,7 +174,7 @@ def setup(form: Setup):
             # 본인이 직접 정한 비밀번호라 처음 로그인할 때 바꾸지 않아도 된다
             db.execute('UPDATE wisync.user_accounts SET must_change_password=false WHERE admin_login_id=%s', (login,))
     except DirectoryError as err:
-        raise HTTPException(400, str(err)) from None
+        raise HTTPException(400, worded(err)) from None
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, '사원 번호와 같은 관리자 ID는 쓸 수 없어요.') from None
     return {'username': login}
@@ -134,7 +186,7 @@ def signup(form: Signup, request: Request):
     if not form.agree:
         raise HTTPException(400, '필수 항목에 동의해 주세요.')
     number, place = form.number.strip(), request.client.host
-    digest = hashed(form.password)
+    digest = hashed(form.password, number)
     # 번호를 마구 넣어 보는 것을 막는다. 등록된 번호를 넣은 것은 세지 않는다
     note_try('signup', place, '', SIGNUP_TRIES, '잠시 가입할 수 없어요. 10분 뒤 다시 시도해 주세요.')
     with store.tx() as db:
@@ -216,7 +268,7 @@ def login(form: Login, request: Request, response: Response):
             return JSONResponse({'detail': '임시 비밀번호예요. 앞으로 쓸 새 비밀번호를 정해 주세요.', 'code': 'new_password'}, status_code=409)
         if form.new_password == form.password:
             raise HTTPException(400, '임시 비밀번호와 다른 비밀번호로 정해 주세요.')
-        digest = hashed(form.new_password)
+        digest = hashed(form.new_password, user['username'])
     with store.tx() as db:
         if digest:
             set_password(db, user, digest)
@@ -268,7 +320,7 @@ def change_password(form: Password, request: Request, response: Response, user=D
     if not accounts.password_matches(user['digest'], form.current):
         raise HTTPException(400, '지금 비밀번호가 맞지 않아요.')
     forget_tries(user['username'], request.client.host)
-    digest = hashed(form.new)
+    digest = hashed(form.new, user['username'])
     with store.tx() as db:
         set_password(db, user, digest)
         new_session(db, user['id'], response)

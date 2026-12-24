@@ -72,7 +72,8 @@ function header() {
       <a href="#${homePath()}" class="logo">${BRAND_LOGO}</a>
       ${c.name ? `<span class="role">${esc(c.name)}</span>` : ''}
       <nav class="menu">
-        ${isAdmin() ? `<a href="#/home" class="${on('/home') || on('/upload') || on('/review') || on('/preview') || on('/publish') || on('/download') || on('/edit')}">변환 작업</a>` : ''}
+        ${isAdmin() ? `<a href="#/home" class="${on('/home') || on('/upload') || on('/review') || on('/preview') || on('/publish') || on('/download') || on('/edit')}">매뉴얼 변환</a>` : ''}
+        ${isAdmin() ? `<a href="#/ask" class="${on('/ask')}" title="AI 매뉴얼 도우미"><span>AI <span class="wide-only">매뉴얼 </span>도우미</span></a>` : ''}
         ${group('learnMenu', '학습', '/learn', [['/learn/video', '영상'], ['/learn/quiz', '퀴즈']])}
         ${isAdmin() ? `<a href="#/results" class="${on('/results')}">학습 결과</a>
         ${group('adminMenu', '관리', '/admin', [['/admin/members', '직원 관리'], ['/admin/server', '서버 상태']])}` : ''}</nav>
@@ -105,13 +106,57 @@ function ph(label, cls = '') {
   return `<div class="ph ${cls}">${label}</div>`
 }
 
+// 로그인을 끝내고 로그인 화면으로 간다. note는 로그인 화면에 한 번 보여 줄 말.
+// 페이지를 새로 불러와 앞 사람의 퀴즈 결과나 대화가 이 탭에 남지 않게 한다.
+let leaving = false
+function endSession(note = '') {
+  if (leaving) return
+  sessionStorage.clear()
+  if (!LIVE) { loginNote = note; Store.company = null; return go('/login') }
+  leaving = true
+  unsaved = null
+  if (note) sessionStorage.setItem('login-note', note)
+  history.replaceState(null, '', location.pathname + '#/login')
+  location.reload()
+}
+
 // 로그아웃 버튼 연결 (로그인 후 화면마다 호출)
 function bindLogout() {
   const el = document.getElementById('logout')
   if (el) el.onclick = async (event) => {
     event.preventDefault()
-    if (LIVE) await Api.logout()
-    sessionStorage.clear()
-    go('/login')
+    const out = async () => { if (LIVE) await Api.logout(); endSession() }
+    if (unsaved) askUnsaved(out)
+    else out()
   }
 }
+
+// ── 저장하지 않고 나가기 막기 ──
+// 고치는 화면이 { save(), drop() }을 넣어 두면, 다른 화면으로 가거나 창을 닫기 전에 묻는다. save는 저장했으면 true를 준다.
+let unsaved = null
+function askUnsaved(next) {
+  document.getElementById('unsavedAsk')?.remove()
+  const before = document.activeElement
+  document.body.insertAdjacentHTML('beforeend', `<div class="modal-back" id="unsavedAsk" role="dialog" aria-modal="true" aria-labelledby="unsavedTitle"><div class="modal">
+    <h2 id="unsavedTitle">저장하지 않은 내용이 있어요</h2><p class="muted">저장하지 않고 나가면 고친 내용이 사라져요.</p>
+    <div class="modal-btns"><button class="btn" type="button" id="unsavedStay">계속 고치기</button><button class="btn danger-line" type="button" id="unsavedDrop">저장하지 않고 나가기</button><button class="btn primary" type="button" id="unsavedSave">저장하고 나가기</button></div></div></div>`)
+  const box = document.getElementById('unsavedAsk'), $ = (id) => document.getElementById(id)
+  const close = () => { box.remove(); if (before?.isConnected) before.focus() }
+  $('unsavedStay').onclick = close
+  $('unsavedDrop').onclick = () => { unsaved?.drop(); unsaved = null; close(); next() }
+  $('unsavedSave').onclick = async () => {
+    box.querySelectorAll('button').forEach((b) => (b.disabled = true))
+    const saved = !unsaved || await unsaved.save()
+    close()
+    if (saved) { unsaved = null; next() } // 저장하지 못했으면 이유가 화면에 보인다
+  }
+  box.onkeydown = (e) => {
+    if (e.key === 'Escape') return close()
+    if (e.key !== 'Tab') return
+    const buttons = [...box.querySelectorAll('button')], at = buttons.indexOf(document.activeElement)
+    e.preventDefault()
+    buttons[(at + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus()
+  }
+  $('unsavedStay').focus()
+}
+window.addEventListener('beforeunload', (e) => { if (unsaved) e.preventDefault() })

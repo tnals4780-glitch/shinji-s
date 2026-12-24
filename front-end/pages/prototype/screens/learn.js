@@ -23,7 +23,7 @@ const learnRows = (rows, kind) => rows.length
     <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${locked ? ' · 영상을 끝까지 보면 퀴즈가 열려요' : ''}</div></div>
       <button class="btn" type="button" data-open="${i}" aria-label="${esc(r.name)} ${open}">${open}</button></li>`
   }).join('')}</ul>`
-  : `<div class="empty card"><strong>${LEARN_KIND[kind].empty}</strong><p class="muted">${isAdmin() ? '변환 작업에서 게시하면 여기에 나타나요.' : '관리자가 게시하면 여기에 나타나요.'}</p></div>`
+  : `<div class="empty card"><strong>${LEARN_KIND[kind].empty}</strong><p class="muted">${isAdmin() ? '매뉴얼 변환에서 게시하면 여기에 나타나요.' : '관리자가 게시하면 여기에 나타나요.'}</p></div>`
 
 // 자료 하나를 처음부터 연다
 async function openLearn(kind, row) {

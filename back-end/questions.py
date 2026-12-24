@@ -1,0 +1,131 @@
+"""AI 매뉴얼 도우미: 질문을 LLM 담당의 rag.ask로 넘기고 답과 출처를 돌려준다. 관리자만 쓴다. 화면은 ask.js.
+
+매뉴얼에서 찾기와 답 쓰기는 ai/ai/rag.py가 한다. 여기서는 물어봐도 되는 매뉴얼인지 확인하고 결과를 화면에 쓸 모양으로 바꾼다.
+rag는 올린 본인의 매뉴얼만 찾고 지웠는지는 보지 않는다. 그래서 둘 다 여기서 먼저 확인하고 이유를 알려 준다.
+"""
+import logging
+import threading
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+import store
+from auth import admin_user
+from values import differences
+
+try:
+    from ai import rag
+    from ai.llm.local import LocalModelError, OllamaClient
+    from ai.manuals import ManualError
+    client = OllamaClient()
+except Exception:
+    logging.exception('AI 매뉴얼 도우미: ai/ai/rag.py를 불러오지 못했어요. 나머지 기능은 그대로 쓸 수 있어요.')
+    rag = None
+
+router = APIRouter(prefix='/questions')
+one_at_a_time = threading.Lock()  # AI는 한 번에 한 질문만 답한다
+in_line = threading.BoundedSemaphore(5)  # 답하는 중인 것까지 5개만 받는다. 기다리는 요청이 쌓이면 다른 화면까지 느려진다
+BUSY = 'AI가 다른 질문에 답하고 있어요. 잠시 뒤 다시 물어봐 주세요.'
+WAIT = 30  # 앞 질문이 끝나기를 기다리는 시간(초)
+NOT_LOADED = '질문 기능을 불러오지 못했어요. 계속 안 되면 서버 담당자에게 알려 주세요.'
+OFF = 'AI가 꺼져 있어요. 서버 PC에서 AI를 켠 뒤 다시 물어봐 주세요.'
+MODEL_ERRORS = {
+    'connection': OFF,
+    'missing_model': 'AI 모델이 설치되지 않았어요. 서버 담당자에게 알려 주세요.',
+    'timeout': '답이 너무 오래 걸려 멈췄어요. 잠시 뒤 다시 물어봐 주세요.',
+}
+NOT_READY = {
+    'waiting': '아직 정리하는 중이에요', 'converting': '아직 정리하는 중이에요', 'unreadable': '읽지 못한 매뉴얼이에요',
+}
+MANUALS = '''SELECT m.manual_id AS id, m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date,
+                    m.status, m.owner_account_id AS owner, m.outline,
+                    coalesce(m.revision_date, m.created_at::date) AS dated, m.created_at AS created
+             FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id AND w.deleted_at IS NULL'''
+
+
+def blocked(row, admin):
+    """물어볼 수 없는 이유. 물어볼 수 있으면 빈 글자."""
+    if row['owner'] != admin['id']:
+        return '다른 관리자가 올린 매뉴얼이에요'
+    return NOT_READY.get(row['status']) or ('정리한 내용이 없어요' if not row['outline'] else '')
+
+
+def model_error(code):
+    return MODEL_ERRORS.get(code) or ('AI가 답을 만들지 못했어요. 다시 물어봐 주세요.' if code else '')
+
+
+@router.get('')
+def ready(admin=Depends(admin_user)):
+    """물어볼 매뉴얼 목록과 지금 AI를 쓸 수 있는지."""
+    problem = NOT_LOADED
+    if rag:
+        try:
+            client.check_model()
+            problem = ''
+        except LocalModelError as err:
+            problem = model_error(err.code)
+    rows = store.many(f'{MANUALS} ORDER BY m.manual_id DESC')
+    found = []
+    for row in rows:
+        newer = [other for other in rows if other['process'] == row['process'] and not blocked(other, admin)
+                 and (other['dated'], other['created']) > (row['dated'], row['created'])]
+        found.append({'id': str(row['id']), 'process': row['process'], 'version': row['version'],
+                      'revision_date': row['revision_date'], 'approved': row['status'] == 'approved',
+                      'blocked': blocked(row, admin),
+                      'newer': max(newer, key=lambda one: (one['dated'], one['created']))['version'] if newer else ''})
+    return {'problem': problem, 'manuals': found}
+
+
+class Question(BaseModel):
+    manual: int = Field(ge=1, lt=2**63)
+    question: str = Field(max_length=2000)
+
+
+@router.post('')
+def ask(body: Question, admin=Depends(admin_user)):
+    if not rag:
+        raise HTTPException(503, NOT_LOADED)
+    row = store.one(f'{MANUALS} WHERE m.manual_id=%s', (body.manual,))
+    if not row:
+        raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요. 다른 매뉴얼을 골라 주세요.')
+    if reason := blocked(row, admin):
+        raise HTTPException(409, f'{reason}. 다른 매뉴얼을 골라 주세요.')
+    if not in_line.acquire(blocking=False):
+        raise HTTPException(429, BUSY)
+    try:
+        if not one_at_a_time.acquire(timeout=WAIT):
+            raise HTTPException(429, BUSY)
+        try:
+            result = rag.ask(store.tx, client, account_id=admin['id'], question=store.clean(body.question).strip(), manual_id=body.manual)
+        finally:
+            one_at_a_time.release()
+    except ManualError as err:
+        code = err.code
+        if code == 'invalid_question':
+            raise HTTPException(400, '질문을 1자 이상 400자 이하로 적어 주세요.') from None
+        if code == 'not_found':
+            raise HTTPException(404, '매뉴얼을 찾지 못했어요. 다른 매뉴얼을 골라 주세요.') from None
+        logging.warning('AI 매뉴얼 도우미: %s', err)
+        raise HTTPException(503, model_error(err.detail)) from None
+    finally:
+        in_line.release()
+    outline = row['outline']
+
+    def shown(one, **extra):
+        return {'step': one['step_no'], 'page': one['page'], 'title': one['title'], **extra}
+
+    def source(one):
+        step = outline[one['step_no'] - 1] if one['step_no'] <= len(outline) else {}
+        # 아직 확인하지 않은 문구, 원문과 다른 값, 다르지만 확정한 값. 답을 믿기 전에 봐야 한다
+        checks = [*step.get('issues', []), *(f'{value}: {step["confirmed"][value]} (확정한 사유)' if value in step.get('confirmed', {})
+                  else f'{value}: {why}' for value, why in (differences(step) if step else []))]
+        # 답에 주의사항이 빠질 수 있어 단계에 적힌 주의사항을 출처와 함께 보여 준다
+        return shown(one, detail=one['detail'] or one['title'], quote=one['quote'], caution=step.get('caution', ''), checks=checks)
+
+    return {
+        # 매뉴얼은 이미 골랐으므로 choose_document는 "무엇의 순서인지 모르겠다"는 뜻이다
+        'status': 'unclear' if result.status == 'choose_document' else result.status,
+        'answer': result.answer, 'generated': result.generated, 'approved': row['status'] == 'approved',
+        'sources': [source(one) for one in result.sources],
+        'omitted': [shown(one, reason=one['reason']) for one in result.omitted],
+    }

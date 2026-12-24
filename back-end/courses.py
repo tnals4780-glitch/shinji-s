@@ -3,16 +3,17 @@ import logging
 import re
 import threading
 import time
+from typing import Literal
 
 import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 import llm
 import store
 from auth import Key, admin_user, current_user
-from values import wrong_answers
+from values import written_answers, wrong_answers
 
 NUMERIC = re.compile(r'토크|규격|치수|길이|온도|압력|수치|단위|N·m|(?<![a-z])mm(?![a-z])|(?<![a-z])M\d', re.I)  # 화면의 NUMERIC_ITEM과 같다
 router = APIRouter()
@@ -49,16 +50,16 @@ def numbered(outline):
 @router.post('/manuals/{key}/generate')
 def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_user)):
     if options:
-        raise HTTPException(501, '작업실 이미지·음성 연결은 아직 만들지 않은 기능이에요.')
+        raise HTTPException(501, '작업실 이미지·음성 연결은 아직 쓸 수 없는 기능이에요.')
     with store.tx() as db:
         row = db.execute('''SELECT m.status, m.revision, w.mode FROM wisync.manuals m JOIN wisync_server.manual_work w
                             ON w.manual_id = m.manual_id WHERE m.manual_id=%s AND w.deleted_at IS NULL FOR UPDATE''', (key,)).fetchone()
         if not row:
-            raise HTTPException(404, '작업을 찾지 못했어요. 이미 지웠을 수 있어요.')
+            raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요.')
         if row['status'] != 'approved':
             raise HTTPException(409, '내용 확인에서 승인한 뒤에 만들 수 있어요.')
         if not llm.module and row['mode'] != 'sample':
-            raise HTTPException(409, 'LLM 연결 대기 중이에요. LLM 담당의 기능이 연결되면 영상과 퀴즈를 만들 수 있어요. 내용은 저장했어요.')
+            raise HTTPException(409, 'AI 연결 대기 중이에요. AI가 연결되면 영상과 퀴즈를 만들 수 있어요. 내용은 저장했어요.')
         if is_making(db, key):
             raise HTTPException(409, '이미 만들고 있어요. 끝난 뒤에 다시 해 주세요.')
         course = db.execute('INSERT INTO wisync.generations(manual_id, manual_revision) VALUES (%s, %s) RETURNING generation_id',
@@ -279,22 +280,25 @@ def run_checks(row):
     known = {step['no'] for step in steps}
     grounded = bool(questions) and all(one['step'] in known and len(set(one['choices'])) == len(one['choices']) >= 2 for one in questions)
     wrong = wrong_answers(questions, steps) if grounded else []
-    quiz_note = ', '.join(f"{number}번 정답·해설의 {'·'.join(found)} (승인한 {step}단계와 다름)" for number, step, found in wrong)
     confirmed = [{'step': step['no'], 'title': step['title'], 'value': value, 'reason': reason}
                  for step in steps for value, reason in step['confirmed'].items()]
     latest = manual['status'] == 'approved' and manual['revision'] == row['revision']
+    quiz_note = ' '.join(f"퀴즈 {number}번의 답이 승인한 {step}단계의 값과 달라요({', '.join(found)})." for number, step, found in wrong)
+    # (이름, 통과했는지, 통과했을 때의 문구, 걸렸을 때의 문구)
     checks = [
-        ('issues', not open_issues, '확인 항목 모두 처리', f'{open_issues}개 남음' if open_issues else ''),
-        ('holds', not numeric, '수치 항목 보류 없음', ', '.join(f"{step['no']}단계" for step in numeric)),
-        ('revision', latest, '지금 승인한 내용과 같음', '' if latest else '만든 뒤에 내용을 고쳤어요. 승인하고 다시 만들어 주세요.'),
-        ('scenes', same, '승인한 단계와 영상 장면이 같음', f'{len(scenes)}장면'),
-        ('quiz', grounded and not wrong, '퀴즈 정답이 승인한 값과 같음', quiz_note or f'{len(questions)}문제'),
-        ('items', all(made), '영상·퀴즈 모두 만듦', row['error']),
+        ('issues', not open_issues, '확인할 항목을 모두 처리했어요', f'확인할 항목이 {open_issues}개 남았어요'),
+        ('holds', not numeric, '보류한 수치 항목이 없어요', f"보류한 수치 항목이 있어요({', '.join(str(step['no']) + '단계' for step in numeric)})"),
+        ('revision', latest, '지금 승인한 내용과 같아요', '만든 뒤에 내용을 고쳤어요. 승인하고 다시 만들어 주세요.'),
+        ('scenes', same, f'승인한 단계와 영상 장면이 같아요({len(scenes)}장면)', '영상 장면이 승인한 단계와 달라요. 다시 만들어 주세요.'),
+        ('quiz', grounded and not wrong, f'퀴즈 정답의 숫자가 승인한 값과 같아요({len(questions)}문제)',
+         quiz_note or '퀴즈의 보기나 근거 단계가 맞지 않아요. 다시 만들어 주세요.'),
+        ('items', all(made), '영상과 퀴즈를 모두 만들었어요', f"영상이나 퀴즈를 만들지 못했어요. {row['error']}".strip()),
     ]
     if confirmed:
-        checks.append(('confirmed', True, f'원문과 다르지만 확정한 값 {len(confirmed)}개', ''))
-    checks = [dict(zip(('id', 'ok', 'label', 'detail'), check)) for check in checks]
+        checks.append(('confirmed', True, f'원문과 다르지만 확정한 값이 {len(confirmed)}개 있어요', ''))
+    checks = [{'id': name, 'ok': ok, 'label': good if ok else bad} for name, ok, good, bad in checks]
     return {'passed': all(check['ok'] for check in checks), 'checks': checks, 'confirmed': confirmed,
+            'written': written_answers(questions),  # 정답이 글이라 관리자가 직접 봐야 하는 문제
             'held': body.get('held', []), 'video_seconds': body.get('video_seconds')}
 
 
@@ -307,21 +311,37 @@ def checks(key: Key, admin=Depends(admin_user)):
 
 
 # ---- 게시 ----
+class Publish(BaseModel):
+    same_name: Literal['ask', 'keep', 'down'] = 'ask'  # 이름이 같은 게시 자료: 물어보기, 같이 두기, 내리기
+
+
 @router.post('/courses/{key}/publish')
-def publish(key: Key, admin=Depends(admin_user)):
+def publish(key: Key, form: Publish = Publish(), admin=Depends(admin_user)):
     row = get_course(key, admin)
     if row['status'] != 'review':
         raise HTTPException(409, '이미 게시했어요.' if row['status'] == 'published' else '아직 게시할 수 있는 상태가 아니에요.')
     if not run_checks(row)['passed']:
         raise HTTPException(409, '자동 점검에 걸린 항목이 있어요. 미리보기에서 확인해 주세요.')
     with store.tx() as db:
+        # 같은 이름을 동시에 게시해도 서로를 보고 물어볼 수 있게 차례대로 한다
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('wisync publish'))")
+        others = db.execute('''SELECT g.generation_id AS id, m.title AS process, m.version_label AS version FROM wisync.generations g
+                               JOIN wisync.manuals m ON m.manual_id = g.manual_id
+                               JOIN wisync_server.manual_work k ON k.manual_id = m.manual_id AND k.deleted_at IS NULL
+                               WHERE g.published_at IS NOT NULL AND m.manual_id<>%s AND lower(m.title)=lower(%s)
+                               ORDER BY g.generation_id''', (row['manual'], row['process'])).fetchall()
+        if others and form.same_name == 'ask':
+            return JSONResponse({'detail': '이름이 같은 자료를 이미 게시하고 있어요. 예전 자료를 내릴지 골라 주세요.', 'code': 'same_name',
+                                 'same': [{'process': one['process'], 'version': one['version']} for one in others]}, status_code=409)
         # 점검하는 사이에 내용을 고쳤으면 게시하지 않는다
         now = db.execute('SELECT status, revision FROM wisync.manuals WHERE manual_id=%s FOR UPDATE', (row['manual'],)).fetchone()
         if not now or now['status'] != 'approved' or now['revision'] != row['revision'] or not db.execute(
                 "UPDATE wisync.generations SET published_at=now() WHERE generation_id=%s AND status='ready' AND published_at IS NULL",
                 (key,)).rowcount:
             raise HTTPException(409, '방금 내용이 바뀌었어요. 화면을 새로 고친 뒤 다시 해 주세요.')
-        # 같은 지침서로 만든 예전 자료는 새 자료로 바꾼다. 학습 기록은 남는다
+        if form.same_name == 'down':
+            db.execute('UPDATE wisync.generations SET published_at=NULL WHERE generation_id = ANY(%s)', ([one['id'] for one in others],))
+        # 같은 매뉴얼로 만든 예전 자료는 새 자료로 바꾼다. 학습 기록은 남는다
         old = db.execute('''UPDATE wisync.generations SET published_at=NULL WHERE manual_id=%s AND generation_id<>%s
                             AND published_at IS NOT NULL RETURNING generation_id''', (row['manual'], key)).fetchall()
         for one in old:
