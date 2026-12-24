@@ -43,7 +43,10 @@ function editLower() {
     editor = `
       ${field('단계 이름', v.name)}
       ${field('작업 내용', v.caption)}
-      ${field('수치·공구·부품', '40 N·m · 토크 렌치 · M10 볼트')}
+      ${field('부품', 'M10 볼트')}
+      ${field('공구', '토크 렌치')}
+      ${field('규격', '40 N·m')}
+      ${field('주의사항', '조인 볼트는 다시 조이지 않아요')}
       <p class="muted small">문제없다고 본 항목도 여기서 고칠 수 있어요.</p>`
   }
   return `
@@ -139,7 +142,7 @@ if (LIVE) {
   let selected = 0
   let message = ''
   let mismatch = null // 원문과 다른 값 확정을 기다리는 중: { list, run }
-  const blank = () => ({title: '', detail: '', locator: '', quote: '', ordered: false, issues: []})
+  const blank = () => ({title: '', detail: '', part: '', tool: '', spec: '', condition: '', direction: '', caution: '', locator: '', quote: '', ordered: false, issues: []})
 
   Pages['/edit'] = {
     title: '작업 단계 수정',
@@ -170,6 +173,10 @@ if (LIVE) {
             ${step ? `<form id="step-editor" class="form">
               <label>작업 제목<input name="title" maxlength="180" value="${esc(step.title)}" required></label>
               <label>작업 설명<textarea name="detail" maxlength="1600" required>${esc(step.detail)}</textarea></label>
+              ${STEP_FIELDS.map(([name, label]) => name === 'caution'
+                ? `<label>${label}<textarea name="caution" maxlength="4000" aria-describedby="caution-note">${esc(step.caution)}</textarea></label>
+                  <p class="notice orange small" id="caution-note" ${cautionDiffers(step) ? '' : 'hidden'}>${CAUTION_NOTE} 그대로 쓰려면 저장할 때 사유를 적어요.</p>`
+                : `<label>${label}<textarea name="${name}" maxlength="4000" class="short">${esc(step[name])}</textarea></label>`).join('')}
               <label>원문 위치<select name="locator" required><option value="">원문 위치 선택</option>
                 ${doc.sections.map(section => `<option value="${esc(section.locator)}" ${step.locator===section.locator?'selected':''}>${esc(section.locator)}</option>`).join('')}
               </select></label>
@@ -224,7 +231,7 @@ if (LIVE) {
         if (!form) return
         const data = new FormData(form)
         const step = draft.outline[selected]
-        for (const name of ['title','detail','locator','quote']) step[name] = data.get(name)
+        for (const name of ['title', 'detail', 'locator', 'quote', ...STEP_FIELDS.map(([key]) => key)]) step[name] = data.get(name)
         if (step.image !== data.get('image')) {
           step.image = data.get('image') || ''
           step.roi = null
@@ -246,6 +253,9 @@ if (LIVE) {
         render()
       }
       if (!form) return
+      form.elements.caution.oninput = form.elements.quote.oninput = () => {
+        document.getElementById('caution-note').hidden = !cautionDiffers({ caution: form.elements.caution.value, quote: form.elements.quote.value })
+      }
       form.elements.image.onchange = () => { updateDraft(); render() }
       document.querySelectorAll('[data-region]').forEach(button => {
         button.onclick = () => {

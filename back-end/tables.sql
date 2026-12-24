@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS wisync_server.manual_work (
     mode text NOT NULL DEFAULT 'llm' CHECK (mode IN ('llm', 'sample')),
     sections jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(sections) = 'array')
 );
+-- 관리자가 지운 때와 사람. 지운 매뉴얼은 화면에서만 빼고 학습 기록과 자료는 남긴다
+ALTER TABLE wisync_server.manual_work
+    ADD COLUMN IF NOT EXISTS deleted_at timestamptz,
+    ADD COLUMN IF NOT EXISTS deleted_by bigint REFERENCES wisync.user_accounts(account_id) ON DELETE RESTRICT;
 
 -- 내용 확인을 저장한 횟수는 여기에 두다가 005에서 생긴 wisync.manuals.revision으로 옮겼다. 예전 표가 남아 있으면 한 번만 옮긴다
 DO $$
@@ -19,46 +23,53 @@ BEGIN
     END IF;
 END $$;
 
--- 승인할 때마다 하나: 승인한 내용 그대로. 영상과 퀴즈는 이 내용으로 만든다
-CREATE TABLE IF NOT EXISTS wisync_server.approved_outlines (
-    manual_id bigint NOT NULL REFERENCES wisync.manuals(manual_id) ON DELETE CASCADE,
-    revision integer NOT NULL,
-    outline jsonb NOT NULL CHECK (jsonb_typeof(outline) = 'array'),
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (manual_id, revision)
-);
-
--- 내용 확인 기록: 누가 언제 무엇을 고치고, 보류하고, 승인했는지
-CREATE TABLE IF NOT EXISTS wisync_server.review_logs (
-    review_log_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    manual_id bigint NOT NULL REFERENCES wisync.manuals(manual_id) ON DELETE CASCADE,
-    revision integer NOT NULL,
-    actor_account_id bigint NOT NULL REFERENCES wisync.user_accounts(account_id) ON DELETE RESTRICT,
-    action text NOT NULL,
-    step integer,
-    title text NOT NULL,
-    item text NOT NULL,
-    old_value text NOT NULL,
-    new_value text NOT NULL,
-    reason text NOT NULL,
-    locator text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS review_logs_by_manual ON wisync_server.review_logs(manual_id);
-
--- 만든 교육 자료마다 하나: 어느 승인 내용으로 만들었는지, 새 자료로 바뀌었는지, 장면이 시작하고 끝나는 초
+-- 만든 교육 자료마다 하나: 새 자료로 바뀌었는지
 CREATE TABLE IF NOT EXISTS wisync_server.generation_work (
     generation_id bigint PRIMARY KEY REFERENCES wisync.generations(generation_id) ON DELETE CASCADE,
-    revision integer NOT NULL,
-    replaced boolean NOT NULL DEFAULT false,
-    scene_times jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(scene_times) = 'object')
+    replaced boolean NOT NULL DEFAULT false
 );
 
--- 퀴즈를 푼 기록마다 하나: 문제마다 고른 답과 정답
-CREATE TABLE IF NOT EXISTS wisync_server.result_details (
-    content_result_id bigint PRIMARY KEY REFERENCES wisync.content_results(content_result_id) ON DELETE CASCADE,
-    details jsonb NOT NULL CHECK (jsonb_typeof(details) = 'array')
+-- 직원이 교육영상을 처음 연 때와 끝까지 본 때. 끝까지 봐야 퀴즈를 풀 수 있다
+CREATE TABLE IF NOT EXISTS wisync_server.video_views (
+    account_id bigint NOT NULL REFERENCES wisync.user_accounts(account_id) ON DELETE CASCADE,
+    generation_id bigint NOT NULL REFERENCES wisync.generations(generation_id) ON DELETE CASCADE,
+    opened_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    watched_at timestamptz,
+    PRIMARY KEY (account_id, generation_id)
 );
+
+-- 여기에 두던 승인 내용, 내용 확인 기록, 만든 자료의 저장 번호와 장면 시간, 문제별 결과는 007에서 생긴 wisync의 자리로 옮겼다.
+-- 예전 표가 남아 있으면 한 번만 옮긴다. 한 묶음이라 하나라도 못 옮기면 아무것도 지우지 않는다
+DO $$
+BEGIN
+    IF to_regclass('wisync_server.approved_outlines') IS NOT NULL THEN
+        INSERT INTO wisync.approved_outlines(manual_id, revision, outline, created_at)
+            SELECT manual_id, revision, outline, created_at FROM wisync_server.approved_outlines;
+        DROP TABLE wisync_server.approved_outlines;
+    END IF;
+    IF to_regclass('wisync_server.review_logs') IS NOT NULL THEN
+        INSERT INTO wisync.review_logs(manual_id, revision, actor_account_id, action, step, title, item,
+                                       old_value, new_value, reason, locator, created_at)
+            SELECT manual_id, revision, actor_account_id, action, step, title, item, old_value, new_value, reason, locator, created_at
+            FROM wisync_server.review_logs ORDER BY review_log_id;
+        DROP TABLE wisync_server.review_logs;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'wisync_server' AND table_name = 'generation_work' AND column_name = 'scene_times') THEN
+        UPDATE wisync.generations g SET manual_revision = w.revision
+            FROM wisync_server.generation_work w WHERE w.generation_id = g.generation_id;
+        UPDATE wisync.video_scenes s SET start_seconds = (w.scene_times -> s.scene_no::text ->> 0)::numeric,
+                                         end_seconds = (w.scene_times -> s.scene_no::text ->> 1)::numeric
+            FROM wisync.contents c JOIN wisync_server.generation_work w ON w.generation_id = c.generation_id
+            WHERE c.content_id = s.content_id AND w.scene_times ? s.scene_no::text;
+        ALTER TABLE wisync_server.generation_work DROP COLUMN revision, DROP COLUMN scene_times;
+    END IF;
+    IF to_regclass('wisync_server.result_details') IS NOT NULL THEN
+        UPDATE wisync.content_results r SET details = d.details
+            FROM wisync_server.result_details d WHERE d.content_result_id = r.content_result_id;
+        DROP TABLE wisync_server.result_details;
+    END IF;
+END $$;
 
 GRANT USAGE ON SCHEMA wisync_server TO wisync_app_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA wisync_server TO wisync_app_runtime;

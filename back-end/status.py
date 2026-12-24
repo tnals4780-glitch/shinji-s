@@ -52,7 +52,8 @@ def status(admin=Depends(admin_user)):
     database['milliseconds'] = round((time.perf_counter() - began) * 1000)
     database['size'] = store.one('SELECT pg_database_size(current_database()) AS size')['size']
     database['own'] = local_db.running
-    waiting = store.one("""SELECT (SELECT count(*) FROM wisync.manuals WHERE status IN ('waiting', 'converting')) AS manuals,
+    waiting = store.one("""SELECT (SELECT count(*) FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
+                                   WHERE w.deleted_at IS NULL AND m.status IN ('waiting', 'converting')) AS manuals,
                                   (SELECT count(*) FROM wisync.generations WHERE status IN ('waiting', 'generating')) AS courses""")
     return {'checked': time.time(), 'disk': {**store.disk(), 'files': files_size(), 'busy': store.BUSY, 'full': store.FULL},
             'database': database, 'llm': {'connected': bool(llm.module), **waiting}, 'addresses': network_addresses()}
