@@ -38,7 +38,7 @@ Key = Annotated[int, Path(ge=1, lt=2**63)]  # 주소에 들어가는 매뉴얼·
 router = APIRouter()
 NO_USER_DIGEST = accounts.HASHER.hash(secrets.token_urlsafe(16))  # 없는 번호도 확인에 같은 시간이 걸리게
 lock = threading.Lock()
-tries = {}      # (하는 일, 로그인 칸의 값이나 접속한 PC) → 최근에 틀린 때 목록
+tries = {}      # (하는 일, 접속한 PC, 로그인 칸의 값) → 최근에 틀린 때 목록
 
 
 class Signup(BaseModel):
@@ -72,25 +72,28 @@ def hashed(password):
 
 
 # ---- 여러 번 틀리면 잠시 막기 ----
-def note_try(kind, who, limit, text):
+def note_try(kind, place, who, limit, text):
     """시도를 먼저 세고 확인한다. 동시에 여러 번 보내도 정한 횟수를 넘기지 못한다."""
     now = time.time()
     with lock:
         for key in [key for key, times in tries.items() if not times or now - times[-1] > LOCK_SECONDS]:
             del tries[key]
-        times = tries.setdefault((kind, who), [])
+        times = tries.setdefault((kind, place, who), [])
         if len(times) >= limit:
             raise HTTPException(429, text)
         times.append(now)
 
 
-def note_login(username):
-    note_try('login', username.lower(), LOGIN_TRIES, '잠시 로그인할 수 없어요. 10분 뒤 다시 시도해 주세요.')
+def note_login(username, place):
+    """ID와 접속한 PC를 함께 센다. ID만 세면 누구나 일부러 틀려서 다른 사람(특히 관리자)을 못 들어오게 할 수 있다."""
+    note_try('login', place, username.lower(), LOGIN_TRIES, '이 기기에서 여러 번 틀려 잠시 로그인할 수 없어요. 10분 뒤 다시 시도해 주세요.')
 
 
-def forget_tries(username):
+def forget_tries(username, place=None):
+    """로그인하면 그 PC에서 센 것만, 관리자가 초기화하면(place 없이) 모든 PC에서 센 것을 지운다."""
     with lock:
-        tries.pop(('login', username.lower()), None)
+        for key in [key for key in tries if key[0] == 'login' and key[2] == username.lower() and place in (None, key[1])]:
+            del tries[key]
 
 
 # ---- 첫 관리자 ----
@@ -133,15 +136,15 @@ def signup(form: Signup, request: Request):
     number, place = form.number.strip(), request.client.host
     digest = hashed(form.password)
     # 번호를 마구 넣어 보는 것을 막는다. 등록된 번호를 넣은 것은 세지 않는다
-    note_try('signup', place, SIGNUP_TRIES, '잠시 가입할 수 없어요. 10분 뒤 다시 시도해 주세요.')
+    note_try('signup', place, '', SIGNUP_TRIES, '잠시 가입할 수 없어요. 10분 뒤 다시 시도해 주세요.')
     with store.tx() as db:
         employee = db.execute('SELECT employee_id, name, employment_status FROM wisync.employees WHERE employee_number=%s',
                               (number,)).fetchone()
         if not employee:
             raise HTTPException(404, '등록되지 않은 사원 번호예요. 번호를 다시 확인해 주세요. 맞는 번호라면 회사 관리자에게 등록을 요청해 주세요.')
         with lock:
-            if tries.get(('signup', place)):
-                tries[('signup', place)].pop()
+            if tries.get(('signup', place, '')):
+                tries[('signup', place, '')].pop()
         try:
             db.execute('INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)',
                        (employee['employee_id'], digest))
@@ -198,13 +201,13 @@ def set_password(db, user, digest):
 
 
 @router.post('/login')
-def login(form: Login, response: Response):
-    username = form.username.strip()
-    note_login(username)
+def login(form: Login, request: Request, response: Response):
+    username, place = form.username.strip(), request.client.host
+    note_login(username, place)
     user = find_account(username)
     if not accounts.password_matches(user['digest'] if user else NO_USER_DIGEST, form.password) or not user:
         raise HTTPException(401, '사원 번호 또는 비밀번호가 맞지 않아요.')
-    forget_tries(username)
+    forget_tries(username, place)
     if not user['usable']:
         return JSONResponse({'detail': '이용이 정지된 계정이에요. 회사 관리자에게 문의해 주세요.', 'code': 'off'}, status_code=403)
     digest = None
@@ -260,11 +263,11 @@ def logout_others(user=Depends(current_user), wisync_session: str = Cookie('')):
 
 
 @router.post('/me/password')
-def change_password(form: Password, response: Response, user=Depends(current_user)):
-    note_login(user['username'])
+def change_password(form: Password, request: Request, response: Response, user=Depends(current_user)):
+    note_login(user['username'], request.client.host)
     if not accounts.password_matches(user['digest'], form.current):
         raise HTTPException(400, '지금 비밀번호가 맞지 않아요.')
-    forget_tries(user['username'])
+    forget_tries(user['username'], request.client.host)
     digest = hashed(form.new)
     with store.tx() as db:
         set_password(db, user, digest)

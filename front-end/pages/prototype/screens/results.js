@@ -131,7 +131,7 @@ if (LIVE) {
     const people = new Map()
     for (const r of list) {
       const key = r.number + '|' + r.course
-      const row = people.get(key) || { name: r.name, number: r.number, manual: `${r.process} · ${r.version}`, last: r.created, best: 0, tries: 0 }
+      const row = people.get(key) || { name: r.name, number: r.number, manual: `${r.process} · ${r.version}${r.deleted ? ' (지운 매뉴얼)' : ''}`, last: r.created, best: 0, tries: 0 }
       Object.assign(row, { first: r.score, total: r.total, best: Math.max(row.best, r.score), tries: row.tries + 1 })
       people.set(key, row)
     }
@@ -163,7 +163,7 @@ if (LIVE) {
           <thead><tr>${HEAD.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
           <tbody>${rows.map((r) => `<tr>${cells(r).map((v, i) => `<td data-l="${HEAD[i]}">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody>
         </table></div>
-        <p class="muted small merge-note">매뉴얼을 지우면 그 학습 결과도 함께 지워져요. 보관하려면 표를 복사해 두세요.</p></main>`
+        <p class="muted small merge-note">매뉴얼을 지워도 그 학습 결과는 여기에 남아요.</p></main>`
     },
     async mount() {
       bindLogout()
