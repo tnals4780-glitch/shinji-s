@@ -1,4 +1,4 @@
-// 미리보기의 "교육영상 재생·미니게임 실행·퀴즈 풀기"에서 만든 콘텐츠를 작업자 화면으로 열어 본다.
+// 미리보기의 "교육영상 재생·미니게임 실행·퀴즈 풀기"에서 만든 교육 자료를 학습 화면으로 열어 본다.
 (() => {
   const params = new URLSearchParams(location.search)
   const courseId = params.get('course')
@@ -24,8 +24,8 @@
     const result = await response.json()
     if (!response.ok) {
       if (response.status === 401) state.needsLogin = true
-      throw new Error(response.status === 401 ? '로그인이 필요한 교육 화면입니다.'
-        : typeof result.detail === 'string' ? result.detail : '교육 콘텐츠를 열 수 없습니다.')
+      throw new Error(response.status === 401 ? '로그인이 필요해요.'
+        : typeof result.detail === 'string' ? result.detail : '교육 자료를 열지 못했어요.')
     }
     return result
   }
@@ -35,7 +35,7 @@
     return `<header class="topbar"><a href="${prototype}#/home" class="logo">${BRAND_LOGO}</a>
       <span class="where">${escape(state.course?.process)}</span><div class="spacer"></div>
       <a href="${prototype}#/preview" class="link">미리보기로 돌아가기</a></header>
-      <main class="page worker">${navigation ? `<nav class="learn-steps" aria-label="교육 콘텐츠">
+      <main class="page worker">${navigation ? `<nav class="learn-steps" aria-label="교육 자료">
         ${Object.entries(labels).filter(([k]) => available(k)).map(([k, label]) =>
           `<span class="${k === kind ? 'now' : ''}">${k === kind ? label : `<a href="#${route(k)}">${label}</a>`}</span>`).join('')}
       </nav>` : ''}${body}</main>`
@@ -91,9 +91,9 @@
     player.addEventListener('loadedmetadata', update)
     player.addEventListener('timeupdate', update)
     player.addEventListener('playing', () => { status.textContent = '' })
-    player.addEventListener('error', () => { status.textContent = '교육영상 파일을 불러올 수 없습니다.' })
+    player.addEventListener('error', () => { status.textContent = '교육영상 파일을 불러오지 못했어요.' })
     const play = () => player.play().catch(() => {
-      if (!player.error) status.textContent = '재생 버튼을 눌러 영상을 시작하세요.'
+      if (!player.error) status.textContent = '재생 버튼을 눌러 주세요.'
     })
     app.querySelector('[data-replay]').onclick = () => {
       if (player.readyState > 0) player.currentTime = 0
@@ -106,7 +106,7 @@
   function game() {
     const { cards } = state.course.body
     const run = state.game
-    return `<h1>미니게임 · 작업 순서 맞추기</h1><p class="sub">작업 순서대로 카드를 누르세요. 다시 누르면 선택이 취소됩니다.</p>
+    return `<h1>미니게임 · 작업 순서 맞추기</h1><p class="sub">작업 순서대로 카드를 눌러 주세요. 다시 누르면 취소돼요.</p>
       <div class="bars">${cards.map(card => {
         const index = run.answers.indexOf(card.id)
         return `<button type="button" class="game-card ${index >= 0 ? 'picked' : ''}" data-card="${card.id}" aria-pressed="${index >= 0}" ${run.busy || run.result ? 'disabled' : ''}><span class="grow">${escape(card.title)}</span><span class="num ${index < 0 ? 'empty' : ''}">${index < 0 ? '' : index + 1}</span></button>`
@@ -199,11 +199,11 @@
       if (!state.loading) {
         const content = courseId ? (/^\d{1,18}$/.test(courseId)
           ? Promise.all([request('/api/session'), request(endpoint)]).then(([session, course]) => {
-              if (!['review', 'published'].includes(course.status)) throw new Error('현재 열 수 있는 상태의 교육영상이 아닙니다.')
+              if (!['review', 'published'].includes(course.status)) throw new Error('지금은 열 수 없는 교육영상이에요.')
               state.role = session.role
               state.course = course
             })
-          : Promise.reject(new Error('교육영상 주소가 올바르지 않습니다.')))
+          : Promise.reject(new Error('교육영상 주소가 맞지 않아요.')))
           : Promise.all([request('/api/session'), request('/api/courses')]).then(([session, rows]) => {
               state.role = session.role
               state.catalog = rows.filter(row => ['review', 'published'].includes(row.status))
@@ -211,7 +211,7 @@
         state.loading = content.catch(error => { state.error = error.message })
           .finally(() => { if (current().startsWith('/pkg')) render() })
       }
-      return frame(kind, '<p role="status">교육영상을 불러오는 중입니다.</p>')
+      return frame(kind, '<p role="status">교육영상을 불러오는 중…</p>')
     }
     return null
   }
@@ -223,22 +223,22 @@
       const list = state.catalog.map(course => `
         <li class="cstep"><div class="cbody crow"><div class="grow">
           <h2>${escape(course.process)}</h2><p class="muted small">${escape(course.version)}
-            · ${course.status === 'published' ? '게시됨' : '검수용'}</p></div>
+            · ${course.status === 'published' ? '게시됨' : '게시 전'}</p></div>
           <a class="btn primary" href="?course=${encodeURIComponent(course.id)}#/pkg">교육영상 열기</a>
         </div></li>`).join('')
-      return frame('', `<h1>교육영상</h1>${list ? `<ol class="csteps">${list}</ol>` : '<p>열 수 있는 교육영상이 없습니다.</p>'}`)
+      return frame('', `<h1>교육영상</h1>${list ? `<ol class="csteps">${list}</ol>` : '<p>열 수 있는 교육영상이 없어요.</p>'}`)
     }
     const buttons = Object.entries(labels).filter(([key]) => available(key)).map(([key, label]) =>
       `<a class="btn primary" href="#${route(key)}">${label}</a>`).join(' ')
-    return frame('', `<h1>${escape(state.course.process)}</h1><p class="sub">개정 ${escape(state.course.version)}</p>${missingNote(state.course.body.held)}
-      ${buttons || '<p>열 수 있는 콘텐츠가 없습니다.</p>'}`, false)
+    return frame('', `<h1>${escape(state.course.process)}</h1><p class="sub">${escape(state.course.version)}</p>${missingNote(state.course.body.held)}
+      ${buttons || '<p>열 수 있는 교육 자료가 없어요.</p>'}`, false)
   }
 
   function show(kind) {
     const pending = loadView(kind)
     if (pending) return pending
     if (!courseId) return courseHome()
-    if (!available(kind)) return frame(kind, '<p role="status">이 콘텐츠는 아직 생성되지 않았습니다.</p>')
+    if (!available(kind)) return frame(kind, '<p role="status">아직 만들지 않은 교육 자료예요.</p>')
     if (kind === 'video') return frame(kind, video())
     return frame(kind, (kind === 'game' ? game() : quiz()) +
       (state[kind].error ? `<p role="alert" class="notice orange">${escape(state[kind].error)}</p>` : '') +

@@ -14,7 +14,7 @@
 | 1 | 관리자 ID | 안 A: `user_accounts.admin_login_id`, 사원 번호 없이. 역할은 `member`·`server_admin` 두 개. `server_admin` ⇔ 관리자 ID(사원 계정은 항상 member, CHECK). 관리자 ID와 사원 번호가 겹치지 않게 트리거 두 개 |
 | 2 | 한 번 생성에 여러 종류 | 예. generations → contents(종류별 하나) |
 | 3 | 생성 상태 | `waiting/generating/ready/failed` + `finished_at` + `published_at` |
-| 4 | 이용 결과 | `content_results`(퀴즈·게임 점수)만 저장. 시청 기록·응답 상세 없음 → **2026-12-24 변경**: 문항별 결과 `details` 추가(007) |
+| 4 | 이용 결과 | `content_results`(퀴즈·게임 점수)만 저장. 시청 기록·응답 상세 없음 → **2026-12-24 변경**: 문항별 결과 `details` 추가(007). 퀴즈 조건용 시청 기록은 백엔드 스키마(`wisync_server.video_views`)에 둠(owner 결정) |
 | 5 | 관리자 처리 기록 | `account_admin_logs` 생성 |
 | 6 | 내용 확인 데이터 | `manuals.outline` jsonb 한 칸. `video_scenes` 생성, 게임 카드는 장면 제목 사용. review_log(검수기록.csv)는 만들지 않음(**확인 필요**, 백엔드와 협의) → **2026-12-24 변경**: `review_logs`, `approved_outlines` 추가(007) |
 | 7 | 파일 기준 폴더 | 환경 변수 `WISYNC_CONTENT_DIR` |
@@ -40,6 +40,10 @@
 - 예시 자료 표시(`mode`), 원문 글(`sections`)은 백엔드 내부 값이라 `wisync_server`에 둠.
 - 제약 이름 정리(`generations_finished_check`·`generations_published_check`, `exchange_receipt_import_batch_id_*`).
 - 새 테이블 권한은 007 안에서 줌(백엔드가 실행하는 grants 파일 목록이 고정이라). 기존 grants 파일은 그대로.
+
+2026-12-24 PR #41(`63b60a5`) 확인 (마이그레이션 변경 없음):
+- 백엔드가 007의 자리에 직접 쓰고, 켤 때 예전 `wisync_server` 값을 한 번 옮긴 뒤 예전 표·칼럼을 지움. 남는 `wisync_server` 표는 `manual_work`, `generation_work`(`replaced`), `video_views`.
+- 작업 삭제는 행을 지우지 않고 `wisync_server.manual_work.deleted_at`·`deleted_by`로 표시. 영상 시청 기록은 `wisync_server.video_views`. 2026-12-24 owner 결정: 둘 다 `wisync_server`에 두고 wisync로 옮기지 않음. 0장 4번을 "퀴즈 조건용 시청 기록은 백엔드 스키마(wisync_server)에 둠"으로 고침(매뉴얼 9.3).
 - 006 되돌리기도 다음 번호가 남아 있으면 멈추게 하고, 004·005 되돌리기 오류 문구의 순서를 007부터로 고침.
 
 초안과 달라진 구현:

@@ -10,8 +10,8 @@
 - 테스트용 PostgreSQL(17.12, 19)에서만 확인했습니다. 004는 기존 데이터를 지우므로 **운영 DB에 적용하기 전에 백업과 별도 승인**이 필요합니다.
 
 > **백엔드와의 관계 (2026-12-24 기준, 백엔드는 다른 팀원 담당)**
-> - 백엔드(`back-end/`)는 PostgreSQL `wisync`를 씁니다. `WISYNC_MIGRATION_DATABASE_URL`이 있으면 켤 때마다 이 폴더의 `migrate`와 `grants/exchange.sql`·`app.sql`·`directory_004.sql`을 실행하고, wisync에 아직 자리가 없는 값은 자기 스키마 `wisync_server`(`back-end/tables.sql`)에 둡니다.
-> - 007은 그 값들의 자리를 wisync에 만든 것입니다(값은 옮기지 않음). 대응표는 매뉴얼 9.3절에 있습니다.
+> - 백엔드(`back-end/`)는 PostgreSQL `wisync`를 씁니다. `WISYNC_MIGRATION_DATABASE_URL`이 있으면 켤 때마다 이 폴더의 `migrate`와 `grants/exchange.sql`·`app.sql`·`directory_004.sql`을 실행하고, wisync에 자리가 없는 값(원문 글, 예시 표시, 작업 삭제 표시, 새 자료로 바뀜, 영상 시청)만 자기 스키마 `wisync_server`(`back-end/tables.sql`)에 둡니다.
+> - 007은 예전에 `wisync_server`에 두던 값의 자리를 wisync에 만든 것입니다. PR #41(2026-12-24)부터 백엔드가 그 자리에 직접 쓰고, 켤 때 예전 값을 한 번 옮깁니다. 대응표는 매뉴얼 9.3절에 있습니다.
 > - SQLite(`migrations/sqlite/001`~`012`, `db/training.py`)는 이제 백엔드가 쓰지 않습니다. 고치거나 지우지 않고 보존만 합니다.
 > - `db/directory/sync_training.py`(PostgreSQL → SQLite 계정 동기화)는 004 이후 실행할 수 없습니다. 정리 여부는 정하지 않았습니다.
 

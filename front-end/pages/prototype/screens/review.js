@@ -1,8 +1,8 @@
-// CVT_REVIEW_01 내용 확인(검수): 확인이 필요한 항목만 원문과 대조해 교육에 쓸 값을 고른다
+// CVT_REVIEW_01 내용 확인: 확인이 필요한 항목만 원문과 대조해 교육에 쓸 값을 고른다
 // 분류 4가지(값이 다름 · 값이 없음 · 뜻이 애매함 · 이름이 다름)는 접어 두고 개수만 보여 준다.
 // 서버 연결 시(LIVE): 매뉴얼의 작업 단계 중 확인 필요 문구(issues)가 있는 것을 항목으로 만든다.
 //   확인 = 고른 값을 그 단계에 넣고 해당 문구를 지운 뒤 PUT /api/manuals/{id}/review 로 저장.
-//   남은 항목이 없으면 승인(approve)하고 POST /api/manuals/{id}/generate 로 콘텐츠를 만든다.
+//   남은 항목이 없으면 승인(approve)하고 POST /api/manuals/{id}/generate 로 교육 자료를 만든다.
 //   남은 항목을 모두 보류했으면 보류한 단계만 빼고(without_held) 승인해 만들 수 있다.
 //   고른 값이 원문과 다르면 서버가 source_mismatch로 거절한다 → 사유를 적고 "이 값으로 확정"하면 단계의 confirmed에 넣어 다시 저장한다.
 function freshReview() {
@@ -26,13 +26,13 @@ function stepFacts(step) {
 // 원문과 다른 값 확정 칸 (내용 확인·직접 수정에서 같이 쓴다). list = 서버가 알려 준 [{ step, title, value, message }]
 function confirmBox(list) {
   return `<div class="hold-box confirm-box" id="confirmBox" role="group" aria-labelledby="confirmTitle">
-    <strong id="confirmTitle" tabindex="-1">원문과 다른 값이 ${list.length}개 있어요</strong>
-    <span class="small">원문을 다시 보고, 그래도 이 값이 맞으면 사유를 적고 확정해 주세요. 아직 저장하지 않았어요.</span>
+    <strong id="confirmTitle" tabindex="-1">${list.every((row) => row.kept) ? '고치지 않고 그대로 쓸까요?' : `원문과 다른 곳이 ${list.filter((row) => !row.kept).length}개 있어요`}</strong>
+    <span class="small">원문을 다시 보고, 그래도 이 내용이 맞으면 사유를 적고 확정해 주세요. 아직 저장하지 않았어요.</span>
     ${list.map((row, i) => `<label class="small">${row.step}단계 ${esc(row.title)} · ${esc(row.value)}<br><span class="muted">${esc(row.message)}</span>
       <input class="choice-input" data-why="${i}" maxlength="500" placeholder="확정 사유 (필수) 예: 12쪽 개정 표 기준" /></label>`).join('')}
-    <span class="muted small">사유·확정한 사람·일시는 검수 기록에 남아요.</span>
-    <button class="btn" type="button" id="confirmOk" disabled>원문과 다르지만 이 값으로 확정</button>
-    <button class="link" type="button" id="confirmNo">값을 다시 고칠게요</button></div>`
+    <span class="muted small">사유와 확정한 사람, 일시는 확인 기록에 남아요.</span>
+    <button class="btn" type="button" id="confirmOk" disabled>${list.every((row) => row.kept) ? '이대로 확정' : '원문과 다르지만 이대로 확정'}</button>
+    <button class="link" type="button" id="confirmNo">다시 고치기</button></div>`
 }
 // onOk는 사유를 넣은 단계 목록을 받는다
 function bindConfirm(list, steps, onOk, onNo) {
@@ -55,13 +55,13 @@ const isMismatch = (err) => err.code === 'source_mismatch' && err.mismatches?.le
 function heldPanel(s) {
   const held = heldSteps(s.doc.outline)
   return `<div class="card held-panel"><strong>남은 항목을 모두 보류했어요</strong>
-    <p class="small">보류한 항목이 있는 단계는 통째로 빼고 만들어요. 작업자 화면에는 "확인 중이라 빠진 내용 ${held.length}개"로 알려요: ${held.map(({ step, no }) => `${no}단계 ${esc(step.title)}`).join(', ')}</p>
+    <p class="small">보류한 항목이 있는 단계는 통째로 빼고 만들어요. 학습 화면에는 "아직 확인 중이라 뺀 내용 ${held.length}개"로 알려요: ${held.map(({ step, no }) => `${no}단계 ${esc(step.title)}`).join(', ')}</p>
     ${numericHeld(s.doc.outline) ? '<div class="notice orange small">보류한 항목에 수치가 있어요. 만들어서 미리보기까지는 할 수 있지만, 이 항목을 확인하기 전에는 게시할 수 없어요.</div>' : ''}
     ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
     <button class="btn primary" id="approve" ${s.busy ? 'disabled' : ''}>${s.busy ? '만드는 중…' : '보류한 내용은 빼고 만들기'}</button>
     <span class="muted small">보류를 풀려면 아래 목록에서 항목을 눌러 값을 확인해 주세요.</span></div>`
 }
-const reviewLogLink = (doc) => `<a class="link small" href="${Api.reviewLog(doc.id)}" download>검수기록 받기(CSV)</a>`
+const reviewLogLink = (doc) => `<a class="link small" href="${Api.reviewLog(doc.id)}" download>확인 기록 받기(CSV)</a>`
 
 // "토크: 12 N·m", "토크 40"처럼 토크 값만 적힌 줄: [1] 이름 부분, [2] 값
 const TORQUE_LINE = /^(토크[ \t]*[:：]?[ \t]*)(\d[\d.,~∼±\t -]*(?:[A-Za-z][A-Za-z·⋅∙.*/\t -]*)?(?:±[ \t]*[\d.]+[ \t]*%?)?)$/m
@@ -167,19 +167,19 @@ Pages['/review'] = {
             ${item.held ? `<div class="notice blue small">보류 중 · 사유: ${esc(item.held)}</div>` : ''}
             ${LIVE ? `${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계의 부품·공구·규격·주의사항 고치기</a>` : ''}
             ${s.error ? `<div class="error" role="alert">${esc(s.error)}</div>` : ''}
-            <strong class="small">${item.automatic ? '원문과 비교한 뒤 기존 내용을 유지하거나 수정하세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
+            <strong class="small">${item.automatic ? '원문과 비교한 뒤 그대로 두거나 고쳐 주세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
             ${item.candidates.map(([v, from]) => `
               <button class="choice ${s.choice === v ? 'sel' : ''}" data-v="${esc(v)}">
                 <span class="choice-value">${esc(v) || '(비어 있음)'}</span><span class="muted small">${from}</span>
               </button>`).join('')}
             <input class="choice-input" id="typed" placeholder="직접 입력"${LIVE && s.choice !== null && !item.candidates.some(([v]) => v === s.choice) ? ` value="${esc(s.choice)}"` : ''} />
             ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
-            <button class="link" id="hold">정할 수 없어요 · 보류(사유 적기)</button>
+            <button class="link" id="hold">지금 정할 수 없어요 (보류)</button>
             ${s.holding ? `<div class="hold-box"><input class="choice-input" id="holdWhy" placeholder="보류 사유 (필수) 예: 현장 담당자 확인 필요" />
-              ${NUMERIC_ITEM.test(`${item.title} ${item.diff}`) ? '<div class="notice orange small">수치 항목이에요. 보류로 남기면 미리보기 자동 점검을 통과하지 못해 게시할 수 없어요.</div>' : '<div class="muted small">보류한 항목이 있는 단계는 교육영상에 넣지 않고, 작업자 화면에 "확인 중이라 빠진 내용"으로 알려요.</div>'}
+              ${NUMERIC_ITEM.test(`${item.title} ${item.diff}`) ? '<div class="notice orange small">수치 항목이에요. 보류로 남기면 미리보기 자동 점검을 통과하지 못해 게시할 수 없어요.</div>' : '<div class="muted small">보류한 항목이 있는 단계는 교육영상에 넣지 않고, 학습 화면에 "아직 확인 중이라 뺀 내용"으로 알려요.</div>'}
               <button class="btn" id="holdOk" disabled>보류하기</button></div>` : ''}
             <div class="grow"></div>
-            <button class="btn primary big" id="next" ${s.choice !== null && !s.busy ? '' : 'disabled'}>${s.busy ? '저장하는 중…' : item.automatic ? '원문 대조 확인 저장' : '확인하고 다음 항목'}</button>
+            <button class="btn primary big" id="next" ${s.choice !== null && !s.busy ? '' : 'disabled'}>${s.busy ? '저장하는 중…' : item.automatic ? '확인하고 저장' : '확인하고 다음 항목'}</button>
           </section>
         </div>
       </main>`
@@ -314,10 +314,10 @@ function loadingReview() {
 
 function showReviewError(err) {
   const el = document.getElementById('reviewMsg')
-  if (el) el.innerHTML = `<span class="error">${esc(err.message)}</span> <a href="#/home" class="link">변환 작업으로</a>`
+  if (el) el.innerHTML = `<span class="error">${esc(err.message)}</span> <a href="#/home" class="link">매뉴얼 변환으로</a>`
 }
 
-// 확인할 항목이 없을 때: 승인하고 콘텐츠 만들기
+// 확인할 항목이 없을 때: 승인하고 교육 자료 만들기
 function emptyReview() {
   const s = reviewState
   const doc = s.doc
@@ -328,15 +328,15 @@ function emptyReview() {
       <h1>내용 확인</h1>
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
       ${doc.error ? `<div class="notice orange">${esc(doc.error)}</div>` : ''}
-      <div class="notice green">원문과 작업 단계를 대조한 뒤 승인하세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
+      <div class="notice green">원문과 작업 단계를 비교한 뒤 승인해 주세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
       <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span>${stepFacts(st)}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
-      ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인본 JSON 다운로드</a>` : ''}
+      ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인한 내용 파일 받기</a>` : ''}
       ${reviewLogLink(doc)}
       ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
       ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
       <div class="bottom-btns">
         <a href="#/edit" class="btn big">전체 내용 보기·수정</a>
-        <button class="btn primary big" id="approve" ${s.busy || !doc.outline.length ? 'disabled' : ''}>${s.busy ? '만드는 중…' : (doc.status === 'approved' ? '콘텐츠 다시 만들기' : '승인하고 콘텐츠 만들기')}</button>
+        <button class="btn primary big" id="approve" ${s.busy || !doc.outline.length ? 'disabled' : ''}>${s.busy ? '만드는 중…' : (doc.status === 'approved' ? '교육 자료 다시 만들기' : '승인하고 교육 자료 만들기')}</button>
       </div>
     </main>`
 }

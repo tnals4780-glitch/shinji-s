@@ -1,8 +1,31 @@
 # 변경 기록 (database/)
 
+## 2026-12-24 — PR #41 백엔드 확인(007 자리 사용), 문서를 현재 상태로
+
+상태: 커밋(문서만, DB 브랜치). owner 요청: develop이 PR #41(`63b60a5`)로 DB 브랜치에 병합돼 확인 후 반영. 마이그레이션·권한 파일은 바꾸지 않았습니다(008 없음). 테스트용 PostgreSQL 19(임시 서버)에서만 확인했습니다.
+
+### 확인한 사실 (다른 팀원 담당, 확인 필요)
+
+- 백엔드(`854a71f`)가 007의 자리(`approved_outlines`, `review_logs`, `generations.manual_revision`, `video_scenes.start_seconds`·`end_seconds`, `content_results.details`)에 직접 씁니다. 값은 007 제약과 맞습니다(검토 동작 여섯 낱말, revision 1 이상, step 1 이상 또는 비움, details 목록, 새 게시본을 먼저 게시하고 같은 트랜잭션에서 예전 것을 내림).
+- `back-end/tables.sql`은 켤 때 예전 `wisync_server` 표·칼럼의 값을 한 번 wisync로 복사하고 예전 것을 지웁니다(한 묶음, 멱등). wisync에 객체를 만들지 않습니다. 남는 `wisync_server` 표: `manual_work`(+`deleted_at`, `deleted_by`), `generation_work`(`replaced`), 새 `video_views`.
+- 백엔드는 `approved_outlines`·`review_logs`에 UPDATE·DELETE를 하지 않으므로 007의 SELECT·INSERT 권한으로 충분합니다.
+- 작업 삭제는 매뉴얼 행을 지우지 않고 `wisync_server.manual_work.deleted_at`·`deleted_by`만 적습니다(학습 기록과 자료는 남음). 로그인 5회 실패 막기는 메모리에만 둡니다.
+- 임시 DB 실행: 001~007·권한 파일 적용, 예전 모양 값 넣고 새 `prepare()` 두 번, 앱 역할(`wisync_app`)로 가입·업로드·내용 확인 저장·승인·생성·게시 두 번·영상 시청·퀴즈 결과·작업 삭제·서버 상태 48/48 통과. 장면 끝이 시작보다 앞서면 007 CHECK로 생성이 실패로 끝남(값 안 들어감). 예전 값이 007 제약에 맞지 않으면 `prepare()`가 멈추고 아무것도 옮기지 않음. `database/tests/check_postgres_004.py` 102/102 통과.
+
+### 변경
+
+- `docs/manual/README.md`: 1장 백엔드 현황, 5장 삭제 동작(백엔드는 행을 지우지 않음), 6장 대응표(007 자리 직접 사용, 작업 삭제·영상 시청 행 추가, 메모리에만 두는 값), 9장 시청 기록, 9.2 백엔드가 wisync 표에 씀, 9.3 "옮기기 전까지 새 자리는 비어 있음"을 "옮기기 끝남"과 남은 `wisync_server` 표로 고침, 12장 `tables.sql` CHECK 위반 행.
+- `README.md`, `docs/design-draft.md`: 백엔드 관계와 확인한 점을 PR #41 기준으로.
+- 이전 두 기록의 "상태: 미커밋"을 커밋 번호로 정정.
+
+### 결정 (2026-12-24 owner, 추천안대로)
+
+- 작업 삭제 표시(`deleted_at`, `deleted_by`)는 `wisync_server.manual_work`에 그대로 둔다. wisync로 옮기지 않는다(매뉴얼 9.3).
+- 영상 시청 기록(`video_views`)은 퀴즈 조건 확인용으로 `wisync_server`에 두는 것을 인정한다. 설계 0장 4번을 "퀴즈 조건용 시청 기록은 백엔드 스키마(wisync_server)에 둠"으로 고침(매뉴얼 9.3).
+
 ## 2026-12-24 — PostgreSQL 007 백엔드 자리 맞춤, 되돌리기 순서 검사
 
-상태: 미커밋. owner 요청: develop → DB 병합(PR #34, #36) 뒤 팀원 작업에 맞춰 DB 정리, 직전 테이블 점검 추천안 승인("진행해줘"). PR #36(`310c6a9`)에서 백엔드가 PostgreSQL로 바뀌어 같은 날 007을 다시 맞췄습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.
+상태: 커밋 `1c715a3`(DB 브랜치). owner 요청: develop → DB 병합(PR #34, #36) 뒤 팀원 작업에 맞춰 DB 정리, 직전 테이블 점검 추천안 승인("진행해줘"). PR #36(`310c6a9`)에서 백엔드가 PostgreSQL로 바뀌어 같은 날 007을 다시 맞췄습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.
 
 ### 추가
 
@@ -39,7 +62,7 @@
 
 ## 2026-12-23 — PostgreSQL 005 매뉴얼 revision, 006 퇴사자 계정 재활성화 차단, database/ 정리
 
-상태: 미커밋. owner 승인: 묶음 A, 묶음 B(I2), 팀원 요청(manuals.revision). owner 결정으로 처음 005로 만든 퇴사자 차단을 006으로, revision을 005로 번호를 바꿨습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.
+상태: 커밋 `d3b4437`(DB 브랜치). owner 승인: 묶음 A, 묶음 B(I2), 팀원 요청(manuals.revision). owner 결정으로 처음 005로 만든 퇴사자 차단을 006으로, revision을 005로 번호를 바꿨습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.
 
 ### 추가
 

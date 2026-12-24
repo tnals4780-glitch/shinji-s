@@ -38,7 +38,7 @@
   - 사원은 **사원 번호**로 로그인합니다. 별도 아이디나 이메일 인증은 없습니다.
   - 서버 관리자는 사원 번호가 아닌 **관리자 ID**로 로그인합니다.
 - **파일**: 동영상, 미니게임, 원본 PDF는 서버 폴더에 둡니다. DB에는 그 폴더 안의 **상대 경로**(기준 폴더부터의 경로, 예: `contents/12/lesson.mp4`)만 저장합니다.
-- **백엔드와 저장소**: 백엔드(`back-end/`, 다른 팀원 담당)는 PostgreSQL `wisync`를 씁니다. 켤 때 이 폴더의 마이그레이션과 권한 파일을 직접 적용하고(3.1절), wisync에 아직 자리가 없는 값만 자기 스키마 `wisync_server`(`back-end/tables.sql`)에 둡니다(9.3절). SQLite 저장소(`migrations/sqlite/001`~`012`, `db/training.py`)는 이제 백엔드가 쓰지 않으며 보존만 합니다. 고치거나 지우지 마세요.
+- **백엔드와 저장소**: 백엔드(`back-end/`, 다른 팀원 담당)는 PostgreSQL `wisync`를 씁니다. 켤 때 이 폴더의 마이그레이션과 권한 파일을 직접 적용하고(3.1절), wisync에 자리가 없는 값만 자기 스키마 `wisync_server`(`back-end/tables.sql`)에 둡니다(9.3절). 2026-12-24 PR #41(`63b60a5`)부터 007의 자리(승인 내용, 검토 기록, 생성 번호, 장면 시간, 문항별 결과)에 직접 씁니다. SQLite 저장소(`migrations/sqlite/001`~`012`, `db/training.py`)는 이제 백엔드가 쓰지 않으며 보존만 합니다. 고치거나 지우지 마세요.
 
 ## 2. 설치와 환경 설정
 
@@ -187,9 +187,9 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
 006이 하는 일: 데이터는 바꾸지 않습니다. **트리거**(행을 바꿀 때 DB가 자동으로 실행하는 검사) `user_accounts_active_guard`를 추가해, 퇴사한 사원(`employment_status`가 `employed`가 아님)의 계정을 `active`로 바꾸지 못하게 막습니다. CLI `enable`, 앱 서버, SQL 직접 수정 모두 막힙니다. 이용 정지(`disabled`)로 바꾸는 것과 관리자 ID 계정은 막지 않습니다. 사원의 재직 상태만 SQL로 `terminated`로 바꾸면 계정은 `active`로 남으므로, 퇴사 처리는 계정도 함께 정지하는 CLI `terminate`(4장)로만 하세요.
 
-007이 하는 일: 백엔드가 지금 자기 스키마 `wisync_server`(`back-end/tables.sql`)에 두는 값의 자리를 `wisync`에 만듭니다. **데이터를 지우거나 옮기지 않습니다.** 지금 백엔드가 쓰는 SQL은 007 뒤에도 그대로 동작합니다(임시 DB에서 백엔드 준비 코드와 SQL 순서로 확인).
+007이 하는 일: 백엔드가 자기 스키마 `wisync_server`(`back-end/tables.sql`)에 두던 값의 자리를 `wisync`에 만듭니다. **007 자체는 데이터를 지우거나 옮기지 않습니다.** 값 옮기기는 백엔드의 `tables.sql`이 합니다(2026-12-24 PR #41, 9.3절). PR #41 백엔드를 임시 DB에서 앱 역할로 실행해 007 제약·권한과 맞는 것을 확인했습니다.
 
-| 대상 | 변경 | 지금 백엔드가 두는 곳 |
+| 대상 | 변경 | 백엔드가 예전에 두던 곳(PR #41부터 007 자리 사용) |
 | --- | --- | --- |
 | `generations.manual_revision` | 칼럼 추가(정수, 0 이상, 기본값 0 = 모름). 서버가 생성할 때 넣어야 함 | `wisync_server.generation_work.revision` |
 | `generations_one_published` | 제약 추가: 매뉴얼당 게시본(`published_at` 있음) 하나. **커밋할 때 검사**(DEFERRABLE INITIALLY DEFERRED) | 게시할 때 이전 게시본을 내림(`courses.py`) |
@@ -444,7 +444,8 @@ schema_migrations (PK name)
 
 삭제 동작:
 - **RESTRICT**: 자식이 있으면 부모를 지울 수 없습니다. 사원과 계정은 지우지 않고 퇴사·이용 정지로 처리합니다.
-- **CASCADE**: 부모를 지우면 자식도 함께 지워집니다. 작업(매뉴얼)을 지우면 생성 기록, 콘텐츠 정보, 점수, 승인 내용, 검토 기록이 함께 지워집니다. 서버 폴더의 파일은 앱이 따로 지워야 합니다.
+- **CASCADE**: 부모를 지우면 자식도 함께 지워집니다. 매뉴얼 행을 지우면 생성 기록, 콘텐츠 정보, 점수, 승인 내용, 검토 기록이 함께 지워집니다. 서버 폴더의 파일은 앱이 따로 지워야 합니다.
+- 지금 백엔드(PR #41)의 작업 삭제는 매뉴얼 행을 지우지 않습니다. `wisync_server.manual_work`에 지운 때(`deleted_at`)와 지운 관리자(`deleted_by`)를 적고 목록·학습에서만 뺍니다. 학습 기록과 그때의 자료는 남습니다(9.3절). 위 CASCADE는 DB에서 직접 지울 때의 동작입니다. 백엔드는 새로 만든 뒤 게시하지 않았고 학습 기록도 없는 예전 생성만 지웁니다.
 
 ### 5.1 주요 칼럼
 
@@ -505,14 +506,14 @@ schema_migrations (PK name)
 | 미리보기, 작업자 화면 | 퀴즈 `prompt`, `choices`, 정답, `explanation` | quiz_questions.prompt, quiz_choices.label·is_correct, quiz_questions.explanation |
 | 작업자 화면 `pkg.js` | 게임 카드 | video_scenes.title (장면 제목을 카드로 사용) |
 | 작업자 화면 | 퀴즈·게임 점수 `score`, `total` | content_results |
-| 작업자 화면 `live-course.js` | 문항별 결과 `details`(정답 여부, 해설, 원문 위치) | 지금은 wisync_server.result_details. 옮기면 content_results.details (007) |
-| 미리보기·작업자 화면 | 장면 `start`, `end` | 지금은 wisync_server.generation_work.scene_times. 옮기면 video_scenes.start_seconds·end_seconds (007) |
+| 작업자 화면 `live-course.js` | 문항별 결과 `details`(정답 여부, 해설, 원문 위치) | content_results.details (007) |
+| 미리보기·작업자 화면 | 장면 `start`, `end` | video_scenes.start_seconds·end_seconds (007) |
 | 작업자 화면 | 퀴즈 `locator` | 같은 단계(`step_label`) 장면의 video_scenes.locator |
 | 게시 `publish.js` | 게시, 게시 내리기 | generations.published_at (매뉴얼당 하나) |
 | 학습 `learn.js` | 게시된 영상·퀴즈 목록(이름, 판) | generations(published_at 있음) + manuals.title, version_label |
 | 학습 결과 `results.js` | 이름, 사원 번호, 매뉴얼, 첫 점수, 최고 점수, 푼 횟수, 일시 | employees.name, employee_number, manuals.title·version_label, content_results(score, total, created_at) |
-| 내용 확인 `review.js` (승인) | 승인한 내용 | 지금은 wisync_server.approved_outlines. 옮기면 approved_outlines (007) |
-| 결과물 검수기록.csv | 일시, 관리자 ID, 동작, 단계, 제목, 항목, 전·후 값, 사유, 원문 위치 | 지금은 wisync_server.review_logs + user_accounts.admin_login_id. 옮기면 review_logs (007) |
+| 내용 확인 `review.js` (승인) | 승인한 내용 | approved_outlines (007) |
+| 결과물 검수기록.csv | 일시, 관리자 ID, 동작, 단계, 제목, 항목, 전·후 값, 사유, 원문 위치 | review_logs + user_accounts.admin_login_id (007) |
 | 첫 관리자 만들기 `setup.js` | 관리자 ID, 비밀번호 | user_accounts.admin_login_id (서버 창에 나온 한 번용 주소로만. 백엔드가 스키마 소유자 접속으로 `create-admin`과 같은 함수를 부름) |
 | 관리자 추가·넘기기 `admin.js` | 관리자 ID, 사유 | user_accounts(admin_login_id, status), account_admin_logs. 넘기기는 받을 관리자 ID 계정이 있고 그 계정이 새 비밀번호를 정한 뒤, 넘기는 관리자 계정을 정지(`disable`)함. 사원 계정은 관리자가 되지 않음 |
 | 서버 상태 `admin.js` | DB 버전, 응답 시간, DB 크기, 대기 작업 수 | `current_setting('server_version')`, `pg_database_size`, manuals·generations 상태 수 (앱 권한으로 충분) |
@@ -521,6 +522,8 @@ schema_migrations (PK name)
 | 직원 관리 | 명단 반입, 정지·해제, 비밀번호 초기화, 퇴사, 퇴사 취소 | 운영자 권한(SET LOCAL ROLE wisync_directory_operator)으로 employees·user_accounts. 퇴사 취소는 재직 상태만 되돌리고 계정은 정지 그대로(4.1절) |
 | 회원 관리 | 처리 기록(일시, 처리한 사람, 한 일, 대상, 사유) | account_admin_logs |
 | 변환 작업 현황 | 작업 이름, 회원, 올린 때, 상태, 실패 이유 | manuals + generations |
+| 작업 삭제 | 지운 때, 지운 관리자 | `wisync_server.manual_work.deleted_at`, `deleted_by` (wisync에는 없음, 9.3절) |
+| 작업자 화면 (영상 끝까지 봐야 퀴즈) | 영상을 연 때, 끝까지 본 때 | `wisync_server.video_views` (wisync에는 없음, 9.3절) |
 
 생성 상태 대응(백엔드가 화면에 보내는 `status` ← PostgreSQL):
 
@@ -537,7 +540,8 @@ schema_migrations (PK name)
 DB에 저장하지 않는 것:
 - 이메일, 이메일 인증, 알림 메일 설정, 약관 동의, 업로드 권한 확인
 - 학습 결과 CSV 파일 불러오기(브라우저에서만 처리), 서버 상태 화면의 값
-- 백엔드 내부 처리 값: 원본에서 읽은 글(`sections`), 예시 자료 표시(`mode`) — 백엔드가 `wisync_server.manual_work`에 둠. 보류 단계는 승인 내용에서 계산
+- 백엔드 내부 처리 값: 원본에서 읽은 글(`sections`), 예시 자료 표시(`mode`), 작업 삭제 표시(`deleted_at`, `deleted_by`) — 백엔드가 `wisync_server.manual_work`에 둠. 새 자료로 바뀜(`replaced`)은 `wisync_server.generation_work`, 영상 시청은 `wisync_server.video_views`. 보류 단계는 승인 내용에서 계산
+- 로그인 실패 횟수(5번 틀리면 잠시 막음): 백엔드 메모리에만 둠. 서버를 다시 켜면 사라짐
 
 ## 7. 신입 사원 번호 등록과 회원가입
 
@@ -620,7 +624,7 @@ DB에 저장하지 않는 것:
   - `ready`와 `failed`일 때는 `finished_at`을 꼭 넣어야 합니다.
   - 게시하면 `published_at`을 넣습니다(`ready`일 때만 가능). 매뉴얼당 게시본은 하나이고, 교체는 한 트랜잭션 안에서 합니다(3.5절 끝).
   - 생성을 만들 때 `manual_revision`에 승인 내용의 `revision`을 넣습니다(빠지면 0 = 모름).
-- 점수(`content_results`)는 퀴즈와 미니게임만 저장합니다. 문항별 결과는 `details`(목록)에 넣습니다. 시청 기록은 저장하지 않습니다.
+- 점수(`content_results`)는 퀴즈와 미니게임만 저장합니다. 문항별 결과는 `details`(목록)에 넣습니다. wisync에는 시청 기록을 두지 않습니다. 백엔드는 영상을 끝까지 본 뒤에만 퀴즈를 받으려고 `wisync_server.video_views`에 연 때와 본 때를 둡니다(9.3절, 2026-12-24 owner 결정으로 인정).
 
 예시(가짜 값):
 
@@ -652,7 +656,7 @@ UPDATE wisync.generations SET status='ready', finished_at=now() WHERE generation
 
 ### 9.2 승인 내용과 검토 기록 (007)
 
-내용 확인을 저장할 때 서버는 한 트랜잭션에서 다음을 합니다(현재 백엔드 `back-end/reviews.py`와 같은 순서. 지금 백엔드는 2·3번을 `wisync_server`의 같은 이름 표에 씁니다).
+내용 확인을 저장할 때 서버는 한 트랜잭션에서 다음을 합니다(현재 백엔드 `back-end/reviews.py`와 같은 순서. 2026-12-24 PR #41부터 백엔드도 2·3번을 이 wisync 표에 씁니다).
 
 1. 9.1처럼 `revision`을 올립니다.
 2. 승인일 때만 `approved_outlines`에 올라간 번호와 outline을 넣습니다. 영상·퀴즈는 이 내용으로 만들고, 생성의 `manual_revision`에도 같은 번호를 넣습니다.
@@ -669,25 +673,37 @@ VALUES (1, 4, 2, '수정', 2, '가짜 단계', '설명', '옛 값', '새 값'),
        (1, 4, 2, '승인', NULL, '', '', '', '');
 ```
 
-- 승인 내용과 검토 기록은 고치거나 지우지 않습니다(앱 역할은 SELECT·INSERT만). 작업(매뉴얼)을 지우면 함께 지워집니다.
+- 승인 내용과 검토 기록은 고치거나 지우지 않습니다(앱 역할은 SELECT·INSERT만. 백엔드도 UPDATE·DELETE를 하지 않음). 매뉴얼 행을 지우면 함께 지워지지만, 지금 백엔드의 작업 삭제는 행을 지우지 않으므로 남습니다(5장).
 - 검토 기록을 남긴 계정은 지울 수 없습니다. 계정은 이용 정지로 처리합니다.
 - `action`은 정해진 여섯 낱말만 받습니다. 백엔드가 낱말을 바꾸면 새 마이그레이션이 필요합니다.
 
-### 9.3 백엔드의 `wisync_server` 표와 옮길 자리
+### 9.3 백엔드의 `wisync_server` 표 (2026-12-24 PR #41 기준)
 
-백엔드(`back-end/tables.sql`, 다른 팀원 담당)는 켤 때 `wisync_server` 스키마에 아래 표를 만들고, wisync에 같은 자리가 생기면 옮긴다고 적어 두었습니다. 007은 자리만 만들고 **값은 옮기지 않습니다**(백엔드가 계속 `wisync_server`에 쓰는 동안 옮기면 두 곳의 값이 달라지기 때문). 옮기는 SQL과 쓰는 곳 변경은 백엔드 담당이 한 번에 합니다.
+백엔드(`back-end/tables.sql`, 다른 팀원 담당)는 켤 때 `wisync_server` 스키마를 만들고, wisync에 자리가 없는 값만 둡니다. 예전에 `wisync_server`에 두던 값은 PR #41(`854a71f`)부터 007의 자리로 옮겨 직접 씁니다.
 
-**상태(2026-12-24 owner 결정): 백엔드 담당에게 옮기기를 요청함. 옮기기 전까지 007의 새 자리(`approved_outlines`, `review_logs`, `manual_revision`, `start_seconds`·`end_seconds`, `details`)는 비어 있습니다(`manual_revision`은 0, `details`는 `[]`).**
+**상태(2026-12-24 확인): 옮기기 끝남.** `tables.sql`은 켤 때 예전 표·칼럼이 남아 있으면 한 번만 wisync로 복사하고 예전 것을 지웁니다(한 묶음이라 하나라도 못 옮기면 아무것도 지우지 않음). 이미 옮겼으면 아무것도 하지 않습니다. wisync에 표나 칼럼을 새로 만들지는 않습니다. 임시 PostgreSQL 19에서 예전 모양의 값을 넣고 켜 보니 다섯 가지 모두 옮겨졌고, 두 번째로 켜도 그대로였습니다.
 
-| `wisync_server` (지금) | `wisync` (007의 자리) | 옮길 때 |
+| 예전 `wisync_server` 자리 | 지금 쓰는 자리 |
+| --- | --- |
+| `approved_outlines` | `wisync.approved_outlines` (예전 표는 지움) |
+| `review_logs` | `wisync.review_logs` (`review_log_id` 순서대로 복사, 새 번호. 예전 표는 지움) |
+| `generation_work.revision` | `wisync.generations.manual_revision` (예전 칼럼은 지움) |
+| `generation_work.scene_times` (`{"장면 번호": [시작, 끝]}`) | `wisync.video_scenes.start_seconds`, `end_seconds` (예전 칼럼은 지움) |
+| `result_details` | `wisync.content_results.details` (예전 표는 지움) |
+
+지금 `wisync_server`에 남는 표(앱 역할은 SELECT·INSERT·UPDATE·DELETE, `tables.sql`이 줌):
+
+| 표 | 칼럼 | 쓰는 곳 |
 | --- | --- | --- |
-| `approved_outlines(manual_id, revision, outline, created_at)` | `approved_outlines` 같은 칼럼 | 그대로 복사. `revision`은 1 이상이어야 함 |
-| `review_logs(… action, step, title, …)` | `review_logs` 같은 칼럼 | `review_log_id`는 새로 매김(`OVERRIDING` 없이 나머지 칼럼만 복사). `action`은 여섯 낱말만 |
-| `generation_work.revision` | `generations.manual_revision` | `UPDATE … FROM` |
-| `generation_work.scene_times` (`{"장면 번호": [시작, 끝]}`) | `video_scenes.start_seconds`, `end_seconds` | 장면 번호로 맞춰 넣음 |
-| `result_details.details` | `content_results.details` | `UPDATE … FROM` |
-| `generation_work.replaced` | 두지 않음(owner 결정) | `wisync_server`에 그대로 |
-| `manual_work.mode`, `sections` | 두지 않음(백엔드 내부 값) | `wisync_server`에 그대로 |
+| `manual_work` | `manual_id`(PK, FK manuals CASCADE), `mode`(llm·sample), `sections`(원문 글), `deleted_at`, `deleted_by`(FK user_accounts RESTRICT) | 변환, 내용 확인 대조, 작업 삭제(행은 지우지 않고 표시만) |
+| `generation_work` | `generation_id`(PK, FK generations CASCADE), `replaced` | 새 게시본에 밀린 자료 표시(owner 결정으로 wisync에 두지 않음) |
+| `video_views` | `account_id`(FK user_accounts CASCADE), `generation_id`(FK generations CASCADE), `opened_at`, `watched_at`, PK 두 칼럼 | 영상을 끝까지 본 뒤에만 퀴즈 제출 |
+
+주의:
+- 예전 값이 007 제약에 맞지 않으면(예: 여섯 낱말이 아닌 검토 동작, 끝이 시작보다 앞선 장면 시간) 켤 때 `tables.sql`이 CHECK 위반으로 멈추고 아무것도 옮기지 않습니다(임시 DB에서 확인). 서버도 켜지지 않으므로 백엔드 담당과 값을 고친 뒤 다시 켭니다(12장).
+- 운영 DB는 2.3절 결정대로 `WISYNC_MIGRATION_DATABASE_URL`을 비워 두므로 `tables.sql`도 자동으로 실행되지 않습니다. 그러면 `wisync_server` 표(새 `video_views`, `deleted_at` 칼럼 포함)가 만들어지지 않거나 예전 모양으로 남아 백엔드가 동작하지 않습니다. 운영 DB에서는 백업(11장)과 승인 뒤 3.1절 `migrate`·권한 파일 다음에 스키마 소유자로 `back-end/tables.sql`을 실행해야 합니다(실행 절차는 다른 팀원 담당, 확인 필요).
+- 결정(2026-12-24 owner): 작업 삭제 표시(`deleted_at`, `deleted_by`)는 `wisync_server.manual_work`에 그대로 두고 wisync로 옮기지 않습니다.
+- 결정(2026-12-24 owner): 영상 시청 기록(`video_views`)은 퀴즈 조건 확인용으로 `wisync_server`에 두는 것을 인정합니다(설계 0장 4번 수정).
 
 ## 10. 관리자 ID 생성 절차
 
@@ -785,3 +801,4 @@ DB에는 파일 경로만 있으므로 **DB와 `WISYNC_CONTENT_DIR` 폴더를 �
 | `sync_training` 실행 실패(`account_roles` 없음, `Back_end` 없음) | 004 이후 실행할 수 없는 도구 | 실행하지 않음. 정리 여부 미정 |
 | 파일 경로 CHECK 위반 | 절대 경로나 `..` | 기준 폴더부터의 상대 경로로 저장 |
 | 004 되돌리기 중 `cannot drop desired object(s) because other objects depend on them` | 백엔드의 `wisync_server` 표가 wisync 표를 참조 | 아무것도 바뀌지 않음. 백엔드 담당과 `wisync_server`를 백업·정리한 뒤 실행 |
+| 백엔드를 켤 때 `review_logs_action_check`, `video_scenes_seconds_check` 등 CHECK 위반으로 멈춤 | `tables.sql`이 예전 `wisync_server` 값을 옮기다 007 제약에 걸림 | 아무것도 옮기거나 지우지 않음. 백엔드 담당과 맞지 않는 값을 확인해 고친 뒤 다시 켬(9.3절) |

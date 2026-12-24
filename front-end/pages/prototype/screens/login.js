@@ -8,7 +8,7 @@ Pages['/login'] = {
         ${themeToggle('float')}
         <form class="login-box" id="form">
           <div class="login-title">${BRAND_LOGO}</div>
-          <div class="sub center">매뉴얼을 교육 콘텐츠로 바꿔 드려요</div>
+          <div class="sub center">매뉴얼로 교육영상과 퀴즈를 만들어요</div>
           ${loginNote ? `<div class="notice green small" role="status">${esc(loginNote)}</div>` : ''}
           ${justJoined ? `<div class="notice green small" role="status" id="joined">${esc(justJoined.name)} 님, 가입했어요. 비밀번호를 넣고 로그인해 주세요.</div>` : ''}
           <label>사원 번호 또는 관리자 ID<input id="number" placeholder="예: 00012" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="64" value="${esc(justJoined?.number || '')}" autofocus /></label>
@@ -21,7 +21,7 @@ Pages['/login'] = {
           <div class="error" id="error" role="alert"></div>
           <button class="btn primary big" id="submit" disabled>로그인</button>
           <div class="center small login-links"><a href="#/pwfind">비밀번호를 잊었나요?</a> · 처음이신가요? <a href="#/signup"><b>회원가입</b></a></div>
-          ${LIVE ? '' : '<p class="hint">시제품 계정: 관리자 admin, 작업자 00012, 정지된 직원 00015. 비밀번호는 아무거나 돼요. x는 실패 예시, xxxxx는 여러 번 틀려 잠시 막힌 예시예요.</p>'}
+          ${LIVE ? '' : '<p class="hint">시제품 계정: 관리자 admin, 직원 00012, 정지된 직원 00015. 비밀번호는 아무거나 돼요. x는 실패 예시, xxxxx는 여러 번 틀려 잠시 막힌 예시예요.</p>'}
         </form>
       </main>`
   },
@@ -60,7 +60,8 @@ Pages['/login'] = {
 }
 
 // 로그인 화면으로 보내면서 한 번 보여 줄 말
-let loginNote = ''
+let loginNote = sessionStorage.getItem('login-note') || ''
+sessionStorage.removeItem('login-note')
 
 // 방금 가입한 사람 { number, name }. 로그인 화면에 번호를 채워 준다
 let justJoined = null

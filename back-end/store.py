@@ -17,6 +17,7 @@ from psycopg_pool import ConnectionPool
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path += [str(ROOT), str(ROOT / 'ai')]  # database.… 과 ai.… 를 찾기 위해
+import check_db  # noqa: E402
 from database.db.directory.postgres import DirectoryError, connect, migrate  # noqa: E402
 
 DATA = Path(os.environ.get('WISYNC_DATA_DIR') or Path.home() / 'WI-Sync')
@@ -26,7 +27,7 @@ for _folder in ('manuals', 'videos'):
 LEFTOVERS = DATA / 'files-to-delete.txt'
 BUSY, FULL = 80, 95  # 저장 공간이 이만큼(%) 차면 서버 상태에 표시하고, 새 업로드를 막는다
 
-OWNER_URL = 'WISYNC_MIGRATION_DATABASE_URL'  # 표를 만들고 첫 관리자를 넣을 때만 쓰는 접속
+OWNER_URL = check_db.OWNER_URL  # 표를 만들고 관리자를 넣을 때만 쓰는 접속. 운영 데이터베이스에서는 비워 둔다
 GRANTS = ROOT / 'database' / 'migrations' / 'postgresql' / 'grants'
 
 
@@ -38,6 +39,10 @@ def prepare():
             if names and '004' not in names:
                 # 004는 예전 계정을 지운다. 쓰던 데이터베이스는 사람이 백업하고 직접 적용해야 한다
                 raise DirectoryError('쓰던 데이터베이스예요. database/docs/manual의 3장대로 백업하고 적용한 뒤 다시 켜 주세요.')
+        if problems := check_db.old_values(db):
+            raise DirectoryError('\n'.join(['예전 값이 새 규칙에 맞지 않아 옮기지 않았어요. 바꾼 것은 없어요. 아래 값을 고친 뒤 다시 켜 주세요. '
+                                            '고치는 법: front-end/README.md의 "운영 데이터베이스에 반영하기"', *(f'- {one}' for one in problems[:20]),
+                                            *([f'- 그 밖에 {len(problems) - 20}개'] if len(problems) > 20 else [])]))
         migrate(db)
         db.commit()
         db.autocommit = True
@@ -53,6 +58,12 @@ if not os.environ.get('DATABASE_URL'):
 pool = ConnectionPool(os.environ['DATABASE_URL'], min_size=2, max_size=12, timeout=10, open=False,
                       check=ConnectionPool.check_connection, kwargs={'row_factory': dict_row})
 pool.open(wait=True, timeout=15)
+with pool.connection() as _db:
+    _problems = check_db.not_ready(_db)
+if _problems:
+    pool.close()
+    raise DirectoryError('\n'.join(['데이터베이스에 서버가 쓸 표나 권한이 없어요. 서버 담당자가 front-end/README.md의 '
+                                    '"운영 데이터베이스에 반영하기"대로 반영한 뒤 다시 켜 주세요.', *(f'- {one}' for one in _problems)]))
 
 
 @contextmanager

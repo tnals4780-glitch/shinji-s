@@ -1,5 +1,5 @@
-// CVT_HOME_01 변환 작업 홈
-// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (LLM 담당의 기능이 연결되기 전에는 "LLM 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
+// CVT_HOME_01 매뉴얼 변환 홈
+// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (LLM 담당의 기능이 연결되기 전에는 "AI 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
 // 관리자만 연다. 올린 매뉴얼과 만든 자료는 관리자가 지울 때까지 남는다. 게시한 작업은 "게시 내리기"로 학습 메뉴에서 뺄 수 있다.
 // 작업마다 "삭제" 버튼 → 확인 창 → 목록과 학습 메뉴에서 뺀다.
 // 서버에 연결하면(LIVE) GET /api/manuals 목록을 보여 주고, 삭제는 DELETE /api/manuals/{id}. 서버는 화면에서만 빼고 학습 기록과 자료는 남긴다.
@@ -20,7 +20,7 @@ const pickBox = (id, name, on) => `<label class="pick" title="선택"><input typ
 const DOING = ['진행 중', 'blue'], CHECK = ['확인 필요', 'yellow'], DONE = ['완료', 'green'], FAILED = ['실패', 'red']
 const SHOWN = {
   waiting: DOING, converting: DOING, making: DOING,
-  llm_wait: ['LLM 연결 대기', 'gray'],
+  llm_wait: ['AI 연결 대기', 'gray'],
   review: CHECK, preview: CHECK, draft: CHECK, needs_review: CHECK,
   ready: DONE, published: DONE, downloaded: DONE, approved: DONE,
   failed: FAILED, makefail: FAILED, unreadable: FAILED,
@@ -41,7 +41,7 @@ const jobRow = (j) => {
 }
 const jobList = (rows) => `<ul class="job-list">${rows.map(jobRow).join('')}</ul>`
 Pages['/home'] = {
-  title: '변환 작업',
+  title: '매뉴얼 변환',
   render() {
     // 상태별로 이어서 갈 화면과 버튼 (변환 중에는 이어서 갈 화면이 없다)
     const next = { failed: '/upload', makefail: '/home', review: '/review', preview: '/preview', ready: '/publish', published: '/learn/video' }
@@ -60,8 +60,8 @@ Pages['/home'] = {
       <main class="page">
         <div class="title-row">
           <div>
-            <h1>변환 작업</h1>
-            <p class="sub">작업지침서 PDF로 교육 ${MADE_ITEMS}를 만들고, 게시하면 학습 메뉴에서 볼 수 있어요.</p>
+            <h1>매뉴얼 변환</h1>
+            <p class="sub">매뉴얼 PDF로 교육영상과 퀴즈를 만들고, 게시하면 학습 메뉴에서 볼 수 있어요.</p>
           </div>
           <a href="#/upload" class="btn primary big">+ 새 매뉴얼 변환</a>
         </div>
@@ -74,17 +74,17 @@ Pages['/home'] = {
       ${homeState.bulkAsk ? `
       <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="delTitle">
         <div class="modal">
-          <h2 id="delTitle">선택한 ${homeState.bulkAsk.length}개 작업을 삭제할까요?</h2>
+          <h2 id="delTitle">선택한 매뉴얼 ${homeState.bulkAsk.length}개를 삭제할까요?</h2>
           <ul class="bulk-names">${homeState.bulkAsk.map((m) => `<li><strong>${esc(m.name)}</strong> <span class="muted">(${esc(m.rev)})</span></li>`).join('')}</ul>
-          <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중인 작업은 지우지 못하고 남아요. 지운 작업은 화면에서 되살릴 수 없어요.' : '처리 중인 작업은 멈추고, 올린 PDF와 만든 자료(' + MADE_ITEMS + ')를 서버에서 바로 지워요. 게시한 자료는 학습 메뉴에서도 사라져요. 지운 뒤에는 되돌릴 수 없어요.'}</p>
+          <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중인 매뉴얼은 지우지 못하고 남아요. 지운 매뉴얼은 화면에서 되살릴 수 없어요.' : '처리 중인 매뉴얼은 멈추고, 올린 PDF와 만든 자료(' + MADE_ITEMS + ')를 서버에서 바로 지워요. 게시한 자료는 학습 메뉴에서도 사라져요. 지운 뒤에는 되돌릴 수 없어요.'}</p>
           <div class="modal-btns"><button class="btn" id="delCancel">취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : `${homeState.bulkAsk.length}개 삭제`}</button></div>
         </div>
       </div>` : ask ? `
       <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="delTitle">
         <div class="modal">
-          <h2 id="delTitle">이 작업을 삭제할까요?</h2>
+          <h2 id="delTitle">이 매뉴얼을 삭제할까요?</h2>
           <p><strong>${esc(ask.name)}</strong> (${esc(ask.rev)})</p>
-          <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중이면 끝난 뒤에 지울 수 있어요. 지운 작업은 화면에서 되살릴 수 없어요.' : `${['converting', 'waiting', 'making'].includes(ask.status) ? '처리를 멈추고 ' : ''}올린 PDF와 만든 자료(${MADE_ITEMS})를 서버에서 바로 지워요.${ask.status === 'published' ? ' 학습 메뉴에서도 사라져요.' : ''} 지운 뒤에는 되돌릴 수 없어요.`}</p>
+          <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중이면 끝난 뒤에 지울 수 있어요. 지운 매뉴얼은 화면에서 되살릴 수 없어요.' : `${['converting', 'waiting', 'making'].includes(ask.status) ? '처리를 멈추고 ' : ''}올린 PDF와 만든 자료(${MADE_ITEMS})를 서버에서 바로 지워요.${ask.status === 'published' ? ' 학습 메뉴에서도 사라져요.' : ''} 지운 뒤에는 되돌릴 수 없어요.`}</p>
           <div class="modal-btns"><button class="btn" id="delCancel">취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : '삭제'}</button></div>
         </div>
       </div>` : ''}`
@@ -145,7 +145,7 @@ Pages['/home'] = {
       if (!LIVE) {
         list.forEach((m) => homeState.deleted.push(m.id))
         homeState.selected = []; homeState.bulkAsk = null; homeState.error = ''
-        homeState.done = `${list.length}개 작업을 삭제했어요.`; rerender(); return
+        homeState.done = `매뉴얼 ${list.length}개를 삭제했어요.`; rerender(); return
       }
       homeState.busy = true; rerender()
       const fails = []; let gone = 0
@@ -157,8 +157,8 @@ Pages['/home'] = {
         } catch (err) { fails.push({ ...m, why: err.message }) }
       }
       homeState.selected = fails.map((f) => f.id)
-      homeState.done = gone ? `${gone}개 작업을 삭제했어요.` : ''
-      homeState.error = fails.length ? `${fails.length}개는 지우지 못했어요. 지우지 못한 작업은 체크가 남아 있어요. ${fails.map((f) => `"${f.name}": ${f.why}`).join(' / ')}` : ''
+      homeState.done = gone ? `매뉴얼 ${gone}개를 삭제했어요.` : ''
+      homeState.error = fails.length ? `${fails.length}개는 지우지 못했어요. 지우지 못한 매뉴얼은 체크가 남아 있어요. ${fails.map((f) => `"${f.name}": ${f.why}`).join(' / ')}` : ''
       homeState.busy = false; homeState.bulkAsk = null; rerender()
     }
     else if (ok && LIVE) ok.onclick = async () => {
@@ -167,7 +167,7 @@ Pages['/home'] = {
       try {
         await Api.removeManual(m.id)
         if (Store.job && Store.job.id === m.id) Store.job = null
-        homeState.done = `"${esc(m.name)}" 작업을 삭제했어요.`; homeState.error = ''
+        homeState.done = `매뉴얼을 삭제했어요: ${esc(m.name)}`; homeState.error = ''
       } catch (err) {
         homeState.error = err.message
       }
@@ -175,7 +175,7 @@ Pages['/home'] = {
     }
     else if (ok) ok.onclick = () => {
       const j = SAMPLE_JOBS.find((x) => x.id === homeState.asking)
-      homeState.deleted.push(j.id); homeState.asking = null; homeState.done = `"${j.name}" 작업을 삭제했어요.`; rerender()
+      homeState.deleted.push(j.id); homeState.asking = null; homeState.done = `매뉴얼을 삭제했어요: ${j.name}`; rerender()
     }
     if (!LIVE) return
     // 실제 목록: GET /api/manuals
@@ -199,10 +199,10 @@ Pages['/home'] = {
       if (!document.body.contains(box)) return
       if (rows.some((m) => MANUAL_STATUS[m.status]?.wait || made(m).last?.status === 'generating')) homeTimer = setTimeout(load, 5000)
       // 화면은 "지울 때까지 남는다"인데 서버는 아직 7일 뒤 지울 수 있어서 숨기지 않고 알린다
-      document.getElementById('serverNote').innerHTML = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>서버의 7일 자동 삭제가 켜져 있어요.</b> 자료를 계속 두려면 서버 설정 WISYNC_AUTO_DELETE를 0으로 바꿔 주세요.</div>' : ''
+      document.getElementById('serverNote').innerHTML = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>올린 지 7일이 지나면 자동으로 지우게 되어 있어요.</b> 계속 두려면 서버 담당자에게 WISYNC_AUTO_DELETE를 0으로 바꿔 달라고 해 주세요.</div>' : ''
       const note = document.getElementById('serverNote')
       if (llm && !llm.connected && !note.innerHTML) {
-        note.innerHTML = `<div class="notice blue small" id="llmNote"><b>LLM 연결 대기 중이에요.</b> 올린 PDF는 저장되고, LLM 담당의 기능이 연결되면 이어서 정리해요.
+        note.innerHTML = `<div class="notice blue small" id="llmNote"><b>AI 연결 대기 중이에요.</b> 올린 PDF는 저장해 두고, AI가 연결되면 이어서 정리해요.
           ${llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
         const add = document.getElementById('addSample')
         if (add) add.onclick = async () => {
