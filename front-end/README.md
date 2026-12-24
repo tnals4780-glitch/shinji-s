@@ -66,15 +66,15 @@
 
 **내 PC에서 켜기.** [PostgreSQL 17 윈도우용 zip](https://www.enterprisedb.com/download-postgresql-binaries)을 받아 안에 있는 `pgsql` 폴더를 자료 폴더의 `postgres`로 옮기고 서버를 켭니다. 데이터베이스는 서버가 처음 켜질 때 만들고, 서버와 함께 켜고 끕니다. 다른 PC에서는 접속할 수 없습니다.
 
-**회사의 PostgreSQL 쓰기.** `database/docs/manual`의 2.2절대로 역할과 데이터베이스를 만든 뒤 아래 권한을 한 줄 더 줍니다. 서버가 직원 명단을 다룰 때만 골라 쓰는 권한입니다. 그다음 `back-end/.env.example`을 자료 폴더에 `.env`로 복사해 접속 주소 두 개를 적습니다.
+**회사의 PostgreSQL 쓰기.** `database/docs/manual`의 2.2절대로 역할과 데이터베이스를 만든 뒤 아래 권한을 한 줄 더 줍니다. 서버가 직원 명단을 다룰 때만 골라 쓰는 권한입니다. 그다음 `back-end/.env.example`을 자료 폴더에 `.env`로 복사해 `DATABASE_URL`을 적습니다. 개발·시험용이면 `WISYNC_MIGRATION_DATABASE_URL`도 적어 표를 저절로 맞추게 하고, 운영용이면 비워 두고 아래 "운영 데이터베이스에 반영하기"를 따릅니다.
 
 ```sql
 GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE, SET TRUE;
 ```
 
-**첫 관리자.** 관리자가 없으면 서버 창에 "첫 관리자 만들기" 주소가 나옵니다. 그 주소에서 관리자 ID와 비밀번호를 정합니다.
+**첫 관리자.** 관리자가 없으면 서버 창에 "첫 관리자 만들기" 주소가 나옵니다. 그 주소에서 관리자 ID와 비밀번호를 정합니다. 운영 데이터베이스에서는 `create-admin` 명령으로 만듭니다.
 
-**담당자가 바뀔 때.** 직원 관리에서 "관리자 추가"로 새 담당자의 계정을 만들고, 새 담당자가 로그인해 비밀번호를 정하면 내 계정 줄의 "넘기기"를 누릅니다. 내 계정은 정지되고 매뉴얼과 결과는 그대로 남습니다. 관리자 추가에는 `WISYNC_MIGRATION_DATABASE_URL`이 필요합니다.
+**담당자가 바뀔 때.** 직원 관리에서 "관리자 추가"로 새 담당자의 계정을 만들고, 새 담당자가 로그인해 비밀번호를 정하면 내 계정 줄의 "넘기기"를 누릅니다. 내 계정은 정지되고 매뉴얼과 결과는 그대로 남습니다. 화면의 "관리자 추가"는 `WISYNC_MIGRATION_DATABASE_URL`이 있을 때만 됩니다. 운영 데이터베이스에서는 서버 담당자가 `create-admin` 명령으로 새 담당자의 계정을 만듭니다. "넘기기"는 어디서나 됩니다.
 
 **같은 와이파이의 PC와 휴대폰에서 접속하기.** 자료 폴더의 `.env`에 `WISYNC_HOST=0.0.0.0`을 적고 서버를 다시 켭니다. 서버 창과 서버 상태 화면에 접속 주소가 나옵니다. 처음 켤 때 윈도우가 Python의 접속을 허용할지 물으면 허용합니다. 데이터베이스는 이때도 서버 PC에서만 열립니다. 주소가 `http`라서 비밀번호가 암호화되지 않습니다. 믿을 수 있는 와이파이에서 시험할 때만 쓰고, 회사에 설치할 때는 HTTPS를 앞에 두세요.
 
@@ -85,6 +85,73 @@ $data = "자료 폴더"
 $env:PGPASSWORD = Get-Content "$data\postgres-password.txt"
 $env:DATABASE_URL = "host=127.0.0.1 port=$((Get-Content "$data\postgres-data\postmaster.pid")[3]) dbname=wisync user=wisync_owner"
 & "$data\venv\Scripts\python.exe" -B -m database.db.directory.cli reset-password 관리자ID
+```
+
+### 운영 데이터베이스에 반영하기
+
+운영 데이터베이스에서는 앱 서버의 `WISYNC_MIGRATION_DATABASE_URL`을 비워 둡니다(`database/docs/manual` 2.3절). 그러면 서버가 표를 만들거나 바꾸지 않으므로, 처음 설치할 때와 새 판으로 바꿀 때 아래 순서를 사람이 직접 합니다. 표나 권한이 모자란 채로 켜면 서버는 켜지지 않고 무엇이 없는지 창에 알려 줍니다.
+
+명령은 저장소 최상위 폴더에서, `database/docs/manual` 2.2절의 `.venv`로 실행합니다. 접속 주소는 예시입니다. 비밀번호는 `pgpass.conf`에 둡니다.
+
+```powershell
+$env:WISYNC_MIGRATION_DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_owner'
+$env:PGCLIENTENCODING = 'UTF8'
+```
+
+1. **미리 점검합니다.** 읽기만 하므로 서버를 켜 둔 채 해도 됩니다. 문제가 나오면 아래 "예전 값에 문제가 있을 때"대로 정하고, 고치는 것은 3번 백업 뒤에 합니다. 매뉴얼 3.4절의 확인도 함께 합니다.
+
+   ```powershell
+   .\.venv\Scripts\python.exe -B back-end/check_db.py before
+   ```
+
+   예상 결과: `예전 값이 모두 새 규칙에 맞아요. 반영해도 돼요.`
+
+2. **서버와 예약 작업을 멈춥니다.**
+3. **백업합니다.** 매뉴얼 11.1절대로 하되, 서버의 표가 있는 `wisync_server`도 함께 넣습니다. 처음 설치라 아직 표가 없으면 건너뜁니다. 파일 폴더도 같은 때에 복사합니다.
+
+   ```powershell
+   pg_dump -Fc -n wisync -n wisync_server -d wisync -U wisync_owner -f E:\backup\wisync_20261224.dump
+   ```
+
+4. **승인을 받습니다.** 1번의 결과, 백업 파일의 위치, 적용할 번호를 적어 책임자에게 승인을 받습니다. 1번에서 문제가 있었으면 이때 값을 고치고 1번을 다시 합니다.
+5. **구조와 권한을 반영합니다.** 매뉴얼 3.1절의 3번(`migrate`)과 4번(권한 파일 세 개)을 합니다.
+6. **서버의 표를 반영합니다.** `-1`은 전부 되거나 전부 취소되게 합니다. 예전 값도 이때 `wisync`로 옮깁니다. 이미 옮겼으면 그대로 두므로 다시 실행해도 됩니다.
+
+   ```powershell
+   psql -1 -v ON_ERROR_STOP=1 -d wisync -U wisync_owner -f back-end/tables.sql
+   ```
+
+7. **확인합니다.**
+
+   ```powershell
+   .\.venv\Scripts\python.exe -B back-end/check_db.py after
+   ```
+
+   예상 결과: `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`
+
+8. **관리자를 만듭니다(처음 설치일 때).** 화면의 "첫 관리자 만들기"와 "관리자 추가"는 이 설정에서 쓸 수 없습니다. 나중에 관리자를 추가할 때도 같은 명령을 씁니다. 비밀번호를 두 번 입력하고, 그 관리자가 처음 로그인할 때 새 비밀번호를 정합니다.
+
+   ```powershell
+   .\.venv\Scripts\python.exe -B -m database.db.directory.cli create-admin 관리자ID
+   ```
+
+9. **새 창에서 서버를 켭니다.** 위에서 접속 주소를 넣은 창에서 켜면 서버가 그 주소를 물려받아 자동 반영이 켜집니다. 자료 폴더의 `.env`에는 `DATABASE_URL`(앱 계정)만 적고 `WISYNC_MIGRATION_DATABASE_URL`은 비워 둡니다.
+
+5~7번에서 멈추면 서버를 켜지 말고 창의 글을 백엔드 담당과 데이터베이스 담당에게 보냅니다. 5번의 `migrate`와 6번은 각각 한 묶음이라 실패한 쪽은 아무것도 바뀌지 않습니다. 6번까지 끝난 뒤 예전으로 돌아가려면 3번의 백업으로 복구합니다. 이때 `wisync_server`도 `wisync`와 함께 이름을 바꿔 두고 복원합니다(매뉴얼 11.2절).
+
+**예전 값에 문제가 있을 때.** 점검은 어느 표의 몇 번 값이 왜 안 되는지 알려 줍니다. 기록을 바꾸는 일이므로 백업한 뒤, 승인받은 값으로 스키마 소유자가 고칩니다. 줄을 지우지는 않습니다.
+
+| 알려 주는 문제 | 고치는 법 |
+| --- | --- |
+| 동작 이름이 정해진 낱말이 아님 | 뜻이 같은 낱말로 바꿉니다. 쓸 수 있는 낱말: 단계 추가, 수정, 확인, 보류, 원문과 다른 값 확정, 승인 |
+| 장면 시각이 맞지 않음 | 맞는 시각을 알면 그 값으로 바꿉니다. 모르면 그 장면의 시각만 비웁니다. 영상은 그대로 볼 수 있고, 미리보기에서 그 장면으로 바로 가는 것만 안 됩니다 |
+| 게시본이 둘 이상 | 매뉴얼 3.5절대로 하나만 남깁니다 |
+| 저장 번호나 단계 번호가 맞지 않음, 같은 번호가 이미 있음 | 백엔드 담당에게 알립니다 |
+
+```sql
+UPDATE wisync_server.review_logs SET action = '수정' WHERE review_log_id = 12;
+UPDATE wisync_server.generation_work SET scene_times = jsonb_set(scene_times, '{3}', '[12.5, 20.0]') WHERE generation_id = 7;  -- 맞는 시각을 알 때
+UPDATE wisync_server.generation_work SET scene_times = scene_times - '3' WHERE generation_id = 7;                             -- 모를 때
 ```
 
 ### 원문과 다른 값, 영상 시청, 매뉴얼 삭제

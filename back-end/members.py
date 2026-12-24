@@ -243,7 +243,7 @@ def act(form: Action, admin=Depends(admin_user)):
 def add_admin(form: NewAdmin, admin=Depends(admin_user)):
     """임시 비밀번호를 가진 관리자를 만든다. 관리자 ID는 표를 만드는 계정만 넣을 수 있어 그 접속을 쓴다."""
     if not os.environ.get(store.OWNER_URL):
-        raise HTTPException(503, f'이 서버에서는 관리자를 추가할 수 없어요. 서버 담당자에게 {store.OWNER_URL} 설정을 부탁해 주세요.')
+        raise HTTPException(503, '이 서버에서는 화면에서 관리자를 추가할 수 없어요. 서버 담당자에게 관리자 ID를 만들어 달라고 부탁해 주세요.')
     password = temporary_password()
     try:
         login = accounts.normalize_admin_login(form.admin_id)

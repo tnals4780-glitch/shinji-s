@@ -29,7 +29,8 @@ except Exception as err:
         local_db.stop()
     if type(err).__name__ != 'DirectoryError' and not isinstance(err, psycopg.Error):
         raise
-    raise SystemExit(f'데이터베이스를 준비하지 못했어요. 접속 주소와 권한을 확인해 주세요.\n{err}') from None
+    hint = ' 접속 주소와 권한을 확인해 주세요.' if isinstance(err, psycopg.Error) else ''
+    raise SystemExit(f'데이터베이스를 준비하지 못했어요.{hint}\n{err}') from None
 
 FRONTEND = Path(__file__).resolve().parents[1] / 'front-end'
 
@@ -105,6 +106,10 @@ if __name__ == '__main__':
     if auth.has_admin():
         opened = address
         print(f'\n접속 주소: {address}')
+    elif not os.environ.get(auth.store.OWNER_URL):
+        opened = address
+        print(f'\n접속 주소: {address}\n아직 관리자가 없어요. 서버 담당자가 create-admin 명령으로 만들어 주세요. '
+              '방법: front-end/README.md의 "운영 데이터베이스에 반영하기"')
     else:
         opened = f'{address}{auth.PAGE}?setup={auth.SETUP_CODE}#/setup'
         print(f'\n아직 관리자가 없어요. 아래 "첫 관리자 만들기" 주소를 여세요. (다른 사람에게 보내지 마세요)\n{opened}')
