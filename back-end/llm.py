@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from store import DATA, clean
 
+MAX_SECONDS = 999999  # 데이터베이스의 시각 칸이 담는 가장 큰 초
 SAMPLE = DATA / 'sample'  # manual.pdf, info.json, steps.json, content.json, video.mp4
 
 
@@ -47,7 +48,7 @@ class Outline(BaseModel):
 
 class Scene(BaseModel):
     no: int
-    start: float = Field(ge=0)
+    start: float
     end: float
 
 
@@ -62,7 +63,7 @@ class Question(BaseModel):
 class Content(BaseModel):
     scenes: list[Scene]
     quiz: list[Question] = Field(min_length=1, max_length=100)
-    seconds: float = Field(gt=0)
+    seconds: float = Field(ge=0.01, le=MAX_SECONDS)
 
 
 def load():
@@ -82,9 +83,11 @@ def load():
 module = load()
 
 
-def broken(why, step=None):
+def broken(why, step=None, say=''):
     """LLM 담당의 기능이 준 값이 'LLM 연결 형식'과 다르다. 자세한 까닭은 서버 창에만 남기고 화면에는 할 일을 알려 준다."""
     logging.error('LLM 결과의 형식이 맞지 않아요: %s', why)
+    if say:
+        return LlmError(say)
     if step:
         return LlmError(f'AI가 정리한 {step}단계에 빠지거나 잘못된 내용이 있어요. 매뉴얼을 다시 올려 주세요.')
     return LlmError('AI가 만든 내용에 빠지거나 잘못된 곳이 있어요. 다시 해도 안 되면 서버 담당자에게 알려 주세요.')
@@ -123,6 +126,10 @@ def content_of(manual, steps, video, progress, sample=False):
     numbers = [step['no'] for step in steps]
     if [scene['no'] for scene in result['scenes']] != numbers:
         raise broken('영상 장면이 승인한 단계와 달라요.')
+    for scene in result['scenes']:
+        if not 0 <= scene['start'] <= scene['end'] <= MAX_SECONDS:  # 데이터베이스의 규칙(007)과 같다
+            raise broken(f"{scene['no']}단계 장면의 시각이 맞지 않아요. start {scene['start']}, end {scene['end']}",
+                         say=f"AI가 만든 영상에서 {scene['no']}단계 장면의 시작과 끝 시각이 맞지 않아요. 다시 만들어 주세요. 계속 안 되면 서버 담당자에게 알려 주세요.")
     for number, one in enumerate(result['quiz'], 1):
         if one['correct'] >= len(one['choices']) or len(set(one['choices'])) < len(one['choices']) or one['step'] not in numbers \
                 or not all(text.strip() for text in (one['prompt'], *one['choices'])):
