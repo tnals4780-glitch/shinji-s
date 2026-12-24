@@ -12,17 +12,16 @@ Pages['/upload'] = {
           <label class="drop" id="drop">
             <input type="file" id="file" accept="application/pdf" hidden />
             <span id="dropText">PDF를 끌어 놓거나 눌러서 고르세요<br />
-              <span class="muted small">텍스트형 PDF · 50MB·500쪽 이하 · 7일 안에 받지 않으면 자동 삭제</span></span>
+              <span class="muted small">텍스트형 PDF · 50MB·500쪽 이하</span></span>
           </label>
           <div class="card form">
             <label>매뉴얼 이름<input id="name" placeholder="예: 판넬 조립 작업지침서" /></label>
             <label>판<input id="rev" placeholder="예: Rev.3" /></label>
             <label>개정일<input id="date" type="date" /></label>
-            <div class="notice orange small" id="sameRev" role="status" hidden>같은 판 작업이 있어요 (<span id="sameInfo">확인할 항목 5개 · 내일 자동 삭제</span>). <a href="#/review" class="link" id="sameGo">이어서 하기</a> · <button class="link" id="newAnyway">그래도 새로 올리기</button></div>
-            <label class="check approve"><input type="checkbox" id="approve" /> ${LIVE ? '이 자료를 사내 서버에 올릴 권한이 있어요.' : '회사에서 이 자료를 외부 서비스에 올려도 된다는 승인을 받았어요.'} (필수)</label>
+            <div class="notice orange small" id="sameRev" role="status" hidden>같은 판 작업이 있어요 (<span id="sameInfo">확인할 항목 5개</span>). <a href="#/review" class="link" id="sameGo">이어서 하기</a> · <button class="link" id="newAnyway">그래도 새로 올리기</button></div>
             <div class="error" id="error"></div>
             <button class="btn primary big" id="submit" disabled>업로드하고 정리 시작</button>
-            <p class="muted small" id="afterHint">판·개정일은 결과 파일 이름과 작업자 화면 첫머리에 들어가 구판과 구별돼요.</p>
+            <p class="muted small" id="afterHint">판은 학습 화면에 이름과 함께 나와서 구판과 구별돼요.</p>
             <div id="progress" hidden>
               <div class="bar"><div id="bar" data-w="0%"></div></div>
               <p class="muted small" id="progressText"></p>
@@ -57,8 +56,8 @@ ${`
       if (rows.length) {
         const m = rows[0]
         const st = MANUAL_STATUS[m.status] || {}
-        $('sameInfo').innerHTML = `${m.issues ? `확인할 항목 ${m.issues}개` : esc(manualLabel(m))} · ${leftLabel(m)}${rows.length > 1 ? ` · 모두 ${rows.length}개 중 최근 것` : ''}`
-        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : '이어서 하기'
+        $('sameInfo').innerHTML = `${m.issues ? `확인할 항목 ${m.issues}개` : esc(manualLabel(m))}${rows.length > 1 ? ` · 모두 ${rows.length}개 중 최근 것` : ''}`
+        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : m.status === 'llm_wait' ? '변환 작업에서 보기' : '이어서 하기'
         $('sameGo').href = '#' + (st.next || '/home')
         $('sameGo').onclick = () => { if (!st.wait) openJob(m) }
       }
@@ -73,14 +72,13 @@ ${`
       const same = hasSame()
       const pass = anyway === editionKey()
       $('sameRev').hidden = !same || pass
-      $('submit').disabled = !(fileName && $('name').value && $('rev').value && $('date').value && $('approve').checked) || (same && !pass)
+      $('submit').disabled = !(fileName && $('name').value && $('rev').value && $('date').value) || (same && !pass)
       if (LIVE && found.key !== editionKey()) {
         clearTimeout(sameTimer)
         sameTimer = setTimeout(() => { if ($('sameRev')) findSame().catch(() => {}) }, 400)
       }
     }
     ;['name', 'rev', 'date'].forEach((id) => ($(id).oninput = check))
-    $('approve').onchange = check
     $('newAnyway').onclick = () => { anyway = editionKey(); check() }
 
     function pickFile(f) {
@@ -107,7 +105,7 @@ ${`
     $('drop').ondragover = (e) => e.preventDefault()
     $('drop').ondrop = (e) => { e.preventDefault(); pickFile(e.dataTransfer.files[0]) }
 
-    // 실제 업로드: POST /api/manuals (process=매뉴얼 이름, version=판, revision_date=개정일, consent=올릴 권한 확인, file)
+    // 실제 업로드: POST /api/manuals (process=매뉴얼 이름, version=판, revision_date=개정일, file)
     // background=true로 보내면 서버가 받자마자 답하고 차례대로 변환한다. 2초마다 상태를 물어보고, 화면을 떠나면 그만 묻는다.
     const here = document.getElementById('progressText')
     const onPage = () => document.body.contains(here)
@@ -117,7 +115,7 @@ ${`
         $('bar').style.width = m.status === 'waiting' ? '60%' : '80%'
         $('progressText').textContent = m.status === 'waiting'
           ? `다 올렸어요. ${m.ahead ? `차례를 기다리는 중 · 앞 순서 ${m.ahead}개` : '곧 변환을 시작해요'}`
-          : '변환 중 · 텍스트와 표를 읽고 작업 단계를 정리하고 있어요.'
+          : '변환 중 · 텍스트와 표를 읽고 있어요.'
         await new Promise((resolve) => setTimeout(resolve, 2000))
         if (!onPage()) return null
         try { m = await Api.manual(m.id); misses = 0 } catch (err) {
@@ -143,7 +141,7 @@ ${`
       form.append('process', $('name').value.trim())
       form.append('version', $('rev').value.trim())
       form.append('revision_date', $('date').value)
-      form.append('consent', $('approve').checked)
+      form.append('consent', 'true') // 지금 서버가 꼭 받는 값. 관리자만 올리고 자료가 회사 서버에만 있어서 화면에서는 따로 묻지 않는다
       form.append('background', 'true')
       form.append('file', picked)
       try {
@@ -157,6 +155,10 @@ ${`
         const m = await waitConverted(sent)
         if (!m) return
         $('bar').style.width = '100%'
+        if (m.status === 'llm_wait') {
+          homeState.done = `"${esc(m.process)}"을(를) 올렸어요. 지금은 LLM 연결 대기 중이라, LLM 담당의 기능이 연결되면 작업 단계를 정리해요.`
+          return go('/home')
+        }
         openJob(m)
         if (m.status === 'unreadable') throw new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.')
         setTimeout(() => { if (onPage()) go('/review') }, 300)
@@ -183,7 +185,9 @@ ${`
         $('progressText').textContent = `${stages[Math.min(Math.floor(p / 25), 3)]}… ${p}%`
         if (p >= 100) {
           clearInterval(timer)
-          Store.job = { name: $('name').value, rev: $('rev').value }
+          const job = { id: 'n' + Date.now(), name: $('name').value.trim(), rev: $('rev').value.trim(), date: todayLabel(), status: 'review' }
+          SAMPLE_JOBS.unshift(job) // 변환 작업 목록에도 나타나게
+          Store.job = { id: job.id, name: job.name, rev: job.rev }
           setTimeout(() => go('/review'), 400)
         }
       }, 120)

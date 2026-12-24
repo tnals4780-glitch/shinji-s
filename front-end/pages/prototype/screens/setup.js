@@ -1,0 +1,50 @@
+// 첫 관리자 만들기 (서버 전용). 관리자가 한 명도 없을 때 한 번만 쓴다.
+// 서버 창에 나온 주소(?setup=코드#/setup)로 열어야 만들 수 있다. 다른 사람이 먼저 관리자가 되는 것을 막기 위해서다.
+const setupState = { code: (LIVE && new URLSearchParams(location.search).get('setup')) || '' }
+Pages['/setup'] = {
+  title: '첫 관리자 만들기',
+  render() {
+    const form = `
+          <div class="sub center">이 회사의 매뉴얼과 직원을 관리할 계정이에요. 처음 한 번만 만들어요.</div>
+          <label>이메일 (아이디)<input id="email" type="email" placeholder="name@example.com" autocomplete="email" /></label>
+          <div class="two">
+            <label>비밀번호<input id="pw" type="password" placeholder="12자 이상, 영문+숫자" autocomplete="new-password" /></label>
+            <label>비밀번호 확인<input id="pw2" type="password" placeholder="한 번 더" autocomplete="new-password" /></label>
+          </div>
+          <label>이름<input id="name" placeholder="홍길동" autocomplete="name" /></label>
+          <div class="error" id="error" role="alert"></div>
+          <button class="btn primary big" id="submit">관리자 만들기</button>`
+    const closed = '<div class="notice orange small">서버를 켠 창에 나온 "첫 관리자 만들기" 주소로 열어 주세요. 관리자를 이미 만들었다면 로그인하면 돼요.</div>'
+    return `
+      <main class="login">
+        ${themeToggle('float')}
+        <form class="login-box wide" id="form" novalidate>
+          ${BRAND_LOGO}
+          <div class="login-title">첫 관리자 만들기</div>
+          ${LIVE && setupState.code ? form : closed}
+          <div class="center small"><a href="#/login">로그인으로</a></div>
+        </form>
+      </main>`
+  },
+  mount() {
+    const $ = (id) => document.getElementById(id)
+    const fail = (msg) => ($('error').textContent = msg)
+    $('form').onsubmit = async (e) => {
+      e.preventDefault()
+      if (!$('submit')) return
+      const email = $('email').value.trim(), name = $('name').value.trim(), pw = $('pw').value
+      if (!email || !pw || !$('pw2').value || !name) return fail('칸을 모두 채워 주세요.')
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail('이메일 형식이 맞지 않아요.')
+      if (pw.length < 12 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return fail('비밀번호는 영문과 숫자를 섞어 12자 이상이에요.')
+      if (pw !== $('pw2').value) return fail('비밀번호가 서로 달라요.')
+      fail('')
+      $('submit').disabled = true
+      try {
+        await Api.setup({ code: setupState.code, email, name, password: pw })
+        setupState.code = ''
+        history.replaceState(null, '', location.pathname + location.hash) // 다 쓴 코드는 주소창에서 지운다
+        enterTeamHome(await Api.login(email, pw))
+      } catch (err) { fail(err.message); $('submit').disabled = false }
+    }
+  },
+}

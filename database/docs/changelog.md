@@ -1,8 +1,82 @@
 # 변경 기록 (database/)
 
+## 2026-12-23 — PostgreSQL 005 매뉴얼 revision, 006 퇴사자 계정 재활성화 차단, database/ 정리
+
+상태: 미커밋. owner 승인: 묶음 A, 묶음 B(I2), 팀원 요청(manuals.revision). owner 결정으로 처음 005로 만든 퇴사자 차단을 006으로, revision을 005로 번호를 바꿨습니다. 테스트용 PostgreSQL 19(임시 서버)에서만 확인했고 운영 DB에는 적용하지 않았습니다.
+
+### 추가
+
+- `migrations/postgresql/005_manual_revision.sql` (팀원 요청)
+  - `manuals.revision integer NOT NULL DEFAULT 0`, CHECK `manuals_revision_check (revision >= 0)`.
+  - 내용 확인(outline)을 저장할 때마다 서버가 1씩 올리는 번호입니다. 화면이 옛 내용으로 덮어쓰지 않게 합니다. 트리거는 없습니다.
+  - 칼럼 하나만 더하므로 기존 행과 권한은 그대로이고 기존 행은 0에서 시작합니다. 앱 역할은 이미 `manuals` 표 전체 권한이 있어 grants를 바꾸지 않았습니다.
+- `rollback/postgresql_005_down.sql`: `revision` 칼럼과 005 기록만 지웁니다. 005가 적용되지 않았거나 006이 남아 있으면 멈춥니다(순서 006 → 005 → 004). 지운 `revision` 값은 돌아오지 않습니다.
+- `migrations/postgresql/006_block_terminated_reactivation.sql`
+  - 사전 검사: "퇴사자인데 active"인 계정이 있으면 데이터를 바꾸지 않고 오류(P0001)로 멈춥니다. 운영자가 `disable`로 먼저 정지합니다(매뉴얼 3.4절).
+  - 트리거 `user_accounts_active_guard`(함수 같은 이름): 퇴사한 사원의 계정을 `active`로 바꾸면 거부합니다(23514). `disabled`로 바꾸기와 관리자 ID 계정은 허용합니다.
+  - 새 테이블·칼럼이 없어 grants 파일은 바꾸지 않았습니다.
+- `rollback/postgresql_006_down.sql`: 트리거·함수와 006 기록만 지웁니다(무손실).
+- `.gitignore`: `__pycache__/`, `*.pyc`
+
+### 변경
+
+- `rollback/postgresql_004_down.sql`: 004 다음 마이그레이션(005·006)이 남아 있으면 멈추는 검사 한 개를 더했습니다(그 밖의 줄은 그대로).
+- `db/directory/cli.py`: DB 오류 때 트리거·제약이 정한 안내 문구(P0001, 23505, 23514)를 한 줄 더 표시합니다. 행 값이 담긴 상세는 표시하지 않습니다.
+- `db/directory/accounts.py`: `set_account_status` 설명에 006 차단을 적었습니다.
+- `db/directory/postgres.py`: 쓰지 않는 `GRANTS` 변수를 지웠습니다.
+- `db/directory/roster.py`: 빈 `OPTIONAL` 집합을 지웠습니다(동작 같음).
+- `tests/check_postgres_004.py`: 004~006 시험으로 넓혔습니다(48 → 71개). 005 적용 전후 기존 매뉴얼 행 비교, `revision` 0 시작·음수·NULL 차단·저장 번호 올리기(앱 역할 포함), 006 사전 검사, 되돌리기 순서 006 → 005 → 004와 각 구조 비교, 재적용, 퇴사자 enable 차단, 재직자·관리자 ID enable 허용, 앱·운영자 역할 차단.
+- `README.md`: 004~006 기준으로 다시 썼습니다(파일 구조, 테이블 트리, 작업 규칙, `grants/directory.sql`은 004 이전 전용이라는 안내). 옛 SQLite·동기화 절차는 git 기록으로 안내합니다.
+- `docs/EMPLOYEE_DIRECTORY.md`: 004 이후와 맞지 않는 내용(계정 발급, `LOGIN_ID` 열, 없는 `Back_end`·`tests/unit` 경로, 교육 계정 동기화)을 지웠습니다.
+- `docs/manual/README.md`: 005(3.1, 3.2, 5.1, 6장, 9.1절), 006(3.1, 3.2, 3.4, 4장, 5.1, 12장), 적용 결과 6줄, 되돌리기 순서 006 → 005 → 004, SQLite 현황(1장), `DATABASE_URL`을 운영자·앱 서버로 나눔(2.3), 시험 서버를 저장소 밖에 만들고 끝나면 끄고 지우는 절차(3.3).
+- `docs/design-draft.md`: 7장 질문을 "결정됨"으로 표시하고, 0장에 SQLite 현황, 005, 006을 적었습니다.
+- 004 항목의 상태를 "커밋됨(883c2ca), develop 병합(PR #24)"으로 고쳤습니다.
+- 처음에 `grants/directory.sql`에 넣었던 머리말 주석은 되돌렸습니다(883c2ca와 같음). 같은 안내는 README에만 둡니다.
+
+### 삭제
+
+- 추적되지 않던 `db/directory/__pycache__/`, `tests/__pycache__/` (실행 부산물). DB 데이터는 지우지 않았습니다.
+
+### 확인한 사실 (다른 팀원 담당, 확인 필요)
+
+- develop의 백엔드(`back-end/store.py`)가 현재 SQLite(`db/training.py`, `training.sqlite`)를 사용합니다. 이메일 가입·이메일 인증·관리자 승인 방식이라 004 구조(사원 번호, `member`·`server_admin`, `active`·`disabled`)와 다릅니다. 그래서 SQLite 파일과 `training.py`는 고치거나 지우지 않았습니다.
+- 백엔드·화면의 `revision`(origin/develop `9abae2c` 기준): `back-end/reviews.py`는 저장 요청의 `revision`(정수)이 DB 값과 같을 때만 `revision = revision + 1`로 저장하고, 다르면 409를 돌려줍니다. 화면(`review.js`, `edit.js`, `prototype-api.js`)은 받은 `revision`을 그대로 돌려보냅니다. SQLite의 `manuals.revision`도 `INTEGER NOT NULL DEFAULT 0`이라 005의 형식·0 시작과 맞습니다.
+- `db/directory/sync_training.py`는 004 이후 실행할 수 없습니다. 정리 여부는 정하지 않았습니다(그대로 둠).
+
+### 남은 문제 (이번 범위 밖)
+
+- I1: 백엔드·화면(이메일·승인, SQLite)과 004(사원 번호, PostgreSQL) 중 어느 쪽을 기준으로 할지 owner 결정과 백엔드 담당 협의가 필요합니다.
+- 백엔드는 `revision`을 매뉴얼뿐 아니라 생성 결과(`courses.revision`), 승인본(`approved_snapshots`, PK `manual_id`·`revision`), 검수 기록(`review_log.revision`)에도 씁니다. "만든 뒤에 내용을 고쳤어요" 판단에 `courses.revision`이 필요합니다. PostgreSQL에는 이에 해당하는 칸(`generations`의 원본 revision 등)이 없습니다. 백엔드를 PostgreSQL로 옮길 때 006 다음 번호로 설계해야 합니다(확인 필요).
+- I6: `account_admin_logs.actor_account_id`가 서버 관리자인지 DB가 확인하지 않습니다. CLI 작업은 처리 기록이 남지 않습니다.
+- I7: 비밀번호 최대 길이가 CLI(128자)와 백엔드(180자)에서 다릅니다.
+- I8: 관리자 ID·사원 번호 겹침 검사 트리거에 잠금이 없어, 동시에 등록하면 둘 다 통과할 수 있습니다(관리자 ID는 1개 계획이라 가능성 낮음).
+- 006은 계정을 `active`로 바꾸는 것만 막습니다. 사원의 재직 상태를 SQL로 직접 `terminated`로 바꾸면 계정은 `active`로 남습니다. 퇴사 처리는 계정도 함께 정지하는 CLI `terminate`로만 하세요.
+
+### 검증 (테스트용 PostgreSQL 19 임시 서버, 127.0.0.1, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- `python -m database.tests.check_postgres_004`: **71개 모두 통과**(`모두 통과: 71개`).
+- 005 적용 전후 가짜 매뉴얼 행(004 상태에서 넣음): `revision`을 뺀 모든 칸이 같고, 적용 뒤 `revision`은 `[{'revision': 0}]`.
+- 005 되돌리기 = 004 구조: 시험의 `catalog()`(칼럼·제약·인덱스·트리거·함수) 비교가 같음. 따로 `pg_dump -s -n wisync`로 "004까지 적용한 DB"와 "005 적용 후 되돌린 DB"를 비교해 무작위 `\restrict` 줄 말고는 차이가 없음을 확인.
+- `psql -f` 순서 확인: 006이 남은 상태에서 004·005 되돌리기는 멈춤 → 006 → 005 → 004 순서로 모두 `COMMIT` → `cli migrate` 재적용 시 001~006 6줄, 오류 없음.
+- `git diff 883c2ca --exit-code`: 001~004, `grants/`, SQLite 파일, `db/training.py` 변경 없음.
+- 미검증: 운영 DB 적용, 매뉴얼 11장의 `pg_dump`·`pg_restore`·`robocopy` 전체 복구 절차.
+
+### 검토와 반영
+
+이전 작업(006을 005로 만들었을 때):
+1. **1회차**: `accounts.set_account_status` 설명, `cli.py`의 23505 표시, 매뉴얼 5장 트리의 `exchange_receipt` 참조, "퇴사 처리는 `terminate`로만" 안내를 고쳤습니다. 61개 통과.
+2. **2회차**: 새 문제 없음. 61개 통과.
+
+이번 작업(005 revision, 006으로 번호 변경):
+1. **1회차**
+   - 검토 범위: 팀원 요청의 형식과 백엔드·화면 사용 방식, 번호 변경 뒤 남은 005 표현, 001~004·grants 무변경, 줄바꿈, 되돌리기 순서
+   - 고친 것: `postgresql_005_down.sql`에 "005 미적용이면 멈춤"과 "006이 남아 있으면 멈춤" 검사를 넣었습니다(요청 원문에는 없음). 시험에 `revision` 음수·NULL 차단, 저장 번호 올리기(앱 역할 포함), 006이 남았을 때 005 되돌리기 차단을 더했습니다. 매뉴얼 9.1절의 충돌 안내 문구를 실제 백엔드(409 응답)에 맞게 고쳤습니다.
+   - 시험 결과: 71개 통과
+2. **2회차**: 다시 시험(71개 통과)하고 무변경 확인을 반복했습니다. 새 문제가 없어 반복을 끝냈습니다.
+
 ## 2026-12-23 — PostgreSQL 004: 사원 번호 가입 계정과 콘텐츠 저장
 
-상태: 미커밋. 테스트용 PostgreSQL 17.12에서만 확인했습니다. **운영 DB에 적용하기 전에 데이터 백업과 별도 승인이 필요합니다.**
+상태: 커밋됨(`883c2ca`), develop에 병합됨(PR #24). 테스트용 PostgreSQL 17.12와 19에서만 확인했습니다. **운영 DB에 적용하기 전에 데이터 백업과 별도 승인이 필요합니다.**
 
 ### 추가
 
@@ -44,7 +118,7 @@
 
 ### 그대로 둔 것
 
-- SQLite `migrations/sqlite/001`~`012`, `db/training.py`: 보존만 합니다(PostgreSQL로 옮김, 이관 스크립트는 아직 없음).
+- SQLite `migrations/sqlite/001`~`012`, `db/training.py`: 보존만 합니다(PostgreSQL로 옮김, 이관 스크립트는 아직 없음). → 2026-12-23 이후 확인: 현재 백엔드가 사용 중(위 005·006 항목 참고).
 - `db/directory/sync_training.py`: 004 이후 사용하지 않습니다. 삭제된 `account_roles`를 읽으므로 실행하면 실패합니다.
 - `grants/directory.sql`: 004 이전 DB 전용입니다.
 

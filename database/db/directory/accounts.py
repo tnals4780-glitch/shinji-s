@@ -71,7 +71,8 @@ def reset_password(db, login, password):
 
 
 def set_account_status(db, login, status):
-    """status: 'disabled'(이용 정지) 또는 'active'(정지 해제). 정지하면 세션도 끊습니다."""
+    """status: 'disabled'(이용 정지) 또는 'active'(정지 해제). 정지하면 세션도 끊습니다.
+    퇴사자 계정을 'active'로 바꾸면 DB 트리거(006)가 CheckViolation으로 거부합니다."""
     with db.transaction():
         account_id = find_account(db, login)
         db.execute('UPDATE wisync.user_accounts SET status=%s WHERE account_id=%s', (status, account_id))

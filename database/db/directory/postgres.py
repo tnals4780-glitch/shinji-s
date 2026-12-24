@@ -11,7 +11,6 @@ import psycopg
 from psycopg.rows import dict_row
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / 'migrations' / 'postgresql'
-GRANTS = MIGRATIONS / 'grants'
 LOCK_KEY = 824178381
 
 

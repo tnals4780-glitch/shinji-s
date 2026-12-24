@@ -1,0 +1,14 @@
+# 비밀 설정 (보기로 둔 .env.example만 올린다)
+.env
+.env.*
+!.env.example
+
+# 실제 자료와 가상환경
+data/
+venv/
+.venv/
+*.sqlite
+*.sqlite-*
+*.log
+__pycache__/
+*.py[cod]
