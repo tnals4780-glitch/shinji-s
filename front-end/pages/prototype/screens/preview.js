@@ -117,9 +117,10 @@ Pages['/preview'] = {
           <aside class="side-col">
             <div class="card">
               <h2>만든 자료</h2>
-              <div class="row-between"><span>▶ 교육영상</span><span class="muted">${VIDEO_STEPS.length}장면${LIVE ? ` · ${playTime(s)}` : ' · 1분 12초'}</span><a href="#/edit" class="link" data-edit="video">수정</a></div>
+              <div class="row-between"><span>▶ 교육영상</span><span class="muted">${VIDEO_STEPS.length}장면${LIVE ? ` · ${playTime(s)}` : ' · 1분 12초'}</span>${LIVE ? '' : '<a href="#/edit" class="link" data-edit="video">수정</a>'}</div>
               ${SHOW_GAME ? `<div class="row-between"><span>🎮 미니게임</span><span class="muted">순서 맞추기 ${GAMES.length}게임</span><a href="#/edit" class="link" data-edit="game">수정</a></div>` : D.items?.game?.status === 'failed' ? '<div class="notice orange small">화면에서 뺀 미니게임을 서버가 만들지 못했어요. 서버는 미니게임까지 준비돼야 게시를 허용해서, 다시 만들어야 해요.</div>' : ''}
-              <div class="row-between"><span>✎ 퀴즈</span><span class="muted">${QUIZ.length}문제</span><a href="#/edit" class="link" data-edit="quiz">수정</a></div>
+              <div class="row-between"><span>✎ 퀴즈</span><span class="muted">${QUIZ.length}문제</span>${LIVE ? '' : '<a href="#/edit" class="link" data-edit="quiz">수정</a>'}</div>
+              ${LIVE ? '<a href="#/edit" class="btn" id="editSteps">작업 내용 고치기</a><p class="muted small">고친 뒤 승인하면 영상과 퀴즈를 다시 만들어요.</p>' : ''}
             </div>
             ${LIVE ? `<div class="card"><h2>교육 화면</h2>${playLinks || '<p>만든 교육 자료가 여기에 나와요.</p>'}</div>` : ''}
             ${LIVE && ['review', 'published', 'failed'].includes(s.course.status) ? `
@@ -144,7 +145,7 @@ Pages['/preview'] = {
             </div>`}
             <div class="bottom-btns side-btns">
               <a href="#/review" class="btn big" id="back">‹ 뒤로 가기</a>
-              ${LIVE ? (['review', 'published'].includes(s.course.status) ? '<a class="btn primary big" href="#/publish">게시로 가기 ›</a>' : '<a class="btn primary big" href="#/home">매뉴얼 변환으로</a>') : `<button class="btn primary big" id="done" ${s.confirmed ? '' : 'disabled'}>게시로 가기 ›</button>`}
+              ${LIVE ? (s.course.status === 'review' ? '<a class="btn primary big" href="#/publish">게시로 가기 ›</a>' : '<a class="btn primary big" href="#/home">매뉴얼 변환으로</a>') : `<button class="btn primary big" id="done" ${s.confirmed ? '' : 'disabled'}>게시로 가기 ›</button>`}
             </div>
           </aside>
         </div>
@@ -152,6 +153,7 @@ Pages['/preview'] = {
   },
   mount() {
     bindLogout()
+    editState.from = 'preview' // 작업 내용을 고친 뒤 여기로 돌아온다
     const s = previewState
     if (LIVE) {
       if (!Store.job || !Store.job.id) return go('/home')

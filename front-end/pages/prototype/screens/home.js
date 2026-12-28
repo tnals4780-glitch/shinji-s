@@ -26,13 +26,13 @@ const SHOWN = {
   approved: ['확인 완료', 'green'],
   failed: FAILED, makefail: FAILED, unreadable: FAILED,
 }
-// j: { id, name, info, status, note, side, action, del } (info·note·side·버튼은 esc()를 거친 HTML)
+// j: { id, name, open, info, status, note, side, action, del } (open: 이름을 누르면 열 화면. info·note·side·버튼은 esc()를 거친 HTML)
 const jobRow = (j) => {
   const [label, tone] = SHOWN[j.status] || [esc(j.status), 'gray']
   return `
   <li class="job-row">
     ${pickBox(j.id, j.name, homeState.selected.includes(j.id))}
-    <div class="job-name"><strong>${esc(j.name)}</strong><div class="muted small">${j.info}</div>
+    <div class="job-name"><strong>${j.open ? `<a href="#${j.open}" data-title="${esc(j.id)}">${esc(j.name)}</a>` : esc(j.name)}</strong><div class="muted small">${j.info}</div>
       ${j.note ? `<div class="small job-note">${j.note}</div>` : ''}</div>
     <div class="job-state"><span class="badge ${tone}">${label}</span></div>
     <div class="job-left small">${j.side || ''}</div>
@@ -49,7 +49,7 @@ Pages['/home'] = {
     const btn = { failed: '다시 올리기', makefail: '다시 만들기', review: '이어서 하기', preview: '이어서 하기', ready: '게시', published: '학습에서 보기' }
     const jobs = LIVE ? [] : SAMPLE_JOBS.filter((j) => !homeState.deleted.includes(j.id)).map((j) => homeState.remade.includes(j.id) ? { ...j, status: 'making' } : j)
     const rows = jobs.map((j) => ({
-      id: j.id, name: j.name, info: `${esc(j.rev)} · ${j.date} 올림`, status: j.status, note: j.note,
+      id: j.id, name: j.name, open: next[j.status], info: `${esc(j.rev)} · ${j.date} 올림`, status: j.status, note: j.note,
       side: j.status === 'published' ? `<button class="link unpub" data-unpub="${j.id}" aria-label="${esc(j.name)} 게시 내리기">게시 내리기</button>` : '',
       action: j.status === 'makefail' ? `<button class="btn remake" data-r="${j.id}">다시 만들기</button>`
         : btn[j.status] ? `<a href="#${next[j.status]}" class="btn" data-job="${j.id}">${btn[j.status]}</a>` : '',
@@ -98,7 +98,7 @@ Pages['/home'] = {
       Pages['/home'].mount()
     }
     // 이어서 갈 화면에서 어느 작업인지 알 수 있게 기억한다
-    document.querySelectorAll('[data-job]').forEach((a) => (a.onclick = () => { const j = SAMPLE_JOBS.find((x) => x.id === a.dataset.job); if (Store.job?.id !== j.id) reviewState = freshReview(); Store.job = { id: j.id, name: j.name, rev: j.rev } }))
+    document.querySelectorAll('[data-job], [data-title]').forEach((a) => (a.onclick = () => { const j = SAMPLE_JOBS.find((x) => x.id === (a.dataset.job || a.dataset.title)); if (Store.job?.id !== j.id) reviewState = freshReview(); Store.job = { id: j.id, name: j.name, rev: j.rev } }))
     // 게시를 내리면 학습 메뉴에서만 빠지고 만든 자료는 남는다
     document.querySelectorAll('[data-unpub]').forEach((b) => (b.onclick = () => {
       const j = SAMPLE_JOBS.find((x) => x.id === b.dataset.unpub)
@@ -222,14 +222,15 @@ Pages['/home'] = {
           generating: { status: 'making', next: '/preview', btn: '진행 보기' },
           review: { status: 'preview', next: '/preview', btn: '이어서 하기' },
           failed: { status: 'makefail', next: '/review', btn: '다시 만들기', note: last.error },
-          published: { status: 'published', next: '/learn/video', btn: '학습에서 보기' },
+          published: { status: 'published', next: '/learn/video', btn: '학습에서 보기', see: '/preview' },
         }[last.status]
         const st = course || MANUAL_STATUS[m.status] || { next: '/review', btn: '열기' }
         return {
-          id: m.id, name: m.process, status: course ? course.status : m.status,
+          id: m.id, name: m.process, open: st.wait || m.status === 'llm_wait' ? '' : st.see || st.next, status: course ? course.status : m.status,
           info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}${course?.done ? `<br>${course.done}` : ''}`,
           note: esc(m.status === 'unreadable' ? m.error : course?.note || ''),
-          side: live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '',
+          side: (live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '')
+            + (st.see ? `<a class="link" href="#${st.see}" data-see="${esc(m.id)}" aria-label="${esc(m.process)} 미리보기">미리보기</a>` : ''),
           action: st.wait || m.status === 'llm_wait' ? '' : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
           del: `<button class="link del-live" data-del="${esc(m.id)}" aria-label="${esc(m.process)} 삭제">삭제</button>`,
         }
@@ -238,7 +239,7 @@ Pages['/home'] = {
       shown = html
       // 목록을 바꿔 그려도 키보드 초점은 같은 버튼에 남긴다
       const focused = box.contains(document.activeElement) ? document.activeElement : null
-      const mark = focused && ['data-pick', 'data-id', 'data-del'].find((name) => focused.hasAttribute(name))
+      const mark = focused && ['data-pick', 'data-id', 'data-del', 'data-title', 'data-see'].find((name) => focused.hasAttribute(name))
       box.innerHTML = html
       if (mark) box.querySelector(`[${mark}="${CSS.escape(focused.getAttribute(mark))}"]`)?.focus()
       homeState.selected = homeState.selected.filter((id) => names[id])
@@ -258,8 +259,8 @@ Pages['/home'] = {
           homeState.done = ''; homeState.error = ''; rerender()
         }
       })
-      box.querySelectorAll('[data-id]').forEach((a) => {
-        const m = rows.find((r) => r.id === a.dataset.id)
+      box.querySelectorAll('a[data-id], a[data-title], a[data-see]').forEach((a) => {
+        const m = rows.find((r) => r.id === (a.dataset.id || a.dataset.title || a.dataset.see))
         a.onclick = () => {
           Store.job = { id: m.id, name: m.process, rev: m.version }
           reviewState = freshReview()

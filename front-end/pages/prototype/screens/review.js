@@ -219,6 +219,7 @@ Pages['/review'] = {
       groups.onscroll = () => { s.listScroll = groups.scrollTop }
     }
     if (LIVE) {
+      editState.from = 'review' // 전체 내용을 고친 뒤 여기로 돌아온다
       // 처음 들어오면 매뉴얼을 불러온다
       if (!Store.job || !Store.job.id) return go('/home')
       if (!s.doc || s.doc.id !== Store.job.id) {
