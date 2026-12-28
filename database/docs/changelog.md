@@ -1,5 +1,28 @@
 # 변경 기록 (database/)
 
+## 2026-12-28 — 매뉴얼: 복구 때 행 수 비교, 인터넷 없는 서버의 패키지 준비(백엔드·AI 포함), 시험 설명 문구
+
+상태: 커밋 전(작업 폴더). owner 요청(Home 채팅) 1·2·3번. 시작 전 `git merge --ff-only origin/DB`(`0145f18` → `68a4cc7`, database/ 차이 없음, back-end·front-end만 바뀜). 백엔드·AI 기준은 `origin/develop` `c64a7d8`(작업 폴더의 back-end/·ai/requirements.txt와 같음).
+
+### 변경
+
+- 매뉴얼 11.1: 새 3번 — 백업 직전에 `wisync.manuals`, `wisync_server.manual_work`(백엔드 담당 표로 표시), `wisync.video_watches`의 행 수를 `row_counts.txt`에 적음(`psql -X -At … -o`). 표가 없는 DB(백엔드를 켜지 않음, 008 전)와 권한 오류 때 할 일. 뒤 번호를 하나씩 밀었습니다(4~8번).
+- 매뉴얼 11.2의 5번: 표 수만으로는 빈 복구를 못 잡는다는 점, 같은 명령을 `wisync_restore`에 실행해 `Compare-Object`로 비교(같으면 출력 없음), 다르면 6번(넘기기)으로 가지 않고 원인 확인 → 복원용 DB를 지우고 3번부터 다시 → 그래도 다르면 멈추고 알림. 11장 끝에 시험 기록.
+- 매뉴얼 2.1: 세 목록(`database`, `back-end`, `ai`의 `requirements.txt`)을 한 번의 `pip download … -d wheelhouse`로 받기(전이 의존성 포함), 서버와 같은 OS·Python 버전(3.12~3.14)에서 받기, 목록별 담당 표, AI 준비물(Ollama와 모델 두 개, `ai/README.md` 기준, 옮기는 방법은 확인 필요).
+- 매뉴얼 2.2: DB 도구 설치(`--no-index --find-links`), 백엔드·AI 패키지 설치 형식, **`back-end/start.py` 27~39줄이 인터넷에서 설치하는 한계**(미리 설치해도 자기 `venv`에 다시 설치하려다 실패), 백엔드 담당과 맞출 일(다른 팀원 담당, 확인 필요), 임시 방법 후보 `PIP_NO_INDEX`·`PIP_FIND_LINKS`(미검증). 역할 만들기는 3번 → 5번(11.2의 3번 참조도 고침).
+- 매뉴얼 3.3과 `tests/check_postgres_004.py` 456줄: 시험 설명만 고침. 지금 백엔드(`back-end/courses.py` 65줄 `generate`)는 `manual_revision`을 넣으므로 "지금 백엔드처럼 … 없이 생성" → "`manual_revision`을 빼고 생성하면 기본값 0 (지금 백엔드는 값을 넣음)". 시험 동작은 그대로입니다.
+
+### 바꾸지 않은 것
+
+- 마이그레이션·되돌리기·권한 파일, 다른 시험 파일, `drafts/`. 아래 옛 항목의 "지금 백엔드처럼 `manual_revision` 없이" 문구는 그때 기록이라 그대로 둡니다.
+- `back-end/start.py`(다른 팀원 담당, 보고로 제안만).
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55497, trust, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- 행 수 비교: 001~010 + `back-end/tables.sql` + 가짜 데이터(매뉴얼 3, `manual_work` 3, 시청 5). 11.1의 3번 → `pg_dump` → 새 DB에 `pg_restore`(rc=0) → 11.2의 5번: `wisync.manuals|3`, `wisync_server.manual_work|3`, `wisync.video_watches|5`가 같고 `Compare-Object` 출력 없음. `--schema-only`로 복원한 빈 DB는 표 수가 같았지만(`wisync|23`, `wisync_server|3`) `Compare-Object`가 여섯 줄을 출력. `wisync_server`가 없는 DB는 `relation "wisync_server.manual_work" does not exist`, 그 부분을 뺀 명령은 성공.
+- `check_postgres_004`: `모두 통과: 110개`(고친 이름 `[통과] 007: manual_revision을 빼고 생성하면 기본값 0 …`).
+- pip: **미검증**(설치·내려받기 안 함). `pip download --help`로 `-r`, `-d`, `--no-index`, `--find-links` 확인. `PIP_NO_INDEX=1`, `PIP_FIND_LINKS=<빈 폴더>`로 `pip install --dry-run -r back-end/requirements.txt -r ai/requirements.txt` → `Looking in links: <빈 폴더>`, `No matching distribution found for fastapi<1,>=0.115`(인터넷 안 씀, 설치 없음).
+
 ## 2026-12-28 — 010 고치기: 임베딩 표만 지우기(`step_embeddings`), `video_watches`는 유지
 
 상태: DB 브랜치에 새 커밋(develop 병합 전, 옛 010 커밋 `d31f5b7`은 고치지 않고 그 위에 쌓음). owner 결정(원문, 'DB 정리' 일): "푸시된 010을 어떻게 고칠까요? → 임베딩 표만 지우게 고치기". 이유: origin/develop `9ccbbaa`(PR #60)부터 백엔드가 `wisync.video_watches`(008)에 시청 기록과 이어 볼 위치를 씁니다. 010은 develop에 들어가지 않았으므로 owner 승인으로 고쳤습니다(이미 적용·커밋된 001~009는 그대로). 시험 기준 백엔드는 `9ccbbaa`입니다.
