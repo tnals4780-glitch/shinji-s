@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 import store
 from auth import admin_user
+from manuals import divided, source_parts
 from values import differences
 
 try:
@@ -109,7 +110,9 @@ def ask(body: Question, admin=Depends(admin_user)):
         raise HTTPException(503, model_error(err.detail)) from None
     finally:
         in_line.release()
-    outline = row['outline']
+    work = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (body.manual,))
+    places = {section['locator']: section for section in work['sections']}
+    outline = divided(row['outline'], places)
 
     def shown(one, **extra):
         return {'step': one['step_no'], 'page': one['page'], 'title': one['title'], **extra}
@@ -118,14 +121,16 @@ def ask(body: Question, admin=Depends(admin_user)):
         step = outline[one['step_no'] - 1] if one['step_no'] <= len(outline) else {}
         # 아직 확인하지 않은 문구, 원문과 다른 값, 다르지만 확정한 값. 답을 믿기 전에 봐야 한다
         checks = [*step.get('issues', []), *(f'{value}: {step["confirmed"][value]} (확정한 사유)' if value in step.get('confirmed', {})
-                  else f'{value}: {why}' for value, why in (differences(step) if step else []))]
-        # 답에 주의사항이 빠질 수 있어 단계에 적힌 주의사항을 출처와 함께 보여 준다
-        return shown(one, detail=one['detail'] or one['title'], quote=one['quote'], caution=step.get('caution', ''), checks=checks)
+                  else f'{value}: {why}' for value, why in (differences(step, source_parts(step, places)) if step else []))]
+        # 주의사항은 원문 그대로다. AI가 고쳐 쓰지 않도록 답에 섞지 않고 따로 보낸다. 주의사항만 있는 단계는 detail이 비어 있다
+        return shown(one, detail=one['detail'], quote=one['quote'], caution=one['caution'], checks=checks)
 
     return {
         # 매뉴얼은 이미 골랐으므로 choose_document는 "무엇의 순서인지 모르겠다"는 뜻이다
         'status': 'unclear' if result.status == 'choose_document' else result.status,
-        'answer': result.answer, 'generated': result.generated, 'approved': row['status'] == 'approved',
+        # AI가 쓴 답은 한 줄이고, 그 아래 줄은 sources에도 있는 주의사항이다
+        'answer': result.answer.split('\n')[0] if result.generated else result.answer,
+        'generated': result.generated, 'cautions_only': result.cautions_only, 'approved': row['status'] == 'approved',
         'sources': [source(one) for one in result.sources],
         'omitted': [shown(one, reason=one['reason']) for one in result.omitted],
     }

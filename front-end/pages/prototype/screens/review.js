@@ -4,6 +4,7 @@
 //   확인 = 고른 값을 그 단계에 넣고 해당 문구를 지운 뒤 PUT /api/manuals/{id}/review 로 저장.
 //   남은 항목이 없으면 승인(approve)하고 POST /api/manuals/{id}/generate 로 교육 자료를 만든다.
 //   남은 항목을 모두 보류했으면 보류한 단계만 빼고(without_held) 승인해 만들 수 있다.
+//   제목과 주의사항은 원문 그대로 보여 주기만 한다(고쳐 보내면 서버도 거절한다). 고치는 것은 내용과 부품·공구·규격 같은 칸이다.
 //   고른 값이 원문과 다르면 서버가 source_mismatch로 거절한다 → 사유를 적고 "이 값으로 확정"하면 단계의 confirmed에 넣어 다시 저장한다.
 function freshReview() {
   return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null }
@@ -11,16 +12,29 @@ function freshReview() {
 let reviewState = freshReview()
 
 // 작업 단계의 칸들. 내용 확인에서는 읽기만 하고 직접 수정(edit.js)에서 고친다
-const STEP_FIELDS = [['part', '부품'], ['tool', '공구'], ['spec', '규격'], ['condition', '적용 조건'], ['direction', '방향'], ['caution', '주의사항']]
-// 띄어쓰기와 칸 구분을 뺀 글이 원문 근거 안에 그대로 있는지 (서버의 values.py와 같은 기준)
-const plainText = (text) => String(text || '').normalize('NFKC').toLowerCase()
-  .replace(/([a-z])\s*[·⋅.*/-]\s*(?=c?m(?![a-z]))/g, '$1').replace(/[\s|]+/g, '')
-const cautionDiffers = (step) => String(step.caution || '').trim().split(/\n|(?<=[.!?])\s+/).some((line) => !plainText(step.quote).includes(plainText(line)))
-const CAUTION_NOTE = '원문 근거에 그대로 없는 주의사항이에요. 뜻이 달라지지 않았는지 원문과 견줘 보세요.'
+const STEP_FIELDS = [['part', '부품'], ['tool', '공구'], ['spec', '규격'], ['condition', '적용 조건'], ['direction', '방향']]
 function stepFacts(step) {
-  const rows = [['detail', '작업 설명'], ...STEP_FIELDS].filter(([key]) => step[key])
-  return `<dl class="facts">${rows.map(([key, label]) => `<dt>${label}</dt><dd>${esc(step[key])}${key === 'caution' && cautionDiffers(step)
-    ? ` <span class="badge orange" title="${CAUTION_NOTE}">원문과 다름</span>` : ''}</dd>`).join('')}</dl>`
+  const rows = [['detail', '내용'], ...STEP_FIELDS].filter(([key]) => step[key])
+  return rows.length ? `<dl class="facts">${rows.map(([key, label]) => `<dt>${label}</dt><dd>${esc(step[key])}</dd>`).join('')}</dl>` : ''
+}
+// 고칠 수 없는 제목(title)과 주의사항(caution). 원문 글자를 그대로 보여 준다 (내용 확인·직접 수정에서 같이 쓴다)
+// 잠그기 전에 고친 매뉴얼은 원문과 다를 수 있어 서버가 source_differs로 알려 준다. empty = 비어 있을 때 보여 줄 말
+function lockedPart(step, name, empty = '(비어 있음)') {
+  return `<div class="locked"><strong class="small">${name === 'title' ? '제목' : '주의사항'}</strong>
+    ${step.source_differs?.includes(name) ? '<span class="badge orange">원문과 다름</span>' : '<span class="muted small">원문 그대로 · 고칠 수 없어요</span>'}
+    <p class="keep-lines">${esc(step[name] || empty)}</p></div>`
+}
+const hasCaution = (step) => step.caution || step.source_differs?.includes('caution')
+
+// 규격을 바꾸면 내용에 한 번 적힌 같은 규격도 바꾼다. 제목·주의사항·원문 근거는 원문 그대로 둔다.
+// M8과 M80, 2.5와 12.5를 구분하고, 여러 곳에 있거나 새 규격에 옛 규격이 들어 있으면 직접 고치게 한다.
+function changeSpec(step, value) {
+  const old = (step.spec || '').trim(), next = value.trim()
+  step.spec = next
+  if (!old || !next || old === next) return
+  const literal = old.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+  const pattern = new RegExp('(?<![A-Za-z0-9])(?<!\\d[.,])' + literal + '(?![A-Za-z0-9]|[.,]\\d)', 'g')
+  if (!next.match(pattern) && step.detail.match(pattern)?.length === 1) step.detail = step.detail.replace(pattern, () => next)
 }
 
 // 원문과 다른 값 확정 칸 (내용 확인·직접 수정에서 같이 쓴다). list = 서버가 알려 준 [{ step, title, value, message }]
@@ -77,20 +91,25 @@ function reviewItems() {
       const page = (step.locator.match(/(\d+)쪽/) || [])[1]
       // 토크 문제는 규격 칸이 아니라 정리 내용의 "토크 …" 줄에서 값을 고른다 (공정표 단계)
       // "토크 렌치로 조인다"처럼 값이 아닌 글은 고르지 않는다. 값만 적힌 줄이어야 한다
-      const torque = /토크/.test(issue) && (step.detail || '').match(TORQUE_LINE)
+      // AI 검수 문구는 원문의 여러 값을 옮겨 적을 수 있어 토크 줄이나 규격 칸에 저절로 잇지 않는다
+      const torque = !automatic && /토크/.test(issue) && (step.detail || '').match(TORQUE_LINE)
       const field = !automatic && step.spec ? 'spec' : 'detail'
+      const locked = !step.detail // 주의사항만 있는 단계는 고칠 내용이 없다
       let candidates, apply
-      if (torque) {
+      if (locked) {
+        candidates = [[step.caution, '주의사항 원문 그대로']]
+        apply = () => {}
+      } else if (torque) {
         candidates = [[torque[2].trim(), '원문 표 토크 칸 그대로']]
         apply = (st, v) => { st.detail = st.detail.replace(TORQUE_LINE, (_, label) => label + v) }
       } else {
         candidates = [[step[field], field === 'spec' ? '정리한 규격' : '정리한 내용']]
-        if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장'])
-        apply = (st, v) => { st[field] = v }
+        if (field === 'detail' && step.source_detail && step.source_detail !== step.detail) candidates.push([step.source_detail, '원문 내용'])
+        apply = field === 'spec' ? changeSpec : (st, v) => { st.detail = v }
       }
       list.push({
         type: issueType(issue), title: `${stepIndex + 1}단계 · ${step.title}`, page, locator: step.locator,
-        diff: issue, problem: issue, source: step.quote, candidates, stepIndex, issue, apply, automatic,
+        diff: issue, problem: issue, source: step.quote, candidates, stepIndex, issue, apply, automatic, locked, editsSpec: apply === changeSpec,
         held: (step.holds || {})[issue] || '', image: step.image || '',
       })
     })
@@ -109,6 +128,11 @@ Pages['/review'] = {
     // 서버에 저장된 보류(holds)는 다시 열어도 보류로 보인다
     if (LIVE) s.hold = ITEMS.map((r, i) => (r.held ? i : -1)).filter((i) => i >= 0)
     const item = ITEMS[s.index]
+    const step = LIVE && s.doc.outline[item.stepIndex]
+    const hasPage = LIVE && item.page && /\.pdf$/i.test(s.doc.filename)
+    // AI 검수 문구가 다른 쪽을 견주었으면 그 쪽도 열어 볼 수 있게 한다
+    const relatedPages = hasPage && item.automatic ? [...new Set([...item.problem.matchAll(/PDF ([1-9]\d*)쪽/g)].map(([, page]) => page))]
+      .filter((page) => page !== item.page && s.doc.sections.some((section) => section.locator.startsWith(`PDF ${page}쪽`))) : []
     const left = ITEMS.length - s.done.length - s.hold.length
     // 쪽 그림을 만들 수 없는 원문(TXT 등)은 이 단계에 연결한 사진을 대신 보여 준다
     const picture = !LIVE ? ph('작업 그림', 'tall')
@@ -148,31 +172,33 @@ Pages['/review'] = {
           <section class="card source">
             <div class="source-head">
               <strong class="small">${LIVE ? `원문 ${esc(item.locator)}` : `원문 ${item.page}쪽`}</strong>
-              ${LIVE && item.page && /\.pdf$/i.test(s.doc.filename)
-                ? `<a class="link small" href="${Api.pageImage(s.doc.id, item.page)}" target="_blank" rel="noopener">원문 크게 보기 ↗</a>` : ''}
+              ${hasPage ? `<a class="link small" href="${Api.pageImage(s.doc.id, item.page)}" target="_blank" rel="noopener">원문 크게 보기 ↗</a>` : ''}
+              ${relatedPages.map((page) => `<a class="link small" href="${Api.pageImage(s.doc.id, page)}" target="_blank" rel="noopener">비교한 원문 ${page}쪽 ↗</a>`).join('')}
             </div>
-            ${LIVE && item.page && /\.pdf$/i.test(s.doc.filename)
+            ${hasPage
               ? `<div class="source-view"><img class="page-image" src="${Api.pageImage(s.doc.id, item.page)}" alt="원문 ${item.page}쪽" /></div>
-                 <div class="highlight">${esc(item.source)}</div>`
+                 <div class="highlight keep-lines">${esc(item.source)}</div>`
               : `<div class="paper">
               <div class="line w60"></div><div class="line"></div><div class="line w80"></div>
               ${picture}
-              <div class="highlight">${esc(item.source)}</div>
+              <div class="highlight keep-lines">${esc(item.source)}</div>
               <div class="line w70"></div>
             </div>`}
           </section>
           <section class="card side">
-            <h2>${esc(item.title)}</h2>
+            <h2>${LIVE ? `${item.stepIndex + 1}단계` : esc(item.title)}</h2>
             <div class="notice orange">${LIVE ? esc(item.problem) : `${item.problem}<br><b>${item.diff}</b>`}</div>
             ${item.held ? `<div class="notice blue small">보류 중 · 사유: ${esc(item.held)}</div>` : ''}
-            ${LIVE ? `${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계의 부품·공구·규격·주의사항 고치기</a>` : ''}
+            ${LIVE ? `${lockedPart(step, 'title')}${stepFacts(step)}${hasCaution(step) && !item.locked ? lockedPart(step, 'caution') : ''}
+              <a class="link small" href="#/edit" id="editStep">이 단계의 내용·부품·공구·규격 고치기</a>` : ''}
             ${s.error ? `<div class="error" role="alert">${esc(s.error)}</div>` : ''}
-            <strong class="small">${item.automatic ? '원문과 비교한 뒤 그대로 두거나 고쳐 주세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
+            <strong class="small">${item.locked ? '주의사항만 있는 단계예요. 원문과 같은지 확인해 주세요' : item.automatic ? '원문과 비교한 뒤 그대로 두거나 고쳐 주세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
             ${item.candidates.map(([v, from]) => `
               <button class="choice ${s.choice === v ? 'sel' : ''}" data-v="${esc(v)}">
-                <span class="choice-value">${esc(v) || '(비어 있음)'}</span><span class="muted small">${from}</span>
+                <span class="choice-value ${v.length > 40 || v.includes('\n') ? 'long' : ''}">${esc(v) || '(비어 있음)'}</span><span class="muted small">${from}</span>
               </button>`).join('')}
-            <input class="choice-input" id="typed" placeholder="직접 입력"${LIVE && s.choice !== null && !item.candidates.some(([v]) => v === s.choice) ? ` value="${esc(s.choice)}"` : ''} />
+            <input class="choice-input" id="typed" ${item.locked ? 'hidden' : ''} maxlength="4000" placeholder="${item.automatic ? '내용 전체를 직접 입력' : '직접 입력'}"${LIVE && s.choice !== null && !item.candidates.some(([v]) => v === s.choice) ? ` value="${esc(s.choice)}"` : ''} />
+            ${item.editsSpec ? '<p class="muted small">규격을 바꾸면 내용에 한 번 적힌 같은 규격도 바뀌어요. 제목과 주의사항은 원문 그대로 둬요.</p>' : ''}
             ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
             <button class="link" id="hold">지금 정할 수 없어요 (보류)</button>
             ${s.holding ? `<div class="hold-box"><input class="choice-input" id="holdWhy" placeholder="보류 사유 (필수) 예: 현장 담당자 확인 필요" />
@@ -243,13 +269,16 @@ Pages['/review'] = {
       el.onclick = () => { s.choice = el.dataset.v; s.mismatch = null; rerender() }
     })
     document.getElementById('typed').oninput = (e) => {
-      s.choice = e.target.value || null
+      s.choice = (ITEMS[s.index].editsSpec ? e.target.value.trim() : e.target.value) || null
       if (s.mismatch) { s.mismatch = null; document.getElementById('confirmBox')?.remove() } // 값을 바꾸면 다시 확인한다
       document.getElementById('next').disabled = s.choice === null
       document.querySelectorAll('.choice').forEach((c) => c.classList.remove('sel'))
     }
     if (LIVE) document.getElementById('editStep').onclick = () => { editState.step = ITEMS[s.index].stepIndex + 1 }
-    document.getElementById('all').onclick = () => { editState.tab = 'text'; editState.sel = 0 }
+    document.getElementById('all').onclick = () => {
+      if (LIVE) editState.step = ITEMS[s.index].stepIndex + 1 // 보던 단계를 연다
+      editState.tab = 'text'; editState.sel = 0
+    }
     // 보류: 사유를 적어야 보류할 수 있다. 수치 항목은 보류하면 게시가 막힌다고 함께 알린다.
     document.getElementById('hold').onclick = () => { s.holding = !s.holding; s.mismatch = null; rerender() }
     const why = document.getElementById('holdWhy')
@@ -329,7 +358,7 @@ function emptyReview() {
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
       ${doc.error ? `<div class="notice orange">${esc(doc.error)}</div>` : ''}
       <div class="notice green">원문과 작업 단계를 비교한 뒤 승인해 주세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
-      <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span>${stepFacts(st)}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
+      <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> ${st.source_differs?.includes('title') ? '<span class="badge orange">원문과 다름</span> ' : ''}<span class="muted small">${esc(st.locator)}</span>${stepFacts(st)}${hasCaution(st) ? lockedPart(st, 'caution') : ''}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
       ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인한 내용 파일 받기</a>` : ''}
       ${reviewLogLink(doc)}
       ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}

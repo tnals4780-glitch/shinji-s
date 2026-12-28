@@ -21,11 +21,14 @@ EXPLICIT_NUMBER = re.compile(r"^(?:\d{1,3}[.)]\s+|(?:#{1,6}\s*)?(?:단계|step)\
 # Form layouts often separate the step number from its text with spaces only.
 LOOSE_NUMBER = re.compile(r"^\d{1,3}\s{2,}(?=[^\d\s])")
 NUMBERED_STEP = re.compile(EXPLICIT_NUMBER.pattern + r"|" + LOOSE_NUMBER.pattern, re.I)
+TABLE_NUMBER = re.compile(r"^\s*(?:(?:단계|step)\s*)?\d{1,3}[.)]?\s*\|", re.I)
 TITLE_NUMBER = re.compile(
-    r"^\s*(?:\d{1,3}(?:[.)]\s*|\s{2,}|\s+(?=[^\d\s]))|(?:#{1,6}\s*)?(?:단계|step)\s*\d{1,3}\s*[:.)-]?\s*)", re.I)
+    TABLE_NUMBER.pattern + r"\s*|^\s*(?:\d{1,3}(?:[.)]\s*|\s{2,}|\s+(?=[^\d\s]))"
+    r"|(?:#{1,6}\s*)?(?:단계|step)\s*\d{1,3}\s*[:.)-]?\s*)", re.I)
 INTERVAL_LABEL = re.compile(r"^(?:(?:(?:점검|청소|교체|교환|정비|검사)\s*)?주기|interval|frequency)\s*[:：]", re.I)
 LABELED_FIELD = re.compile(
-    INTERVAL_LABEL.pattern + r"|^(?:부품|공구|규격|토크|조건|적용 조건|주의(?:사항)?|방향"
+    INTERVAL_LABEL.pattern + r"|^(?:부품(?:\s*번호)?|품번|공구|(?:볼트\s*)?규격|(?:(?:체결|조임)\s*)?토크|조건|적용 조건|주의(?:사항)?|방향"
+    r"|(?:피복\s*)?길이|두께|간격|폭|온도|압력|수량|전류|전압|시간"
     r"|part|tool|spec|torque|condition|caution|direction)\s*[:：]",
     re.I,
 )
@@ -34,9 +37,11 @@ FIELD_VALUE = re.compile(
     r"\s*(?:N\s*[·⋅.*-]?\s*m|kgf\s*[·⋅.*-]?\s*c?m|mm|cm|ea|pcs|개|초|%)?",
     re.I,
 )
-TABLE_HEADINGS = {
-    "no", "번호", "순번", "작업명", "항목", "공구", "토크", "단위", "검사", "품번",
-    "품명", "규격", "수량", "개수", "부품", "적용 조건", "비고", "주의사항", "방향",
+WORK_COLUMNS = {"작업", "작업명", "작업 내용", "작업내용", "작업 방법", "작업방법", "task", "operation"}
+MATERIAL_COLUMNS = {"품명", "품번", "자재명", "부품명", "수량", "개수", "qty", "part number"}
+TABLE_HEADINGS = WORK_COLUMNS | MATERIAL_COLUMNS | {
+    "no", "번호", "순번", "항목", "공구", "토크", "단위", "검사",
+    "규격", "부품", "적용 조건", "비고", "주의사항", "방향",
 }
 STANDALONE_HEADERS = {"번호", "순번", "품번", "품명", "수량", "개수", "비고", "단위"}
 OPEN_WRAP = re.compile(r"(?:[,(（/]|\b(?:and|or)|\s(?:및|또는|후)|하고|한 뒤|한 다음)$", re.I)
@@ -61,6 +66,12 @@ DOCUMENT_TITLE = re.compile(
     r"(?:지침서|매뉴얼|설명서|절차서|표준서|사양서|기준서|manual|instructions?|procedure)\s*[.。]?$", re.I)
 CAUTION_WORDS = re.compile(
     r"주의|경고|위험|금지|유의|조심|하지\s*(?:말|마)|않도록|\b(?:caution|warning|danger|do not|never)\b", re.I)
+# 주의사항 자체를 묻는 말. "안전핀 위치"의 안전은 물건 이름이다.
+CAUTION_ASKED = re.compile(r"주의|유의|조심|(?:경고|위험|금지|안전)\s*(?:사항|할|수칙|요인|점)|caution|warning", re.I)
+# 주의사항을 묻는 문장에서 대상이 아닌 말. "작업 중 주의할 점은 모두"의 중, 점은, 모두 같은 말이다.
+CAUTION_FILLER = re.compile(
+    r"(?:주의|유의|조심|경고|위험|금지|안전|cautions?|warnings?|dangers?)(?:사항|점)?|수칙|요인"
+    r"|(?:점|것|거|게|시|중|때)(?:은|는|이|을|를|에)?|모두|모든|전부|전체|이|문서|지침서|매뉴얼|있(?:어|나|나요|는지)|하나요|보여줘|말해줘", re.I)
 DIRECTION_WORDS = re.compile(r"방향|시계|반시계|\b(?:clockwise|direction)\b", re.I)
 # A direction value must name an orientation; sentence tails and table headings do not.
 ORIENTATION = re.compile(
@@ -95,7 +106,8 @@ def _may_be_work(text):
 
 def _is_note(text):
     """An unnumbered caution or direction remark that belongs to the preceding operation."""
-    if NUMBERED_STEP.match(text) or LABELED_FIELD.match(text) or _is_table_header(text) or len(text) > 200:
+    if (NUMBERED_STEP.match(text) or TABLE_NUMBER.match(text) or LABELED_FIELD.match(text)
+            or _is_table_header(text) or len(text) > 200):
         return False
     return bool(NOTE_MARK.match(text) or CAUTION_WORDS.search(text) or DIRECTION_WORDS.search(text))
 
@@ -111,6 +123,8 @@ def _note_text(text):
 def _is_table_header(text):
     cells = [re.sub(r"\s*\([^)]*\)$", "", cell.strip().casefold())
              for cell in re.split(r"\s*\|\s*|\s{2,}", text) if cell.strip()]
+    if len(cells) > 1 and cells[0] in {"번호", "순번", "no", "no.", "step"}:
+        return any(cell in TABLE_HEADINGS for cell in cells[1:])
     return ((len(cells) > 1 and all(cell in TABLE_HEADINGS for cell in cells))
             or (len(cells) == 1 and cells[0] in STANDALONE_HEADERS))
 
@@ -131,12 +145,28 @@ def _continues(previous, current):
     return bool(OPEN_WRAP.search(previous) and not FIELD_VALUE.fullmatch(current))
 
 
-def _step_starts(lines):
-    """Explicit numbers always count; a spaced number needs a sentence ending to rule out list rows."""
+def _table_operation(text, header):
+    """Check the operation column, keeping empty cells in their original positions."""
+    cells = [cell.strip() for cell in text.split("|")]
+    columns = [cell.strip().casefold() for cell in header.split("|")]
+    for index, name in enumerate(columns):
+        if name in WORK_COLUMNS:
+            return index < len(cells) and bool(HAS_TEXT.search(cells[index])) and not FIELD_VALUE.fullmatch(cells[index])
+    if MATERIAL_COLUMNS.intersection(columns):
+        return False
+    # A continuation page can have numbered rows without a repeated header.
+    return bool(re.search(r"(?:다|세요|시오|체결|조립|분리|점검|교체|확인|청소)[.。]?$", cells[1]))
+
+
+def _step_starts(lines, table_header=""):
+    """A table number needs an operation, and a spaced number needs a sentence ending."""
     starts = []
     for index, row in enumerate(lines):
         text = row["text"]
-        if EXPLICIT_NUMBER.match(text):
+        if TABLE_NUMBER.match(text):
+            if _table_operation(text, table_header):
+                starts.append(row["id"])
+        elif EXPLICIT_NUMBER.match(text):
             starts.append(row["id"])
         elif LOOSE_NUMBER.match(text):
             following = lines[index + 1]["text"] if index + 1 < len(lines) else ""
@@ -152,22 +182,32 @@ def prepare_pdf_step_input(data):
     excluded = {row["id"] for row in data["lines"] if MODEL_DIRECTIVE.search(row["text"])}
     excluded |= {row["id"] for row in data["lines"]
                  if _is_document_info(row["text"]) or not HAS_TEXT.search(row["text"])}
+    header = data.get("table_header") or next((row["text"] for row in data["lines"]
+                                              if row["id"] not in excluded and "|" in row["text"]
+                                              and _is_table_header(row["text"])), "")
+    if header:
+        # Keep the header as context, outside the operation spans and missing-row checks.
+        excluded.update(row["id"] for row in data["lines"] if row["text"] == header)
     lines = [row for row in data["lines"] if row["id"] not in excluded]
-    if not any(_may_be_work(row["text"]) for row in lines):
+    numbered = _step_starts(lines, header)
+    if not numbered and not any(_may_be_work(row["text"]) and not TABLE_NUMBER.match(row["text"])
+                                and not _is_table_header(row["text"]) for row in lines):
         # Cover pages, headings and bare table numbers have no operation to segment.
         lines = []
     continuation = [
         row["id"] for previous, row in zip(lines, lines[1:])
-        if row["id"] == previous["id"] + 1 and _continues(previous["text"], row["text"])
+        if row["id"] == previous["id"] + 1 and row["id"] not in numbered and _continues(previous["text"], row["text"])
     ]
     return {
         **data,
         "lines": lines,
-        "numbered_line_ids": _step_starts(lines),
+        **({"table_header": header} if header else {}),
+        "numbered_line_ids": numbered,
         "attribute_line_ids": [row["id"] for row in lines if LABELED_FIELD.match(row["text"])],
         "continuation_line_ids": continuation,
     }, excluded | set(continuation) | {
         row["id"] for row in lines if FIELD_VALUE.fullmatch(row["text"]) or _is_table_header(row["text"])
+        or (TABLE_NUMBER.match(row["text"]) and row["id"] not in numbered)
     }
 
 
@@ -222,6 +262,11 @@ def ground_pdf_step_spans(steps, data, blocked_starts):
     result = []
     for step in valid:
         last = step.last
+        # One returned span can cover several numbered operations. Keep their evidence separate.
+        if step.first in numbered and last in allowed:
+            following = [row for row in numbered if step.first < row <= last]
+            if following:
+                last = min(following) - 1
         if step.first <= last:
             extendable = attached if step.first in numbered else remarks
             while last + 1 in extendable:
@@ -249,7 +294,10 @@ def missing_numbered_step_input(steps, data):
             active = row["id"] in missing
         if active:
             retry_rows.append(row)
-    return {"lines": retry_rows}
+    retry = {"lines": retry_rows}
+    if data.get("table_header"):
+        retry["table_header"] = data["table_header"]
+    return retry
 
 
 def merge_pdf_step_recovery(steps, recovered, retry):
@@ -322,7 +370,7 @@ GENERIC_TERMS = {"작업", "공정", "방법", "사항", "정보", "순서", "�
 ORDER_WORDS = {"순서", "절차", "순서대로"}
 # Requested facets. A row must state the facet itself; a header can only give a numeric cell its meaning.
 QUERY_FACETS = {
-    "caution": re.compile(r"주의|경고|위험|금지|안전|유의|caution|warning|danger", re.I),
+    "caution": re.compile(r"주의|경고|위험|금지|안전|유의|조심|caution|warning|danger", re.I),
     "condition": re.compile(r"조건|경우|적용|예외|condition", re.I),
     "torque": re.compile(r"토크|torque|체결력", re.I),
     "value": re.compile(r"수치|값|단위|규격|치수|unit|value", re.I),
@@ -467,7 +515,7 @@ def _is_step_row(lines, row):
                     or (following and _continues(lines[row - 1], following) and PREDICATE_END.search(following)))))
 
 
-def _facet_hits(facets, quote, header, context):
+def _facet_hits(facets, quote, header, context, caution=False):
     """Count requested facets stated by this row. Unit-bearing rows rank above header-derived values."""
     hits = 0
     numeric = bool(NUMBER.search(quote))
@@ -476,7 +524,7 @@ def _facet_hits(facets, quote, header, context):
     labeled_value = bool(LABELED_FIELD.match(quote) and NUMBER.search(context))
     for facet in facets:
         if facet == "caution":
-            hits += 2 * bool(CAUTION_WORDS.search(quote))
+            hits += 2 * bool(caution or CAUTION_WORDS.search(quote))
         elif facet == "condition":
             hits += 2 * bool(CONDITION_WORDS.search(quote))
         elif facet == "direction":
@@ -528,6 +576,14 @@ def _related_lines(lines, row, locator):
 def _readable_row(quote):
     return (len(quote) <= 800 and not MODEL_DIRECTIVE.search(quote)
             and not any(marker in quote for marker in UNREADABLE_GLYPHS))
+
+
+def _caution_owner(lines, row, cautions, names, locator):
+    """주의사항이 딸린 작업. 주의사항 행과 "주의사항" 제목 행을 거슬러 올라가 처음 만나는 행이다."""
+    listed = [other for other in range(row - 1, 0, -1) if other in names][:1]
+    owner = next((other for other in range(row - 1, 0, -1) if other not in cautions and other not in names), 0)
+    return [{"locator": f"{locator} {other}행", "quote": lines[other - 1]} for other in sorted({owner, *listed} - {0})
+            if owner <= other and _readable_row(lines[other - 1])]
 
 
 PROCESS_LABEL = re.compile(r"^\s*(?:공\s*정\s*명|process(?:\s*name)?)\s*(?:[:：|]|\s{2,})", re.I)
@@ -598,12 +654,15 @@ def _query_plan(question):
     order = bool(query & ORDER_WORDS)
     # Every target in the question must be found next to the evidence, not only in the document title.
     subject = query - facet_terms - GENERIC_TERMS - QUERY_STOPWORDS
+    if "caution" in facets:
+        subject = {term for term in subject if not CAUTION_FILLER.fullmatch(term)}
     specs = {term for term in subject if _is_spec(term)}
     return facets, order, specs, subject - specs
 
 
-def _normalized_lines(text):
-    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+def _numbered_views(lines):
+    """빈칸을 접은 글과 행 번호(1부터). 공정표 단계의 근거는 빈칸을 접어 저장하므로 양쪽을 같은 모양으로 맞춘다."""
+    return [(number, view) for number, view in enumerate((" ".join(_view(line).split()) for line in lines), 1) if view]
 
 
 def _outline_sources(sections, outline, specs, names, pairs):
@@ -614,17 +673,17 @@ def _outline_sources(sections, outline, specs, names, pairs):
     for step in outline:
         locator = re.sub(r" [1-9][0-9]*(?:-[1-9][0-9]*)?행$", "", step.get("locator", ""))
         lines = pages.get(locator)
-        wanted = _normalized_lines(step.get("quote", ""))
+        wanted = [view for _, view in _numbered_views(step.get("quote", "").splitlines())]
         if not lines or not wanted:
             missing.append(step.get("locator", ""))
             continue
-        plain = [" ".join(line.split()) for line in lines]
+        plain = _numbered_views(lines)
         first = next((index for index in range(len(plain) - len(wanted) + 1)
-                      if plain[index:index + len(wanted)] == wanted), None)
+                      if [view for _, view in plain[index:index + len(wanted)]] == wanted), None)
         if first is None:
             missing.append(locator)
             continue
-        row, last = first + 1, first + len(wanted)
+        row, last = plain[first][0], plain[first + len(wanted) - 1][0]
         span = f"{row}-{last}" if last > row else f"{row}"
         source = {"locator": f"{locator} {span}행", "quote": "\n".join(lines[row - 1:last])}
         page = locator.split("쪽", 1)[0] + "쪽"
@@ -644,7 +703,9 @@ def _outline_sources(sections, outline, specs, names, pairs):
     return result, missing
 
 
-def _search_sources(sections, facets, order, specs, names, pairs):
+def _search_sources(sections, facets, order, specs, names, pairs, every_caution=False):
+    """every_caution이면 주의사항으로 나눈 행만 문서 순서대로 모두 준다."""
+    from ai.llm.pdf_parts import caution_rows  # pdf_parts가 이 모듈을 쓰므로 여기서 불러온다.
     is_boilerplate = _boilerplate(sections)
     ranked = []
     for section in sections:
@@ -654,16 +715,18 @@ def _search_sources(sections, facets, order, specs, names, pairs):
         lines = [line.strip() for line in section["text"].splitlines() if line.strip()]
         is_table = locator.endswith(" 표")
         process = _process_row(lines, locator)
+        cautions, listed = caution_rows(lines) if "caution" in facets else (set(), set())
         header, header_row = "", 0
         for row, quote in enumerate(lines, 1):
-            if not _readable_row(quote) or is_boilerplate(quote):
+            # "주의사항" 제목 행은 그 아래 행이 답이다.
+            if not _readable_row(quote) or is_boilerplate(quote) or row in listed:
                 continue
             if is_table and _is_heading_row(lines, row):
                 # The nearest column or sub-heading row above explains the cells below it,
                 # but it is not an answer by itself.
                 header, header_row = quote, row
                 continue
-            if process and process["locator"] == f"{locator} {row}행":
+            if process and process["locator"] == f"{locator} {row}행" or (every_caution and row not in cautions):
                 continue
             last = row
             if order and not is_table and _is_step_row(lines, row):
@@ -674,6 +737,10 @@ def _search_sources(sections, facets, order, specs, names, pairs):
             else:
                 context = [item for item in _related_lines(lines, row, locator)
                            if not row <= int(item["locator"].rsplit(" ", 1)[1][:-1]) <= last]
+                if row in cautions:
+                    known = {item["locator"] for item in context}
+                    context = [item for item in _caution_owner(lines, row, cautions, listed, locator)
+                               if item["locator"] not in known] + context
             if process and process not in context:
                 context.insert(0, process)
             surrounding = " ".join([header] + [item["quote"] for item in context])
@@ -690,7 +757,7 @@ def _search_sources(sections, facets, order, specs, names, pairs):
             if not all(_matches(term, own_terms | near_terms, "", pairs) for term in specs):
                 # A stated size or code is a condition: rows for other sizes do not answer.
                 continue
-            hits = _facet_hits(facets, quote, header, surrounding)
+            hits = _facet_hits(facets, quote, header, surrounding, row in cautions)
             if facets and not hits:
                 continue
             if order and not facets and (is_table or not _is_step_row(lines, row)):
@@ -709,7 +776,8 @@ def _search_sources(sections, facets, order, specs, names, pairs):
             # Prefer column evidence over equivalent flattened rows.
             ranked.append((score, is_table, source, scope))
 
-    ranked.sort(key=lambda match: match[:2], reverse=True)
+    if not every_caution:
+        ranked.sort(key=lambda match: match[:2], reverse=True)
     return [(source, scope) for _, _, source, scope in ranked]
 
 
@@ -761,7 +829,9 @@ def _rank_pdf_evidence(sections, question, outline=None):
         # The saved outline already holds every reviewed step, process forms included, in review order.
         found, missing = _outline_sources(sections, outline, specs, names, pairs)
         return _keep_positions(found), bool(specs or names), missing
-    result = _merge_exact(_search_sources(sections, facets, order, specs, names, pairs))
+    # "주의사항은?"에는 나눠 둔 주의사항이 모두 답이다. 모델이 고르면 빠질 수 있다.
+    every_caution = facets == {"caution"} and not (specs or names or order) and bool(CAUTION_ASKED.search(question))
+    result = _merge_exact(_search_sources(sections, facets, order, specs, names, pairs, every_caution))
     if facets & {"torque", "value"}:
         # Different values usually belong to different conditions; put each value in the first batch.
         groups = {}
@@ -773,7 +843,7 @@ def _rank_pdf_evidence(sections, question, outline=None):
                 if groups[key]:
                     interleaved.append(groups[key].pop(0))
         result = interleaved
-    return result, True, []
+    return result, not every_caution, []
 
 
 def _view(text):

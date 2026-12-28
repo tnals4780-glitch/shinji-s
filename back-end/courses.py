@@ -12,8 +12,9 @@ from pydantic import BaseModel, Field
 
 import llm
 import store
+from ai.rag import shown_title
 from auth import Key, admin_user, current_user
-from values import written_answers, wrong_answers
+from values import flat, written_answers, wrong_answers
 
 NUMERIC = re.compile(r'토크|규격|치수|길이|온도|압력|수치|단위|N·m|(?<![a-z])mm(?![a-z])|(?<![a-z])M\d', re.I)  # 화면의 NUMERIC_ITEM과 같다
 router = APIRouter()
@@ -70,6 +71,11 @@ def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_us
     return {'id': str(course)}
 
 
+def for_lesson(steps):
+    """교육 자료에 쓸 단계. 승인한 제목은 원문 그대로라, 고친 내용과 값이 어긋나면 내용의 첫 줄을 제목으로 쓴다."""
+    return [{**step, 'title': shown_title(step)} for step in steps]
+
+
 def approved_steps(course):
     outline = store.one('''SELECT s.outline FROM wisync.generations g JOIN wisync.approved_outlines s
                            ON s.manual_id = g.manual_id AND s.revision = g.manual_revision
@@ -82,7 +88,7 @@ def build(course):
     row = store.one('''SELECT m.manual_id, m.title, m.version_label, m.source_path, w.mode FROM wisync.generations g
                        JOIN wisync.manuals m ON m.manual_id = g.manual_id
                        JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id WHERE g.generation_id=%s''', (course,))
-    steps, _ = approved_steps(course)
+    steps = for_lesson(approved_steps(course)[0])
     path = store.new_path('videos', '.mp4')
     making = (store.FILES / path).with_name(f'making-{course}.mp4')
     try:
@@ -211,13 +217,16 @@ def body_of(row):
                              JOIN wisync.quiz_choices h ON h.question_id = q.question_id
                              WHERE c.generation_id=%s GROUP BY q.question_id ORDER BY q.question_no''', (row['id'],)).fetchall()
     seconds = found[0]['seconds'] if found else None
-    scenes = [{name: value for name, value in scene.items() if name != 'seconds'} for scene in found]
+    steps, held = approved_steps(row['id'])
+    # 장면 표에 자리가 없는 주의사항은 승인한 단계에서 가져온다. 예전에 승인한 단계는 내용에 이미 들어 있다
+    cautions = {step['no']: step['caution'] for step in steps if flat(step['caution']) not in flat(step['detail'])}
+    scenes = [{**{name: value for name, value in scene.items() if name != 'seconds'}, 'caution': cautions.get(scene['id'], '')} for scene in found]
     places = {scene['id']: scene['locator'] for scene in scenes}
     ready = {'status': 'ready', 'error': ''}
-    return {'study_steps': [{name: scene[name] for name in ('id', 'title', 'detail', 'locator')} for scene in scenes],
+    return {'study_steps': [{name: scene[name] for name in ('id', 'title', 'detail', 'caution', 'locator')} for scene in scenes],
             'scenes': scenes, 'quiz': [{**one, 'locator': places.get(one['step'], '')} for one in quiz],
             'cards': [], 'order': [], 'items': {'video': ready, 'quiz': ready}, 'video_seconds': seconds,
-            'held': [{'id': step['no'], 'title': step['title']} for step in approved_steps(row['id'])[1]]}
+            'held': [{'id': step['no'], 'title': step['title']} for step in held]}
 
 
 @router.get('/llm')
@@ -276,10 +285,12 @@ def run_checks(row):
     items = body.get('items', {})
     made = [items.get(kind, {}).get('status') == 'ready' for kind in ('video', 'quiz')] + [video_path(row['id']) is not None]
     scenes, questions = body.get('scenes', []), body.get('quiz', [])
-    same = [(one['id'], one['title'], one['detail']) for one in scenes] == [(s['no'], s['title'], s['detail']) for s in steps]
+    lesson = for_lesson(steps)
+    same = [(one['id'], one['detail']) for one in scenes] == [(s['no'], s['detail']) for s in steps] and all(
+        one['title'] in (step['title'], shown['title']) for one, step, shown in zip(scenes, steps, lesson))
     known = {step['no'] for step in steps}
     grounded = bool(questions) and all(one['step'] in known and len(set(one['choices'])) == len(one['choices']) >= 2 for one in questions)
-    wrong = wrong_answers(questions, steps) if grounded else []
+    wrong = wrong_answers(questions, lesson) if grounded else []  # 원문 제목에 남은 옛 값을 정답의 근거로 치지 않는다
     confirmed = [{'step': step['no'], 'title': step['title'], 'value': value, 'reason': reason}
                  for step in steps for value, reason in step['confirmed'].items()]
     latest = manual['status'] == 'approved' and manual['revision'] == row['revision']

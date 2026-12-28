@@ -3,7 +3,10 @@
 LLM 담당이 ai/ai/connect.py에 아래 함수를 만들면 서버를 다시 켤 때 저절로 연결된다. 둘은 따로 연결되고, make_steps가 먼저 있어야 한다.
     make_steps(pdf, sections, progress)                → {'steps': [...], 'note': ''}
     make_content(manual, steps, video_path, progress)  → {'scenes': [...], 'quiz': [...], 'seconds': 123.4}
-없으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
+단계는 제목(title), 내용(detail), 주의사항(caution)으로 나뉜다. 제목과 주의사항은 원문 그대로 쓰고, 주의사항만 있는 단계는 내용이 빈 글자다.
+없어도 되는 함수: read_image(pdf, page, text) → {'locator': ..., 'text': ...}는 쪽의 그림에만 있는 글을 읽고, check()는 AI가 켜져 있는지 본다.
+make_steps가 없거나 AI가 꺼져 있으면(ConnectionError) 올린 PDF는 'AI 연결 대기'로 남아 기다린다.
+그동안 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
 """
 import importlib
 import json
@@ -23,6 +26,10 @@ class LlmError(ValueError):
     """관리자 화면에 그대로 보여 줄 문구."""
 
 
+class AiOff(LlmError):
+    """AI가 꺼져 있다. 올린 PDF는 실패가 아니라 AI가 켜질 때까지 기다린다."""
+
+
 class Step(BaseModel):
     title: str = Field(max_length=200)
     detail: str = Field(max_length=16000)
@@ -39,6 +46,11 @@ class Step(BaseModel):
     issues: list[str] = Field([], max_length=50)
     holds: dict[str, str] = {}
     confirmed: dict[str, str] = {}
+
+
+class Section(BaseModel):
+    locator: str = Field(min_length=1, max_length=100)
+    text: str = ''
 
 
 class Outline(BaseModel):
@@ -108,12 +120,31 @@ def call(function, *args):
     """LLM 담당 코드가 ValueError('문구')를 내면 그 문구를 화면에 보여 주고, 다른 오류는 서버 창에 남긴다."""
     try:
         return function(*args)
+    except ConnectionError as err:
+        raise AiOff('AI가 꺼져 있어요. 서버 PC에서 AI를 켜 주세요.') from err
     except ValueError as err:
         logging.warning('LLM 오류: %s', err, exc_info=True)
         raise LlmError(str(err) or 'AI가 결과를 만들지 못했어요.') from err
     except Exception as err:
         logging.exception('LLM 오류')
         raise LlmError('AI가 결과를 만들지 못했어요. 계속 안 되면 서버 담당자에게 알려 주세요.') from err
+
+
+def is_on():
+    """올린 PDF를 지금 정리할 수 있는가. 꺼진 것이 아닌 오류는 정리할 때 화면에 알린다."""
+    try:
+        getattr(module, 'check', lambda: None)()
+    except ConnectionError:
+        return False
+    except Exception:
+        logging.warning('AI가 켜져 있는지 확인하지 못했어요.', exc_info=True)
+    return bool(module)
+
+
+def read_image(pdf, page, text):
+    """쪽의 그림에만 있는 글 {locator, text}. 읽는 기능이 없으면 None."""
+    function = getattr(module, 'read_image', None)
+    return shaped(Section, call(function, pdf, page, text)) if function else None
 
 
 def outline_of(pdf, sections, progress):

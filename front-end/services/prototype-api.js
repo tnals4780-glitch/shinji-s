@@ -114,8 +114,10 @@ const Api = {
 }
 
 // 서버의 확인 필요 문구(issues)를 화면설계서의 4가지 분류로 나눈다.
-// 백엔드가 분류를 따로 주지 않아서 문구의 낱말로 고른다. 분류 API가 생기면 이 함수만 바꾸면 된다.
 function issueType(text) {
+  // 원문 인용에 다른 분류의 단어가 있어도 PDF 검수 결과를 우선한다.
+  const finding = text.match(/^AI 검수: (값이 없음|값이 다름)(?: · |$)/)
+  if (finding) return finding[1]
   if (/이름|명칭|용어/.test(text)) return '이름이 다름'
   if (/다릅니다|달라|여러 개|서로/.test(text)) return '값이 다름'
   if (/없습니다|없어|비어|빠/.test(text)) return '값이 없음'
@@ -127,7 +129,7 @@ function issueType(text) {
 const MANUAL_STATUS = {
   waiting: { label: '대기 중', tone: 'blue', wait: '대기 중…' },
   converting: { label: '변환 중', tone: 'blue', wait: '변환 중…' },
-  llm_wait: { label: 'AI 연결 대기', tone: 'gray' }, // 글자는 읽었고, LLM 담당의 기능이 연결되면 이어서 정리한다
+  llm_wait: { label: 'AI 연결 대기', tone: 'gray' }, // 글자는 읽었고, AI가 켜지면 서버가 저절로 이어서 정리한다
   draft: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   needs_review: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   approved: { label: '확인 완료', tone: 'green', next: '/preview', btn: '미리보기' },

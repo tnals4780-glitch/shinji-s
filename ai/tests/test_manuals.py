@@ -1,4 +1,5 @@
 """ai/manuals.py 시험. 임시 PostgreSQL과 합성 PDF만 쓴다. 실행: python -m unittest discover -s tests"""
+import base64
 import contextlib
 import json
 import os
@@ -59,11 +60,14 @@ def setUpModule():
 class FakeModel:
     """Ollama 자리에 넣는 가짜 응답기. 실제 OllamaClient를 거치므로 보낸 내용이 그대로 기록된다."""
 
-    def __init__(self, pick=None, reply=None, steps=None):
+    def __init__(self, pick=None, reply=None, steps=None, image_lines=None, review=None):
         self.steps = steps  # 받은 행으로 단계 목록을 만드는 함수(기본: 번호마다 한 단계)
         self.pick = pick or (lambda evidence: list(evidence)[:6])
         self.reply = reply  # 정해 둔 HTTP 응답(오류 시험)
         self.requests = []
+        self.image_lines = image_lines or {}
+        self.review = review
+        self.images = []
         self.client = OllamaClient(transport=httpx.MockTransport(self._handle))
 
     def _handle(self, request):
@@ -75,7 +79,12 @@ class FakeModel:
         self.requests.append(data)
         if self.reply:
             return self.reply
-        if "lines" in data:
+        if images := body["messages"][1].get("images"):
+            self.images.append((data, base64.b64decode(images[0], validate=True)))
+            result = {"lines": self.image_lines[data["page"]]}
+        elif "pairs" in data:
+            result = self.review(data["pairs"]) if self.review else {"conflicts": [], "references": []}
+        elif "lines" in data:
             ids, starts = [row["id"] for row in data["lines"]], data["numbered_line_ids"]
             ends = [ids[ids.index(start) - 1] for start in starts[1:]] + ids[-1:]
             result = {"steps": [{"first": first, "last": last, "facts": None} for first, last in zip(starts, ends)]}
@@ -172,7 +181,7 @@ class SaveAndReadTest(ManualCase):
     def test_any_json_outline_survives(self):
         outline = [{"title": "한글 \"따옴표\" \\ 100%s 🔧", "목록": [[1, [2.5, -3]], [], {"값": None}], "수": 12.50,
                     "큰수": 9007199254740993, "없음": None, "참": True, "줄": "첫째\n둘째"}]
-        with mock.patch.object(manuals, "_analyze", return_value=(outline, [])):
+        with mock.patch.object(manuals, "analyze_sections", return_value=(outline, [])):
             saved = self.analyze()
         again = get_manual(SERVER.connect, account_id=self.owner, manual_id=saved.manual_id)
         self.assertEqual(again.outline, outline)
@@ -188,8 +197,7 @@ class SaveAndReadTest(ManualCase):
         self.assertEqual(len(saved.outline), 1)
         self.assertEqual((saved.outline[0]["title"], saved.outline[0]["part"], saved.outline[0]["spec"]),
                          ("전원을 끄고 연다.", "전면 덮개", ""))
-        self.assertEqual(saved.outline[0]["issues"], [
-            "단계 제목을 원문과 대조하세요.", "규격 항목의 근거가 없어 값을 제외했습니다."])
+        self.assertEqual(saved.outline[0]["issues"], ["규격 항목의 근거가 없어 값을 제외했습니다."])
         self.assertTrue(any("행 범위" in text for text in saved.warnings))
 
     def test_long_page_is_split_without_losing_line_numbers(self):
@@ -208,13 +216,13 @@ class SaveAndReadTest(ManualCase):
         self.assertEqual((self.rows(), len(self.model.requests)), (1, calls))
 
     def test_source_registered_during_analysis(self):
-        real = manuals._analyze
+        real = manuals.analyze_sections
 
         def race(*args):
-            with mock.patch.object(manuals, "_analyze", real):
+            with mock.patch.object(manuals, "analyze_sections", real):
                 self.analyze()
             return real(*args)
-        with mock.patch.object(manuals, "_analyze", race):
+        with mock.patch.object(manuals, "analyze_sections", race):
             self.fails("source_in_use", self.analyze)
         self.assertEqual(self.rows(), 1)
 
@@ -296,8 +304,12 @@ class AskTest(ManualCase):
                         self.only_from(allowed)
             # 어느 문서에나 있는 낱말로 물어 모델이 불리는 경우도 본다.
             self.model.requests.clear()
-            self.ask(manual_id, "주의사항은?", account=owners[name])
+            self.ask(manual_id, "주의사항과 조건은?", account=owners[name])
             self.assertEqual(bool(self.model.requests), name != "C")  # C에는 주의 문장이 없다
+            found = self.ask(manual_id, "주의할 점은?", account=owners[name]).citations  # 주의사항 전체는 모델 없이 답한다
+            cautions = [line for page in docs[name] for line in page if line.startswith("주의")]
+            self.assertEqual([item["quote"] for item in found], cautions)
+            self.assertEqual([(item["detail"], item["caution"]) for item in found], [("", line) for line in cautions])
             self.ask(manual_id, "작업 순서 알려줘", account=owners[name])
             self.only_from(allowed)
 
@@ -337,12 +349,12 @@ class AccessTest(ManualCase):
         self.assertEqual((self.rows(), self.model.requests), (0, []))
 
     def test_account_blocked_during_analysis_saves_nothing(self):
-        real = manuals._analyze
+        real = manuals.analyze_sections
 
         def block_first(*args):
             self.block(self.owner)
             return real(*args)
-        with mock.patch.object(manuals, "_analyze", side_effect=block_first):
+        with mock.patch.object(manuals, "analyze_sections", side_effect=block_first):
             self.fails("not_found", self.analyze)
         self.assertEqual(self.rows(), 0)
 
@@ -446,7 +458,7 @@ def steps_r(data):
             {"first": 3, "last": 3, "facts": facts(spec="12.5 N·m")}, {"first": 4, "last": 4, "facts": None}]
 
 
-ISSUES_R = [["단계 제목을 원문과 대조하세요.", "규격 항목의 근거가 없어 값을 제외했습니다."], ["단계 번호가 연속적이지 않습니다."],
+ISSUES_R = [["규격 항목의 근거가 없어 값을 제외했습니다."], ["단계 번호가 연속적이지 않습니다."],
             ["작업 순서가 명확한지 확인하세요."], []]
 
 
@@ -461,11 +473,14 @@ class FormCase(ManualCase):
         self.assertTrue(outline)
         for step in outline:
             self.assertEqual(set(step), {"title", "detail", "locator", "quote", "ordered", "issues", *FIELDS})
-            for name, low, high in (("title", 1, 180), ("detail", 1, 1600), ("quote", 1, 16000),
-                                    *((name, 0, 500 if name == "caution" else 300) for name in FIELDS)):
+            for name, low, high in (("title", 1, 180), ("detail", 0 if step["caution"] else 1, 1600), ("quote", 1, 16000),
+                                    *((name, 0, 4000 if name == "caution" else 300) for name in FIELDS)):
                 self.assertIs(type(step[name]), str, name)
                 self.assertTrue(low <= len(step[name]) <= high, name)
-            self.assertEqual(step["detail"], step["quote"])
+            # 제목·내용·주의사항은 모두 원문 글자 그대로이고, 주의사항은 내용에 섞이지 않는다.
+            for line in [step["title"], *step["detail"].splitlines(), *step["caution"].splitlines()]:
+                self.assertIn(line, step["quote"])
+            self.assertFalse(step["caution"] and step["caution"] in step["detail"])
             self.assertRegex(step["locator"], r"\APDF [1-9][0-9]*쪽\Z")
             self.assertIs(type(step["ordered"]), bool)
             self.assertIs(type(step["issues"]), list)
@@ -526,12 +541,13 @@ class FormatTest(FormCase):
         self.assertEqual(step["issues"], ["부품 항목의 근거가 없어 값을 제외했습니다.", "규격 항목의 근거가 없어 값을 제외했습니다."])
 
     def test_long_values_are_not_cut_silently(self):
-        line = "1. " + "가나다라마바사 " * 50 + "조인다."
-        model = FakeModel(steps=lambda data: [{"first": 1, "last": 1, "facts": facts(spec=line[3:], caution=line[3:])}])
-        saved = self.read(self.analyze(pages=[[line]], client=model.client))
+        line, caution = "1. " + "가나다라마바사 " * 50 + "조인다.", "주의: " + "아자차카타파하 " * 65 + "만지지 않는다."
+        model = FakeModel(steps=lambda data: [{"first": 1, "last": 2, "facts": facts(spec=line[3:], caution="요약한 주의")}])
+        saved = self.read(self.analyze(pages=[[line, caution]], client=model.client))
         self.check_steps(saved.outline)
         step = saved.outline[0]
-        self.assertEqual((step["detail"], step["spec"], step["caution"]), (line, "", line[3:]))
+        self.assertGreater(len(caution), 500)
+        self.assertEqual((step["detail"], step["spec"], step["caution"]), (line, "", caution))
         self.assertTrue(line[3:].startswith(step["title"]))
         self.assertEqual(step["issues"], ["단계 제목이 180자를 넘어 줄였습니다. 원문을 확인하세요.",
                                           "규격 항목이 300자를 넘어 비어 있습니다. 원문을 확인하세요."])
@@ -566,6 +582,86 @@ class FormatTest(FormCase):
         self.assertEqual(saved.outline[0]["detail"], page[1])
         self.assertEqual([note.split(":")[0] for note in saved.warnings], ["PDF 1쪽 1행", "PDF 1쪽 3행"])
         self.assertEqual(self.stored(saved), ("needs_review", "\n".join(saved.warnings)))
+
+    def test_review_search_uses_only_current_pdf_and_compatible_conditions(self):
+        self.analyze("other.pdf", pages=[["1. 전면 단자 볼트를 조인다.", "토크: 999 N·m"]])
+        pages = [
+            ["1. 전면 단자 볼트를 조인다.", "토크: 10 N·m", "조건: 정지 시"],
+            ["2. 전면 단자 볼트를 조인다.", "토크: 12 N·m", "조건: 정지 시"],
+            ["3. 전면 단자 볼트를 조인다.", "토크: 18 N·m", "조건: 운전 시"],
+            ["4. 측면 단자 볼트를 조인다.", "토크: 20 N·m", "조건: 정지 시"],
+        ]
+        model = FakeModel(review=lambda pairs: {"conflicts": [1, 91], "references": []})
+        saved = self.read(self.analyze(pages=pages, client=model.client))
+        requests = [request["pairs"] for request in model.requests if "pairs" in request]
+        self.assertEqual([len(pairs) for pairs in requests], [1])
+        self.assertNotIn("999", str(requests))
+        self.assertEqual(saved.status, "needs_review")
+        issues = [issue for step in saved.outline for issue in step["issues"]]
+        self.assertEqual(issues, ["AI 검수: 값이 다름 · 토크 · PDF 1쪽 2행 「10 N·m」 ↔ PDF 2쪽 2행 「12 N·m」"])
+        self.assertEqual([step["quote"] for step in saved.outline], ["\n".join(rows) for rows in pages])
+
+    def test_review_blank_is_not_filled_from_another_page(self):
+        model = FakeModel(review=lambda pairs: {"conflicts": [1], "references": [1, 34]})
+        pages = [["1. 단자 볼트를 체결한다.", "규격:"], ["2. 단자 볼트를 체결한다.", "규격: M8"]]
+        saved = self.read(self.analyze(pages=pages, client=model.client))
+        step = saved.outline[0]
+        self.assertEqual(step["issues"], ["AI 검수: 값이 없음 · 규격 · PDF 1쪽 2행 · 참고 PDF 2쪽 2행 「M8」"])
+        self.assertEqual((step["spec"], step["detail"], step["quote"]), ("", "\n".join(pages[0]), "\n".join(pages[0])))
+
+    def test_review_table_blanks_and_units_use_real_cells(self):
+        section = {"locator": "PDF 4쪽 1번 표", "text": (
+            "번호 | 작업명 | 규격 | 토크(N·m) | 비고\n"
+            "1 | 덮개 조립 |  | 12 | \n"
+            "2 | 후면 고정 |  |  | \n"
+            "3 | 측면 고정 | 해당 없음 | 0 | "),
+            "merged_cells": [[3, 3]]}
+        steps, warnings = manuals.analyze_sections([section], self.model.client)
+        self.assertEqual(warnings, [])
+        self.assertEqual([step["issues"] for step in steps], [
+            ["AI 검수: 값이 없음 · 규격 · PDF 4쪽 1번 표 2행"],
+            ["AI 검수: 값이 없음 · 토크 · PDF 4쪽 1번 표 3행"], []])
+        self.assertEqual(steps[0]["quote"], section["text"].splitlines()[1])
+        self.assertEqual([step["spec"] for step in steps], ["", "", ""])
+
+    def test_review_retrieves_the_matching_table_row_and_keeps_columns(self):
+        sections = [{"locator": "PDF 1쪽", "text": "1. 전면 덮개 볼트를 12 N·m로 조인다."},
+                    {"locator": "PDF 2쪽 1번 표", "text": "번호 | 작업명 | 규격 | 토크(N·m)\n2 | 전면 덮개 볼트 체결 | M8 | 15"}]
+        model = FakeModel(steps=lambda data: [{"first": row, "last": row,
+                                               "facts": {"spec": "15"} if "table_header" in data else None}
+                                              for row in data["numbered_line_ids"]],
+                          review=lambda pairs: {"conflicts": [1], "references": []})
+        steps, warnings = manuals.analyze_sections(sections, model.client)
+        self.assertEqual(warnings, [])
+        self.assertEqual(steps[1]["spec"], "M8")
+        self.assertEqual(steps[0]["issues"], [
+            "AI 검수: 값이 다름 · 토크 · PDF 1쪽 1행 「12 N·m」 ↔ PDF 2쪽 1번 표 2행 「15」 (단위 N·m)"])
+
+    def test_equivalent_units_and_unrelated_documents_need_no_review_call(self):
+        pages = [["1. 전면 덮개 볼트를 12.0 N·m로 조인다."],
+                 ["2. 전면 덮개 볼트를 12 Nm로 조인다.", "3. 급유한다. (규격: ___)"]]
+        saved = self.analyze(pages=pages)
+        self.assertFalse(any("pairs" in request for request in self.model.requests))
+        self.assertEqual([s["issues"] for s in saved.outline], [
+            [], [], ["AI 검수: 값이 없음 · 규격 · PDF 2쪽 2행 「___」"]])
+
+    def test_review_preserves_wrapped_values_and_recognizes_missing_units(self):
+        page = ["1. 볼트를 조인다.", "규격:", "M8", "토크: 10", "N·m", "2. 접지선을 25로 조인다.",
+                "3. 스위치를 닫는다.", "4. 전원을 끈다.", "공구: ___"]
+        saved = self.analyze(pages=[page])
+        self.assertEqual([step["issues"] for step in saved.outline], [
+            [], ["AI 검수: 값이 없음 · 토크 단위 · PDF 1쪽 6행 「25」"],
+            [], ["AI 검수: 값이 없음 · 공구 · PDF 1쪽 9행 「___」"]])
+
+    def test_review_rejects_fabricated_response_and_keeps_extracted_text(self):
+        def invalid(pairs):
+            return {"conflicts": [1], "references": [], "value": "임의의 교정값"}
+        first = "1. 전면 단자 볼트를 10 N·m로 조인다."
+        second = "2. 전면 단자 볼트를 12 N·m로 조인다."
+        saved = self.analyze(pages=[[first], [second]], client=FakeModel(review=invalid).client)
+        self.assertEqual([step["detail"] for step in saved.outline], [first, second])
+        self.assertEqual(saved.warnings, ["PDF 1쪽 1행부터 관련 원문 비교를 완료하지 못했습니다."])
+        self.assertNotIn("임의의 교정값", str(saved))
 
     def test_missing_source_rows_are_kept_as_warnings(self):
         def skip(data):
@@ -629,9 +725,23 @@ class ScreenTest(FormCase):
         saved = self.read(self.analyze(pages=DOC_R, client=FakeModel(steps=steps_r).client))
         document = self.document(saved)
         result = self.screen(document)
-        self.assertEqual(len(result["items"]), 4)
-        self.assertEqual([item["type"] for item in result["items"]], ["뜻이 애매함", "값이 없음", "뜻이 애매함", "뜻이 애매함"])
+        self.assertEqual([item["type"] for item in result["items"]], ["값이 없음", "뜻이 애매함", "뜻이 애매함"])
         self.check_screen(document, result)
+        # 제목과 주의사항은 보여 주기만 하고 입력 칸이 없다.
+        for html in result["edit"]:
+            self.assertNotRegex(html, r'name="(?:title|caution)"')
+        self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</p>", result["review"][0])
+        self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</p>", result["edit"][0])
+
+    def test_step_with_only_a_caution_can_be_confirmed(self):
+        saved = self.read(self.analyze(pages=[["주의: 젖은 손으로 만지지 않는다.", "1. 덮개를 연다."]]))
+        self.assertEqual([(step["detail"], step["caution"], step["ordered"], step["issues"]) for step in saved.outline],
+                         [("", "주의: 젖은 손으로 만지지 않는다.", True, []), ("1. 덮개를 연다.", "", True, [])])
+        self.check_steps(saved.outline)
+        doc = self.document(saved, [{**saved.outline[0], "issues": ["원문 확인"]}, saved.outline[1]])
+        result = self.screen(doc, {"do": "confirm", "issue": "원문 확인"})
+        self.check_screen(doc, result)
+        self.assertEqual(result["outline"], [{**saved.outline[0], "issues": []}, saved.outline[1]])
 
     def test_document_warning_is_shown_when_nothing_is_left(self):
         model = FakeModel(steps=lambda data: [{"first": 1, "last": 1, "facts": None}])
@@ -642,21 +752,54 @@ class ScreenTest(FormCase):
         self.assertEqual(result["items"], [])
         self.assertIn("PDF 1쪽 2행: 번호가 있는 원문이 단계에서 누락됐습니다.", result["review"][0])
 
+    def test_spec_change_updates_review_edit_and_rag(self):
+        line = "1. M8 볼트를 조인다. M80은 제외한다."
+        saved = self.analyze(pages=[[line]])
+        step = saved.outline[0]
+        step.update(spec="M8", issues=["규격 확인"])
+        doc = self.document(saved)
+        for action in ({"do": "confirm", "issue": "규격 확인", "value": "M10"},
+                       {"do": "edit", "step": 0, "typed": {"spec": "M10", "resolved": "on"}}):
+            result = self.screen(doc, action)
+            self.assertIn('name="spec"', result["edit"][0])
+            changed = result["outline"][0]
+            self.assertEqual(changed["spec"], "M10")
+            self.assertEqual(changed["detail"], line.replace("M8 ", "M10 "))
+            self.assertEqual((changed["title"], changed["quote"]), (step["title"], line))  # 제목은 원문 그대로다.
+            self.assertEqual(changed["issues"], [])
+            with SERVER.connect() as db:
+                db.execute("UPDATE wisync.manuals SET outline = %s::jsonb WHERE manual_id = %s",
+                           (json.dumps([changed]), saved.manual_id))
+            found = rag.search(SERVER.connect, account_id=self.owner, manual_id=saved.manual_id,
+                               question="M10 볼트 규격은?")
+            self.assertEqual([source["spec"] for source in found.sources], ["M10"])
+            self.assertNotIn("M8 ", found.sources[0]["title"])  # 옛 값이 남은 제목은 답에 쓰지 않는다.
+            self.assertEqual(found.omitted, [])
+
+        repeated = {**step, "detail": "M8 볼트를 조인다. M8 볼트를 확인한다."}
+        doc = self.document(saved, [repeated])
+        changed = self.screen(doc, {"do": "confirm", "issue": "규격 확인", "value": "M10"})["outline"][0]
+        self.assertEqual(changed["detail"], repeated["detail"])
+        correction = "M10 볼트를 조이고 체결 상태를 확인한다."
+        changed = self.screen(doc, {"do": "edit", "step": 0, "typed": {"spec": "M10", "detail": correction}})["outline"][0]
+        self.assertEqual((changed["title"], changed["detail"], changed["quote"]), (step["title"], correction, line))
+
     def test_confirm_hold_and_edit_survive_saving(self):
         saved = self.read(self.analyze(pages=DOC_R, client=FakeModel(steps=steps_r).client))
+        correction = "4. 접지선을 단자에 끝까지 연결한다."
         result = self.screen(
             self.document(saved), {"do": "confirm", "issue": ISSUES_R[0][0]},
             {"do": "hold", "issue": ISSUES_R[1][0], "why": "현장 담당자 확인"},
-            {"do": "edit", "step": 3, "typed": {"title": "고친 제목"}})
+            {"do": "edit", "step": 3, "typed": {"title": "고친 제목", "caution": "고친 주의", "detail": correction}})
         changed = result["outline"]
         self.assertEqual([step["issues"] for step in changed], [ISSUES_R[0][1:], *ISSUES_R[1:]])
         self.assertEqual(changed[1]["holds"], {ISSUES_R[1][0]: "현장 담당자 확인"})
         self.assertIn({"issue": ISSUES_R[1][0], "held": "현장 담당자 확인"}, result["left"])
         # 고치지 않은 칸은 화면을 거쳐도 그대로다(원문 위치가 빈 값으로 바뀌지 않는다).
         for index, (before, after) in enumerate(zip(saved.outline, changed)):
-            for name in set(before) - {"issues"} - ({"title"} if index == 3 else set()):
+            for name in set(before) - {"issues"} - ({"detail"} if index == 3 else set()):
                 self.assertEqual(after[name], before[name], (index, name))
-        self.assertEqual(changed[3]["title"], "고친 제목")
+        self.assertEqual(changed[3]["detail"], correction)
 
         with SERVER.connect() as db:  # 서버의 검토 저장을 대신해 앱 역할로 저장한다.
             db.execute("UPDATE wisync.manuals SET outline = %s::jsonb WHERE manual_id = %s AND owner_account_id = %s",
@@ -692,7 +835,7 @@ class PsycopgTest(FormCase):
         saved = self.read(self.analyze(pages=pages, client=model.client))
         self.check_steps(saved.outline)
         self.assertEqual([step["issues"] for step in saved.outline], ISSUES_R)
-        self.assertEqual(saved.outline[0]["detail"], "\n".join(DOC_R[0][:2]))
+        self.assertEqual((saved.outline[0]["detail"], saved.outline[0]["caution"]), tuple(DOC_R[0][:2]))
         self.assertEqual((saved.status, len(saved.warnings)), ("needs_review", 3))
         self.assertEqual(self.stored(saved), ("needs_review", "\n".join(saved.warnings)))
         answer = self.ask(saved.manual_id, "M8 볼트 체결 토크는?")
@@ -707,20 +850,20 @@ class PsycopgTest(FormCase):
     def test_json_types_survive(self):
         outline = [{"한글": "따옴표 \" ' \\ %s %% %(x)s 🔧", "중첩": [[1, [2, []]], {"값": [None]}], "없음": None,
                     "참": True, "거짓": False, "큰수": 12345678901234567890123, "음수": -7, "소수": [0.1, 12.5, 1.0]}]
-        with mock.patch.object(manuals, "_analyze", return_value=(outline, [])):
+        with mock.patch.object(manuals, "analyze_sections", return_value=(outline, [])):
             saved = self.read(self.analyze())
         again = get_manual(SERVER.connect, account_id=self.owner, manual_id=saved.manual_id).outline
         # 1과 True, 1과 1.0도 구분되도록 글자로 비교한다.
         self.assertEqual(json.dumps(again, sort_keys=True), json.dumps(outline, sort_keys=True))
 
     def test_unique_violation_rolls_back(self):
-        real = manuals._analyze
+        real = manuals.analyze_sections
 
         def race(*args):
-            with mock.patch.object(manuals, "_analyze", real):
+            with mock.patch.object(manuals, "analyze_sections", real):
                 self.analyze()
             return real(*args)
-        with mock.patch.object(manuals, "_analyze", race):
+        with mock.patch.object(manuals, "analyze_sections", race):
             error = self.fails("source_in_use", self.analyze)
         self.assertIs(type(error.__context__), psycopg.errors.UniqueViolation)
         self.assertEqual((error.__context__.sqlstate, self.rows()), ("23505", 1))
@@ -729,7 +872,7 @@ class PsycopgTest(FormCase):
 
     def test_check_violation_rolls_back(self):
         # outline이 배열이 아니면 004의 CHECK가 거부한다.
-        with mock.patch.object(manuals, "_analyze", return_value=({"배열": "아님"}, ["경고"])), \
+        with mock.patch.object(manuals, "analyze_sections", return_value=({"배열": "아님"}, ["경고"])), \
                 self.assertRaises(psycopg.errors.CheckViolation) as caught:
             self.analyze()
         self.assertEqual((caught.exception.sqlstate, self.rows()), ("23514", 0))
@@ -794,6 +937,48 @@ class PdfReadTest(ManualCase):
         self.assertEqual(warnings, ["PDF 1쪽: 이미지 안의 텍스트는 미판독 상태입니다. 원본을 확인하세요.",
                                     "PDF 3쪽: 읽을 수 있는 텍스트가 없습니다. 스캔·벡터 영역은 미판독 상태입니다.",
                                     "PDF 4쪽: 이미지 안의 텍스트는 미판독 상태입니다. 원본을 확인하세요."])
+
+    def test_analysis_sends_mixed_and_scanned_pages_with_images(self):
+        first, second, scanned = "1. 전면 덮개를 연다.", "2. 전면 덮개를 닫는다.", "3. M8 볼트를 조인다."
+        picture = {"image": (0, 0, 595, 842)}
+        model = FakeModel(image_lines={2: [second], 3: [scanned]})
+        saved = self.analyze(pages=[[first], [second, picture], [picture]], client=model.client)
+        self.assertEqual([data["page"] for data, _ in model.images], [2, 3])
+        self.assertEqual([data["text_layer"] for data, _ in model.images], [second, ""])
+        self.assertTrue(all(image.startswith(b"\xff\xd8\xff") for _, image in model.images))
+        self.assertEqual([step["quote"] for step in saved.outline], [first, second, scanned])
+        self.assertEqual(saved.status, "needs_review")
+        self.assertEqual(saved.outline[-1]["locator"], "PDF 3쪽 이미지 판독")
+        self.assertIn(manuals.IMAGE_REVIEW_ISSUE, saved.outline[-1]["holds"])
+        found = rag.search(SERVER.connect, account_id=self.owner, manual_id=saved.manual_id, question="M8 볼트")
+        self.assertEqual(found.sources, [])
+
+    def test_image_only_pdf_can_be_analyzed(self):
+        scanned = "1. M8 볼트를 조인다."
+        model = FakeModel(image_lines={1: [scanned]})
+        saved = self.analyze(pages=[[{"image": (0, 0, 595, 842)}]], client=model.client)
+        self.assertEqual(saved.outline[0]["quote"], scanned)
+        self.assertEqual(self.ask(saved.manual_id, "M8 볼트").status, "no_evidence")
+
+    def test_review_scans_keep_numbering_and_show_both_pages(self):
+        model = FakeModel(image_lines={1: ["1. 단자 볼트를 체결한다.", "토크: 10 N·m"],
+                                       2: ["2. 단자 볼트를 체결한다.", "토크: 15 N·m"]},
+                          review=lambda pairs: {"conflicts": [1], "references": []})
+        saved = self.analyze(pages=[[{"image": (0, 0, 595, 842)}]] * 2, client=model.client)
+        self.assertTrue(all(step["ordered"] for step in saved.outline))
+        self.assertEqual(saved.outline[0]["issues"], [
+            manuals.IMAGE_REVIEW_ISSUE,
+            "AI 검수: 값이 다름 · 토크 · PDF 1쪽 이미지 판독 2행 「10 N·m」 ↔ PDF 2쪽 이미지 판독 2행 「15 N·m」"])
+
+    def test_image_failure_preserves_text_analysis(self):
+        line = "1. 전면 덮개를 연다."
+        picture = {"image": (0, 0, 595, 842)}
+        with mock.patch.object(self.model.client, 'run_image',
+                               side_effect=manuals.LocalModelError('bad image output', code='schema')):
+            saved = self.analyze(pages=[[line, picture]])
+            self.fails("model_response", self.analyze, "scan.pdf", [[picture]], detail="schema")
+        self.assertEqual(saved.outline[0]["quote"], line)
+        self.assertTrue(any("이미지 판독에 실패" in warning for warning in saved.warnings))
 
     def test_glyph_without_unicode_is_unreadable(self):
         texts, warnings = self.read_pdf([["연다"]], unicode_map=False)

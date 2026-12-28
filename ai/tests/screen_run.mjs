@@ -19,7 +19,7 @@ const document = {
     const tag = html.match(new RegExp(`<[^>]*\\sid="${id}"[^>]*>`))?.[0]
     if (!tag) return null
     return elements[id] ??= { id, value: attribute(tag, 'value') ?? '', disabled: /\sdisabled[\s>]/.test(tag),
-      isConnected: true, focus() {}, remove() {}, addEventListener() {}, elements: { image: {}, locator: {}, caution: {}, quote: {} } }
+      isConnected: true, focus() {}, remove() {}, addEventListener() {}, elements: { image: {}, locator: {}, spec: {} } }
   },
 }
 // 브라우저처럼 폼에 그려진 값(고른 option, 체크한 칸)을 읽는다
@@ -89,8 +89,9 @@ async function drive(text) {
       if (index < 0) throw new Error('항목이 없음: ' + action.issue)
       reviewState.index = index
       if (action.do === 'confirm') {
-        reviewState.choice = reviewItems()[index].candidates[0][0]
+        if (action.value === undefined) reviewState.choice = reviewItems()[index].candidates[0][0]
         render()
+        if (action.value !== undefined) el('typed').oninput({ target: { value: action.value } })
         await press('next')
       } else {
         render()

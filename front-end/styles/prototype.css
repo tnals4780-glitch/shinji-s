@@ -128,6 +128,10 @@ label input, .choice-input, .caption-edit input { padding: 12px; border: 1px sol
 .choice { display: flex; justify-content: space-between; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; }
 .choice.sel { border: 2px solid var(--dark); background: #f6f7f9; }
 .choice-value { font-size: 22px; font-weight: 600; }
+/* 원문의 줄바꿈을 살린다. .locked는 고칠 수 없는 제목·주의사항 */
+.keep-lines, .choice-value.long, .caption { white-space: pre-line; overflow-wrap: anywhere; }
+.choice .choice-value.long { font-size: 15px; font-weight: 400; text-align: left; }
+.locked { border-left: 3px solid var(--line); padding: 4px 12px; } .locked p { margin: 4px 0 0; }
 
 /* 교육영상 확인·게시 */
 .publish { display: grid; grid-template-columns: 1fr 400px; gap: 20px; }

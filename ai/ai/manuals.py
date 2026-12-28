@@ -5,29 +5,35 @@
 - connect는 `with connect() as db:`로 쓰는 psycopg 3 연결 생성 함수다(row_factory=dict_row).
   블록이 끝나면 커밋되므로, 모델을 부르는 동안에는 열린 트랜잭션이 없다.
 """
+import copy
 import io
 import json
 import os
 import re
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import takewhile
 from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
 from ai.llm.local import LocalModelError
+from ai.llm.pdf_parts import (
+    Block, _mark, _wraps, heading_text, is_blank, is_caution, parts_of, read_layout, split_rows, table_facts, table_header,
+)
+from ai.llm.pdf_review import review_pdf
 from ai.llm.pdf_retrieval import (
-    INTERVAL_LABEL, LABELED_FIELD, MAX_STEPS_PER_BATCH, NUMBERED_STEP, OUTLINE_FIELDS, STEP_PROMPT, TITLE_NUMBER,
-    _query_plan, _readable_row,
+    INTERVAL_LABEL, LABELED_FIELD, MAX_STEPS_PER_BATCH, NUMBERED_STEP, OUTLINE_FIELDS, STEP_PROMPT, _compact, _query_plan,
     answer_pdf_question_pages, describe_citation, prepare_pdf_step_input, read_page_text,
 )
+from ai.llm.pdf_vision import IMAGE_LOCATOR_SUFFIX, IMAGE_REVIEW_ISSUE, has_artwork, read_image_section
 
 # 모델 문맥(num_ctx 4096)에 지시문과 함께 들어가도록 한 번에 보내는 원문을 제한한다.
 BATCH_LINES = 16
 BATCH_CHARS = 1000
 # 내용 확인·직접 수정 화면(front-end review.js, edit.js)이 읽고 되돌려 보내는 칸의 길이
 TITLE_LIMIT = 180
-FIELD_LIMITS = {name: 500 if name == "caution" else 300 for name, _ in OUTLINE_FIELDS}
+FIELD_LIMIT = 300  # 주의사항은 원문 그대로 두어야 하므로 길이로 자르거나 비우지 않는다.
 
 
 class ManualError(Exception):
@@ -145,7 +151,7 @@ def _source_file(root, source_path):
     return resolved, resolved.relative_to(base).as_posix()
 
 
-def _read_sections(path):
+def _read_sections(path, client=None, *, allow_empty=False):
     """쪽마다 {locator, text}. 글이 없는 쪽도 남긴다."""
     import pdfplumber  # 재조회만 할 때는 필요 없으므로 PDF를 읽을 때 불러온다.
 
@@ -154,16 +160,30 @@ def _read_sections(path):
     except OSError:
         raise ManualError("source_missing") from None
     sections, warnings = [], []
+    image_error = None
     try:
         with pdfplumber.open(io.BytesIO(data)) as document:
             for number, page in enumerate(document.pages, 1):
                 section, notes = read_page_text(page, number)
                 sections.append(section)
+                if callable(getattr(client, 'run_image', None)) and has_artwork(page, bool(section['text'])):
+                    try:
+                        visual = read_image_section(client, data, number, section['text'])
+                    except LocalModelError as exc:
+                        image_error = exc
+                        warnings.append(f"{section['locator']}: 이미지 판독에 실패했습니다. 원본을 확인하세요.")
+                    else:
+                        if visual['text']:
+                            sections.append(visual)
+                            notes = [note for note in notes if '미판독 상태' not in note]
+                            warnings.append(f"{visual['locator']}: 이미지에서 읽은 글을 원본과 대조하세요.")
                 warnings += notes
                 page.close()
     except Exception as exc:  # 손상된 PDF는 pdfminer 안에서 여러 종류의 오류를 낸다.
         raise ManualError("unreadable", "password" if "Password" in repr(exc) else type(exc).__name__) from exc
-    if not any(section["text"] for section in sections):
+    if not allow_empty and not any(section["text"] for section in sections):
+        if image_error is not None:
+            raise image_error
         raise ManualError("unreadable", "no_text")
     return sections, warnings
 
@@ -184,7 +204,7 @@ def _batches(rows):
         yield batch
 
 
-def _run_steps(client, lines):
+def _run_steps(client, data):
     """검증된 단계와, 모델이 처음 준 값. client.run은 원문에 없는 제목과 값을 알리지 않고 고치므로 따로 받아 둔다."""
     answers = {}
 
@@ -197,7 +217,7 @@ def _run_steps(client, lines):
             answers.update(first)
             return self
 
-    result = client.run(STEP_PROMPT, {"lines": lines}, Recorded)
+    result = client.run(STEP_PROMPT, data, Recorded)
     return sorted(result.steps, key=lambda step: step.first), answers
 
 
@@ -219,8 +239,7 @@ def _normalize_intervals(rows, facts, issues):
             if not (NUMBERED_STEP.match(following) or LABELED_FIELD.match(following)):
                 value = following
                 interval = f"{row} {following}"
-        if not value:
-            issues.append("주기 값을 원문에서 확인하세요.")
+        if is_blank(value):
             continue
         value = " ".join(value.split())
         interval = " ".join(interval.split())
@@ -232,31 +251,49 @@ def _normalize_intervals(rows, facts, issues):
             issues.append("적용 조건이 여러 개입니다. 본문의 주기를 함께 확인하세요.")
 
 
-def _outline_step(facts, given, rows, locator):
-    """화면이 읽고 되돌려 보내는 단계 형식. 원문에 없는 값은 빼고 issues에 남긴다."""
-    quote = "\n".join(rows)  # 묶음 크기 때문에 화면의 detail 한도(1,600자)를 넘지 않는다.
-    plain = " ".join(quote.split())
-    facts, given = ({name: " ".join(value.split()) for name, value in (item or PdfFacts()).model_dump().items()}
-                    for item in (facts, given))
-    issues = []
-    _normalize_intervals(rows, facts, issues)
-    if given["title"] and given["title"] not in plain:
-        issues.append("단계 제목을 원문과 대조하세요.")
-    title = facts["title"] if facts["title"] in plain else ""
-    title = title or TITLE_NUMBER.sub("", rows[0]).strip() or rows[0]
+def _step(parts, facts, quote, locator, issues):
+    """화면이 읽고 되돌려 보내는 단계 형식. 제목과 주의사항은 원문 글자 그대로다."""
+    title = parts.title
     if len(title) > TITLE_LIMIT:
         title = title[:TITLE_LIMIT].rstrip()
-        issues.append(f"단계 제목이 {TITLE_LIMIT}자를 넘어 줄였습니다. 원문을 확인하세요.")
-    step = {"title": title, "detail": quote, "locator": locator, "quote": quote}
+        issues.insert(0, f"단계 제목이 {TITLE_LIMIT}자를 넘어 줄였습니다. 원문을 확인하세요.")
+    step = {"title": title, "detail": parts.detail, "locator": locator, "quote": quote}
     for name, label in OUTLINE_FIELDS:
-        value = facts[name] if facts[name] and _in_source(facts[name], plain) else ""
-        if not value and (facts[name] or (given[name] and not _in_source(given[name], plain))):
-            issues.append(f"{label} 항목의 근거가 없어 값을 제외했습니다.")
-        if len(value) > FIELD_LIMITS[name]:
+        value = parts.caution if name == "caution" else facts.get(name, "")
+        if name != "caution" and len(value) > FIELD_LIMIT:
             value = ""
-            issues.append(f"{label} 항목이 {FIELD_LIMITS[name]}자를 넘어 비어 있습니다. 원문을 확인하세요.")
+            issues.append(f"{label} 항목이 {FIELD_LIMIT}자를 넘어 비어 있습니다. 원문을 확인하세요.")
         step[name] = value
     return {**step, "ordered": False, "issues": issues}
+
+
+def _repeats_caution(value, caution):
+    """값이 주의사항 문장인가. 주의사항은 고칠 수 없으므로 조건·방향처럼 고칠 수 있는 칸에 되풀이하지 않는다."""
+    mine = _compact(value)
+    return is_caution(value) or any(mine in _compact(line) and len(mine) * 2 > len(_compact(line)) for line in caution.splitlines())
+
+
+def _outline_step(facts, given, rows, locator, *, above=(), **known):
+    """모델이 고른 행으로 만든 단계. 원문에 없는 값은 빼고 issues에 남긴다. known은 split_rows에 넘길 값이다."""
+    quote = "\n".join([*above, *rows])
+    plain = " ".join(quote.split())
+
+    def clean(item):
+        fields = (item or PdfFacts()).model_dump()
+        for name, raw in fields.items():
+            value = " ".join(raw.split())
+            fields[name] = value if re.search(r"\w", value) and not is_blank(value) else ""
+        return fields
+
+    facts, given, issues = clean(facts), clean(given), []
+    _normalize_intervals(rows, facts, issues)
+    parts = split_rows(rows, hint=facts["caution"], **known)
+    for name, label in OUTLINE_FIELDS:
+        value = facts[name] if facts[name] and _in_source(facts[name], plain) else ""
+        if name != "caution" and not value and (facts[name] or (given[name] and not _in_source(given[name], plain))):
+            issues.append(f"{label} 항목의 근거가 없어 값을 제외했습니다.")
+        facts[name] = "" if value and _repeats_caution(value, parts.caution) else value
+    return _step(parts, facts, quote, locator, issues)
 
 
 def _uncovered(prepared, used, locator):
@@ -271,42 +308,175 @@ def _uncovered(prepared, used, locator):
             warnings.append(f"{locator} {row['id']}행: 작업에 연결되지 않은 기술 항목을 확인하세요.")
         else:
             warnings.append(f"{locator} {row['id']}행: 어느 단계에도 포함되지 않은 원문을 확인하세요.")
-    if prepared["lines"] and not used:
+    if prepared["lines"] and not used.intersection(row["id"] for row in prepared["lines"]):
         warnings.append(f"{locator} {prepared['lines'][0]['id']}행부터 작업 단계를 확인할 수 없습니다.")
     return warnings
 
 
-def _analyze(sections, client):
-    outline, warnings, expected = [], [], 1
+@dataclass
+class _Span:
+    """한 단계로 묶을 원문 행 번호와 모델이 준 값. warned는 주의사항 묶음에서 온 행이다."""
+    rows: list
+    facts: PdfFacts | None = None
+    given: PdfFacts | None = None
+    numbered: bool = False
+    warned: set = field(default_factory=set)
+
+
+class _Numbers:
+    """단계 번호가 이어지는지 본다. 제목 아래의 세부 번호는 제목마다 1부터 다시 센다."""
+
+    def __init__(self):
+        self.last, self.latest = {}, 0  # 번호 모양(위 단계부터) → 마지막 번호, 방금 지난 단계의 번호
+
+    def follows(self, text, *, heading=False):
+        style, number, _ = _mark(text)
+        number = number or int((re.search(r"\d{1,3}", text) or [0])[0])
+        styles = list(self.last)
+        for deeper in styles[styles.index(style) + 1:] if style in self.last else ():
+            del self.last[deeper]
+        follows = not number or number in (self.last.get(style, 0) + 1, self.latest + 1)
+        self.last[style], self.latest = number, 0 if heading else number
+        return follows
+
+
+def _together(first, second):
+    """두 범위를 한 단계로 묶을 때의 값. 서로 다르면 어느 쪽이 맞는지 알 수 없어 비운다."""
+    if first is None or second is None:
+        return first or second
+    pairs = {name: (getattr(first, name), getattr(second, name)) for name in PdfFacts.model_fields}
+    return PdfFacts(**{name: a or b if not (a and b) or a == b else "" for name, (a, b) in pairs.items()})
+
+
+def _is_title_row(text):
+    return "|" not in text and bool(heading_text(_mark(text)[2]))
+
+
+def _tidy(spans, layout, texts, used, numbered):
+    """제목만 고른 범위는 아래 내용과, 주의사항만 고른 범위는 바로 앞 작업과 한 단계로 묶는다."""
+    result = []
+    for span in sorted(spans, key=lambda span: span.rows[0]):
+        above, title = span.rows[0] - 1, layout.titles.get(span.rows[0])
+        if title and above in texts and above not in used and heading_text(_mark(texts[above])[2]) == title:
+            span.rows.insert(0, above)  # 모델이 빠뜨린 제목 행
+            span.numbered |= above in numbered
+            used.add(above)
+        last = result[-1] if result else None
+        rows = [texts[row] for row in span.rows]
+        if last and not span.numbered and last.rows[-1] + 1 == span.rows[0] and (
+                not split_rows(rows).detail
+                or (len(last.rows) == 1 and _is_title_row(texts[last.rows[0]]) and not _is_title_row(rows[0]))):
+            last.rows += span.rows
+            last.facts, last.given = _together(last.facts, span.facts), _together(last.given, span.given)
+        else:
+            result.append(span)
+    return result
+
+
+def _work_spans(layout, header, locator, client):
+    """모델이 고른 작업 범위와 경고. 따로 정한 제목·주의사항 행은 보내지 않았으므로 범위가 그 앞에서 끝난다."""
+    withheld = {*layout.headings, *(row for block in layout.blocks for row in block.rows)}
+    texts = {row["id"]: row["text"] for row in layout.rows}
+    spans, sent, used, numbered, warnings = [], [], set(), set(), []
+    for lines in _batches(layout.rows):
+        data = {"lines": lines, **({"table_header": header} if header else {})}
+        prepared, _ = prepare_pdf_step_input(data)
+        sent.append(prepared)
+        numbered.update(prepared["numbered_line_ids"])
+        steps, answers = _run_steps(client, data)
+        ids = {row["id"] for row in lines}
+        for item in steps:
+            rows = list(takewhile(lambda row: row not in withheld, range(item.first, item.last + 1)))
+            if not rows or any(row not in ids or row in used for row in rows):
+                warnings.append(f"{locator} {item.first}행: 행 범위가 맞지 않는 단계를 제외했습니다.")
+                continue
+            used.update(rows)
+            spans.append(_Span(rows, item.facts, answers.get(item.first), item.first in numbered))
+    # 모델이 빠뜨린 주의사항은 경고로만 남기지 않고 단계에 넣는다.
+    for row in [row["id"] for prepared in sent for row in prepared["lines"]]:
+        if row not in used and "|" not in texts[row] and is_caution(texts[row]):
+            span = _Span([row], numbered=row in numbered)
+            while row + 1 in texts and row + 1 not in used | numbered and _wraps(texts[row], texts[row + 1], True):
+                row += 1
+                span.rows.append(row)
+            used.update(span.rows)
+            spans.append(span)
+    spans = _tidy(spans, layout, texts, used, numbered)
+    for prepared in sent:
+        warnings += _uncovered(prepared, used, locator)
+    return spans, warnings
+
+
+def _section_steps(section, client, numbers):
+    """한 쪽이나 표의 [(원문 행 번호, 단계)]와 경고."""
+    locator, layout = section["locator"], read_layout(section)
+    texts, header = dict(enumerate(section["text"].splitlines(), 1)), table_header(section)
+    warnings = [f"{locator} {number}행: 분석할 수 없는 행을 제외했습니다." for number in layout.skipped]
+    items, notes = _work_spans(layout, header, locator, client)
+    for block in layout.blocks:
+        owner = next((span for span in items if block.joins and span.rows[-1] == block.first - 1), None)
+        if owner:
+            owner.rows += block.rows
+            owner.warned.update(block.rows)
+        else:
+            items.append(block)
+    result, headings = [], sorted(layout.headings)
+    for item in sorted(items, key=lambda item: item.rows[0]):
+        first, broken = item.rows[0], False
+        while headings and headings[0] < first:
+            broken |= not numbers.follows(texts[headings.pop(0)], heading=True)
+        if isinstance(item, Block):
+            step = _step(item.parts, item.facts, item.quote, locator, [])
+            result.append((item.rows, {**step, "ordered": True}))
+            continue
+        rows, facts, given = [texts[row] for row in item.rows], item.facts, item.given
+        if header and "|" in rows[0]:
+            cells = table_facts(header, rows[0])
+            if cells is not None:
+                facts = given = PdfFacts(**cells)
+        # 바로 위의 제목 행은 첫 세부 작업의 근거에 함께 남긴다. "작업 순서"처럼 이름으로 쓰지 않은 행은 뺀다.
+        above = list(takewhile(lambda row: row in layout.headings, range(first - 1, 0, -1)))[::-1]
+        while above and not layout.headings[above[0]]:
+            above.pop(0)
+        step = _outline_step(facts, given, rows, locator, above=[texts[row] for row in above],
+                             title=layout.titles.get(first, ""), header=header,
+                             warned={index for index, row in enumerate(item.rows) if row in item.warned})
+        if item.numbered:
+            step["ordered"] = numbers.follows(rows[0]) and not broken
+            if not step["ordered"]:
+                step["issues"].append("단계 번호가 연속적이지 않습니다.")
+        elif step["detail"]:
+            step["issues"].append("작업 순서가 명확한지 확인하세요.")
+        else:
+            step["ordered"] = True  # 주의사항에는 작업 순서가 없다.
+        result.append(([*above, *item.rows], step))
+    return result, warnings + notes
+
+
+def analyze_sections(sections, client):
+    """Build reviewable steps from extracted PDF sections without opening a database."""
+    outline, warnings, owners = [], [], {}
+    numbers, text_pages = _Numbers(), set()
     for section in sections:
-        locator, rows = section["locator"], []
-        for number, text in enumerate(section["text"].splitlines(), 1):
-            if _readable_row(text):
-                rows.append({"id": number, "text": text})
+        locator = section["locator"]
+        image_section = locator.endswith(IMAGE_LOCATOR_SUFFIX)
+        page = locator.split("쪽", 1)[0]
+        text_numbers = copy.deepcopy(numbers)
+        steps, notes = _section_steps(section, client, numbers)
+        warnings += notes
+        for rows, step in steps:
+            if image_section:
+                step["issues"].append(IMAGE_REVIEW_ISSUE)
+                step["holds"] = {IMAGE_REVIEW_ISSUE: '이미지 판독 결과는 원본 확인이 필요합니다.'}
             else:
-                warnings.append(f"{locator} {number}행: 분석할 수 없는 행을 제외했습니다.")
-        for lines in _batches(rows):
-            texts = {row["id"]: row["text"] for row in lines}
-            prepared, _ = prepare_pdf_step_input({"lines": lines})
-            steps, answers = _run_steps(client, lines)
-            used = set()
-            for item in steps:
-                span = range(item.first, item.last + 1)
-                if not span or any(row not in texts or row in used for row in span):
-                    warnings.append(f"{locator} {item.first}행: 행 범위가 맞지 않는 단계를 제외했습니다.")
-                    continue
-                used.update(span)
-                step = _outline_step(item.facts, answers.get(item.first), [texts[row] for row in span], locator)
-                if item.first in prepared["numbered_line_ids"]:
-                    number = int(re.search(r"\d{1,3}", texts[item.first])[0])
-                    step["ordered"] = number == expected
-                    if not step["ordered"]:
-                        step["issues"].append("단계 번호가 연속적이지 않습니다.")
-                    expected = number + 1
-                else:
-                    step["issues"].append("작업 순서가 명확한지 확인하세요.")
-                outline.append(step)
-            warnings += _uncovered(prepared, used, locator)
+                text_pages.add(page)
+            outline.append(step)
+            owners.update({(locator, row): step for row in rows})
+        # 그림 설명은 본문 번호에 영향을 주지 않는다. 스캔만 있는 쪽은 앞쪽의 번호를 잇는다.
+        if image_section and page in text_pages:
+            numbers = text_numbers
+    if outline:
+        warnings.extend(review_pdf(sections, owners, client))
     return outline, warnings
 
 
@@ -333,9 +503,9 @@ def analyze_manual(connect, client, root, *, account_id, source_path, title, ver
     if used:
         raise ManualError("source_in_use")
 
-    sections, warnings = _read_sections(path)
     try:
-        outline, notes = _analyze(sections, client)
+        sections, warnings = _read_sections(path, client)
+        outline, notes = analyze_sections(sections, client)
     except LocalModelError as exc:
         raise _model_error(exc) from None
     if not outline:
@@ -388,13 +558,17 @@ def ask_manual(connect, client, root, *, account_id, manual_id, question):
     except ValueError:
         raise ManualError("invalid_question") from None
     path, _ = _source_file(root, manual.source_path)
-    sections, _ = _read_sections(path)
+    has_image_steps = any(step['locator'].endswith(IMAGE_LOCATOR_SUFFIX) for step in manual.outline)
+    sections, _ = _read_sections(path, allow_empty=has_image_steps)
+    places = {section["locator"]: section for section in sections}
     citations, omitted, start = [], [], 0
     try:
         while start is not None:
             result = answer_pdf_question_pages(sections, question, _CheckedClient(client), start,
                                                outline=manual.outline)
-            citations += [describe_citation(source) for source in result["citations"]]
+            for source in result["citations"]:
+                parts = parts_of(places[source["locator"].rsplit(" ", 1)[0]], source["quote"])
+                citations.append({**describe_citation(source), "title": parts.title, "detail": parts.detail, "caution": parts.caution})
             omitted, start = result["omitted"], result["next_batch"]
     except LocalModelError as exc:
         raise _model_error(exc) from None

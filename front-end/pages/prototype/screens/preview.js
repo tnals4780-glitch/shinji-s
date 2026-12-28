@@ -16,7 +16,7 @@ function previewData() {
   const steps = b.study_steps || []
   const byId = Object.fromEntries(steps.map((st) => [st.id, st]))
   return {
-    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail, start: st.start, end: st.end })),
+    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: [st.detail, st.caution && `주의사항\n${st.caution}`].filter(Boolean).join('\n'), start: st.start, end: st.end })),
     games: b.cards && b.cards.length ? [{ title: '작업 순서 맞추기', bars: (b.order || []).map((id) => byId[id]?.title || id) }] : [],
     quiz: (b.quiz || []).map((q) => ({ q: q.prompt, a: q.choices[q.correct], step: `${q.step}단계` })),
     video: b.items?.video?.status === 'ready' ? Api.videoUrl(c.id) : null,

@@ -1,11 +1,11 @@
 // CVT_HOME_01 매뉴얼 변환 홈
-// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (LLM 담당의 기능이 연결되기 전에는 "AI 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
+// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (서버 PC의 AI가 꺼져 있으면 "AI 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
 // 관리자만 연다. 올린 매뉴얼과 만든 자료는 관리자가 지울 때까지 남는다. 게시한 작업은 "게시 내리기"로 학습 메뉴에서 뺄 수 있다.
 // 작업마다 "삭제" 버튼 → 확인 창 → 목록과 학습 메뉴에서 뺀다.
 // 서버에 연결하면(LIVE) GET /api/manuals 목록을 보여 주고, 삭제는 DELETE /api/manuals/{id}. 서버는 화면에서만 빼고 학습 기록과 자료는 남긴다.
 // 교육 자료를 만드는 중인 지침서는 서버가 409로 거절한다.
 // 여러 개 삭제: 작업마다 체크박스, 맨 위 "전체 선택"과 "선택 삭제" → 확인 창 → 하나씩 DELETE. 못 지운 작업은 이유와 함께 알려 주고 체크를 남긴다.
-// 대기 중·변환 중인 작업이 있으면 5초마다 목록만 다시 불러온다(홈을 떠나면 멈춤).
+// 대기 중·변환 중이거나 AI를 기다리는 작업이 있으면 5초마다 목록만 다시 불러온다(홈을 떠나면 멈춤).
 let homeTimer = null
 const homeState = { deleted: [], asking: null, done: '', error: '', remade: [], liveAsk: null, busy: false, selected: [], bulkAsk: null }
 // 목록 위 도구줄: 전체 선택 · n개 선택 · 선택 삭제
@@ -197,7 +197,7 @@ Pages['/home'] = {
         return
       }
       if (!document.body.contains(box)) return
-      if (rows.some((m) => MANUAL_STATUS[m.status]?.wait || made(m).last?.status === 'generating')) homeTimer = setTimeout(load, 5000)
+      if (rows.some((m) => MANUAL_STATUS[m.status]?.wait || m.status === 'llm_wait' || made(m).last?.status === 'generating')) homeTimer = setTimeout(load, 5000)
       // 화면은 "지울 때까지 남는다"인데 서버는 아직 7일 뒤 지울 수 있어서 숨기지 않고 알린다
       document.getElementById('serverNote').innerHTML = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>올린 지 7일이 지나면 자동으로 지우게 되어 있어요.</b> 계속 두려면 서버 담당자에게 WISYNC_AUTO_DELETE를 0으로 바꿔 달라고 해 주세요.</div>' : ''
       const note = document.getElementById('serverNote')
@@ -227,7 +227,7 @@ Pages['/home'] = {
         return {
           id: m.id, name: m.process, status: course ? course.status : m.status,
           info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}`,
-          note: esc(m.status === 'unreadable' ? m.error : course?.note || ''),
+          note: esc(m.status === 'unreadable' ? m.error : m.status === 'llm_wait' && llm?.connected ? 'AI가 꺼져 있어요. 서버 PC에서 AI를 켜면 저절로 이어서 정리해요.' : course?.note || ''),
           side: live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '',
           action: st.wait || m.status === 'llm_wait' ? '' : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
           del: `<button class="link del-live" data-del="${esc(m.id)}" aria-label="${esc(m.process)} 삭제">삭제</button>`,
