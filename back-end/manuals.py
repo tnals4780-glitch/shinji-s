@@ -218,7 +218,7 @@ def convert(key):
     outline = result['steps']
     check_outline(outline, sections)
     store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
-                  (store.as_json(outline), 'needs_review' if issue_count(outline) else 'draft',
+                  (store.as_json(outline), 'needs_review' if issue_count(outline) or note or result['note'] else 'draft',
                    ' '.join(filter(None, [note, result['note']])), key))
 
 
