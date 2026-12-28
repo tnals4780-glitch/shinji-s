@@ -151,6 +151,8 @@ if (LIVE) {
     <button class="btn" type="button" id="leftoverDone">해결했어요. 저장하기</button>
     <button class="link" type="button" id="leftoverKeep">남겨 두고 저장하기</button></div>`
   const openIssues = (step) => step.issues.filter((issue) => !step.holds?.[issue])
+  // 있던 작업 설명은 비울 수 없다. 처음부터 비어 있던 단계는 작업 설명이나 주의사항 중 하나만 있으면 된다
+  const needsDetail = (doc, step) => Boolean(doc.outline.find((one) => one.id === step.id)?.detail) || !step.caution.trim()
   const blank = () => ({title: '', detail: '', part: '', tool: '', spec: '', condition: '', direction: '', caution: '', locator: '', quote: '', ordered: false, issues: []})
 
   Pages['/edit'] = {
@@ -182,7 +184,8 @@ if (LIVE) {
           </select></label><button class="btn" type="button" id="append-step">단계 추가</button>
             ${step ? `<form id="step-editor" class="form">
               <label>작업 제목<input name="title" maxlength="180" value="${esc(step.title)}" required></label>
-              <label>작업 설명<textarea name="detail" maxlength="1600" required>${esc(step.detail)}</textarea></label>
+              <label>작업 설명<textarea name="detail" maxlength="1600" ${needsDetail(doc, step) ? 'required' : ''}>${esc(step.detail)}</textarea></label>
+              <p class="muted small" id="detail-note" ${needsDetail(doc, step) ? 'hidden' : ''}>주의사항이 있어서 작업 설명은 비워 두어도 돼요.</p>
               ${STEP_FIELDS.map(([name, label]) => name === 'caution'
                 ? `<label>${label}<textarea name="caution" maxlength="4000" aria-describedby="caution-note">${esc(step.caution)}</textarea></label>
                   <p class="notice orange small" id="caution-note" ${cautionDiffers(step) ? '' : 'hidden'}>${CAUTION_NOTE} 그대로 쓰려면 저장할 때 사유를 적어요.</p>`
@@ -286,6 +289,9 @@ if (LIVE) {
       form.addEventListener('change', touched)
       form.elements.caution.oninput = form.elements.quote.oninput = () => {
         document.getElementById('caution-note').hidden = !cautionDiffers({ caution: form.elements.caution.value, quote: form.elements.quote.value })
+        const needed = needsDetail(doc, { ...draft.outline[selected], caution: form.elements.caution.value })
+        form.elements.detail.required = needed
+        document.getElementById('detail-note').hidden = needed
       }
       form.elements.image.onchange = () => { updateDraft(); render() }
       document.querySelectorAll('[data-region]').forEach(button => {
