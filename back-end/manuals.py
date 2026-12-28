@@ -60,7 +60,8 @@ def detail(key):
     row = get_manual(key)
     outline = row['outline']
     sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
-    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [], 'outline': outline,
+    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [],
+            'outline': [{**step, 'id': number} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
             'analysis_available': row['status'] == 'approved'}
 
 
@@ -120,7 +121,8 @@ async def upload(request: Request, admin=Depends(admin_user)):
             revision_date = datetime.date.fromisoformat(str(form.get('revision_date'))).isoformat()
         except ValueError:
             raise HTTPException(400, '개정일을 골라 주세요.') from None
-        if revision_date > (datetime.date.today() + datetime.timedelta(days=366)).isoformat():
+        today = datetime.date.today().isoformat()
+        if revision_date > f'{int(today[:4]) + 1}{today[4:]}':  # 1년 뒤 같은 날짜까지. 화면의 upload.js와 같다
             raise HTTPException(400, '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
         if not hasattr(file, 'read') or not file.size:
             raise HTTPException(400, 'PDF 파일을 골라 주세요.')
@@ -168,6 +170,18 @@ def remove(key: Key, admin=Depends(admin_user)):
             raise HTTPException(409, '교육 자료를 만드는 중이에요. 끝난 뒤에 지워 주세요.')
         db.execute('UPDATE wisync_server.manual_work SET deleted_at=now(), deleted_by=%s WHERE manual_id=%s', (admin['id'], key))
     return {'ok': True}
+
+
+@router.post('/{key}/retry')
+def retry(key: Key, admin=Depends(admin_user)):
+    """읽지 못한 매뉴얼을 다시 올리지 않고, 저장해 둔 PDF로 처음부터 다시 정리한다."""
+    with store.tx() as db:
+        if not db.execute("""UPDATE wisync.manuals m SET status='waiting', error_message=NULL FROM wisync_server.manual_work w
+                             WHERE w.manual_id = m.manual_id AND m.manual_id=%s AND m.status='unreadable' AND w.deleted_at IS NULL""", (key,)).rowcount:
+            raise HTTPException(409, '다시 시도할 수 있는 상태가 아니에요. 목록을 새로고침해 주세요.')
+        db.execute("UPDATE wisync_server.manual_work SET sections='[]' WHERE manual_id=%s", (key,))
+    wake.set()
+    return detail(key)
 
 
 # ---- 변환: 한 번에 하나씩 차례대로 ----
@@ -243,14 +257,14 @@ def convert_next():
         known = isinstance(err, (pdf.UnreadablePdf, llm.LlmError))
         if not known:
             logging.exception('변환하지 못했어요.')
-        message = str(err) if known else '변환하지 못했어요. 다시 올려도 안 되면 서버 담당자에게 알려 주세요.'
+        message = str(err) if known else '변환하지 못했어요. 다시 시도해도 안 되면 서버 담당자에게 알려 주세요.'
         store.execute("UPDATE wisync.manuals SET status='unreadable', error_message=%s WHERE manual_id=%s", (store.clean(message), key))
     return True
 
 
 def recover():
     """하던 변환이 끊겼으면 실패로 알린다. 변환은 이 서버만 하므로 남은 '변환 중'은 모두 끊긴 것이다."""
-    store.execute("""UPDATE wisync.manuals SET status='unreadable', error_message='변환하던 중 서버가 멈췄어요. 다시 올려 주세요.'
+    store.execute("""UPDATE wisync.manuals SET status='unreadable', error_message='변환하던 중 서버가 멈췄어요. 다시 시도해 주세요.'
                      WHERE status='converting'""")
 
 

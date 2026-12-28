@@ -107,7 +107,7 @@ async function submitActivity(kind, answers) {
       {method:'POST', data:{answers, tries: kind === 'quiz' ? state.tries : undefined}})
     return state === pkgState && button.isConnected ? result : null
   } catch (err) {
-    if (kind === 'quiz' && err.status === 409) { state.quiz.sent = true; keepQuiz(null) } // 이미 낸 퀴즈다. 여기 답은 이어 풀지 않는다
+    if (kind === 'quiz' && err.code === 'already_sent') { state.quiz.sent = true; keepQuiz(null) } // 이미 낸 퀴즈다. 여기 답은 이어 풀지 않는다
     if (button.isConnected) {
       button.disabled = false
       document.getElementById('submit-error').textContent = err.message

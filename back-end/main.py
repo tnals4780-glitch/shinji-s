@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 import psycopg
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -44,6 +45,46 @@ class HideDisconnects(logging.Filter):
 
 logging.getLogger('asyncio').addFilter(HideDisconnects())
 app = FastAPI(title='WI-Sync', docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class BodyLimit:
+    """받을 수 있는 크기를 정한다. 큰 것은 관리자의 PDF 올리기, 명단 올리기, 내용 확인 저장뿐이고 받기 전에 로그인을 확인한다."""
+    SMALL, LARGE = 1024 * 1024, manuals.MAX_BYTES + 100_000
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        request, path = Request(scope), scope['path']
+        length = request.headers.get('content-length', '')
+        length = int(length) if length.isdigit() else 0
+        large = path in ('/api/manuals', '/api/members/import') or path.startswith('/api/manuals/') and path.endswith('/review')
+        limit = self.SMALL
+        if large and length > self.SMALL:
+            try:
+                auth.admin_user(await run_in_threadpool(auth.current_user, request.cookies.get(auth.COOKIE, '')))
+            except HTTPException as err:
+                return await JSONResponse({'detail': err.detail}, status_code=err.status_code)(scope, receive, send)
+            limit = self.LARGE
+        text = '50MB 이하 파일만 올릴 수 있어요.' if large else '보낸 내용이 너무 커요.'
+        if length > limit:
+            return await JSONResponse({'detail': text}, status_code=413)(scope, receive, send)
+        got = 0
+
+        async def counted():  # 크기를 알리지 않고 나눠 보내는 요청은 받으면서 센다
+            nonlocal got
+            message = await receive()
+            got += len(message.get('body', b''))
+            if got > limit:
+                raise HTTPException(413, text)
+            return message
+
+        await self.app(scope, counted, send)
+
+
+app.add_middleware(BodyLimit)
 
 
 @app.middleware('http')

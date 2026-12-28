@@ -89,6 +89,7 @@ const Api = {
   // LLM 담당의 기능이 연결됐는지({connected, sample}), 예시 자료 넣기
   llm: () => Api.call('/llm'),
   addSample: () => Api.call('/manuals/sample', { method: 'POST' }),
+  retryManual: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/retry', { method: 'POST' }), // 읽기 실패한 매뉴얼을 저장된 PDF로 다시 정리
   removeManual: (id) => Api.call('/manuals/' + encodeURIComponent(id), { method: 'DELETE' }),
   // AI 매뉴얼 도우미: 물어볼 매뉴얼 목록과 AI 상태({problem, manuals}), 질문하기
   questions: () => Api.call('/questions'),
