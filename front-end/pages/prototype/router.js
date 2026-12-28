@@ -3,10 +3,10 @@
 // 서버 주소로 열면 각 화면이 services/prototype-api.js로 실제 API를 부른다.
 
 // 로그인 없이 볼 수 있는 화면 (/pkg… 결과물 화면도 로그인 없이 연다)
-const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/verify', '/pwfind', '/pwreset']
+const PUBLIC_ROUTES = ['/', '/setup', '/login', '/signup', '/pwfind']
 
 function render() {
-  const path = location.hash.replace('#', '') || '/'
+  const path = location.hash.replace('#', '') || '/login' // 주소를 적지 않으면 로그인부터. 화면 목록은 #/ 로 연다
   if (window.trainingPackage) {
     if (!path.startsWith('/pkg') || !Pages[path] || (!pkgLearner && path !== '/pkg/who')) return go('/pkg/who')
     if (path === '/pkg/done' && !pkgState.wrong) return go('/pkg')
@@ -16,13 +16,16 @@ function render() {
   // 자료를 고르지 않고 보기·풀기 주소만 치면 목록부터 보여 준다
   const learnPlay = path.match(/^\/learn\/(video|quiz)\/(play|done)$/)
   if (learnPlay && (!learnState.now || (learnPlay[2] === 'done' && !pkgState.wrong))) return go('/learn/' + learnPlay[1])
+  // 영상을 끝까지 보기 전에는 퀴즈 주소를 바로 열어도 영상으로 보낸다. 서버도 이때 낸 답은 받지 않는다
+  if (path === '/learn/quiz/play' && !isAdmin() && !pkgState.watched) return go('/learn/video/play')
+  if (path === '/pkg/quiz' && LIVE && lesson && Store.company && !isAdmin() && !pkgState.watched) return go('/pkg/video')
   if (path === '/admin') return go('/admin/members')
   if (path === '/admin/jobs') return go('/home') // 변환 작업 현황은 변환 작업에 합쳤다
   // 서버에서 교육영상을 고르지 않고 주소만 치면 목록부터 보여 준다(?course= 주소는 live-course.js가 처리)
   if (LIVE && !lesson && !new URLSearchParams(location.search).has('course') && /^\/pkg\/(video|game|quiz|pretest|done)$/.test(path)) return go('/pkg')
   const page = Pages[path]
 
-  if (!page) return go('/') // 없는 주소는 화면 목록으로
+  if (!page) return go(Store.company ? homePath() : '/login') // 없는 주소는 처음 화면으로
 
 
   // 내려받은 묶음에는 Store가 없으므로 웹에서만 확인한다
@@ -47,7 +50,18 @@ function go(path) {
   location.hash = '#' + path
 }
 
-window.addEventListener('hashchange', render)
+let shownHash = location.hash
+window.addEventListener('hashchange', () => {
+  // 고친 내용을 저장하지 않았으면 있던 화면에 그대로 두고 먼저 묻는다
+  if (unsaved && location.hash !== shownHash) {
+    const target = location.hash
+    history.replaceState(null, '', shownHash)
+    return askUnsaved(() => { location.hash = target })
+  }
+  shownHash = location.hash
+  document.getElementById('unsavedAsk')?.remove()
+  render()
+})
 window.addEventListener('DOMContentLoaded', async () => {
   if (LIVE && !location.hash.startsWith('#/pkg')) {
     const requested = location.hash

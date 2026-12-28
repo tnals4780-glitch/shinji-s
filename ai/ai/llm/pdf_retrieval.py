@@ -23,8 +23,10 @@ LOOSE_NUMBER = re.compile(r"^\d{1,3}\s{2,}(?=[^\d\s])")
 NUMBERED_STEP = re.compile(EXPLICIT_NUMBER.pattern + r"|" + LOOSE_NUMBER.pattern, re.I)
 TITLE_NUMBER = re.compile(
     r"^\s*(?:\d{1,3}(?:[.)]\s*|\s{2,}|\s+(?=[^\d\s]))|(?:#{1,6}\s*)?(?:단계|step)\s*\d{1,3}\s*[:.)-]?\s*)", re.I)
+INTERVAL_LABEL = re.compile(r"^(?:(?:(?:점검|청소|교체|교환|정비|검사)\s*)?주기|interval|frequency)\s*[:：]", re.I)
 LABELED_FIELD = re.compile(
-    r"^(?:부품|공구|규격|토크|조건|적용 조건|주의(?:사항)?|방향|part|tool|spec|torque|condition|caution|direction)\s*[:：]",
+    INTERVAL_LABEL.pattern + r"|^(?:부품|공구|규격|토크|조건|적용 조건|주의(?:사항)?|방향"
+    r"|part|tool|spec|torque|condition|caution|direction)\s*[:：]",
     re.I,
 )
 FIELD_VALUE = re.compile(
@@ -87,6 +89,7 @@ def _is_document_info(text):
 
 def _may_be_work(text):
     return bool(NUMBERED_STEP.match(text) or LABELED_FIELD.match(text)
+                or re.match(r"^[가-힣A-Za-z][^:：]{0,30}[:：]\s*\S", text)
                 or PREDICATE_END.search(text) or LOWER_SENTENCE.search(text))
 
 
@@ -262,20 +265,45 @@ def merge_pdf_step_recovery(steps, recovered, retry):
     return steps[:MAX_STEPS_PER_BATCH]
 
 
+def _page_rows(page):
+    """Visual rows of a pdfplumber page. A gap wider than one letter stays as two spaces, as in form columns."""
+    rows = []
+    for word in sorted(page.extract_words(keep_blank_chars=True), key=lambda word: word["bottom"]):
+        if rows and word["bottom"] - rows[-1][-1]["bottom"] <= 3:
+            rows[-1].append(word)
+        else:
+            rows.append([word])
+    lines = []
+    for row in rows:
+        line, previous = "", None
+        for word in sorted(row, key=lambda word: word["x0"]):
+            if previous:
+                line += "  " if word["x0"] - previous["x1"] > word["bottom"] - word["top"] else " "
+            line, previous = line + word["text"], word
+        # pdfminer writes a glyph without a Unicode mapping as (cid:123).
+        lines.append(re.sub(r"\(cid:\d+\)", "\ufffd", line).strip())
+    return [line for line in lines if line]
+
+
 def read_page_text(page, number):
-    """Keep the page in the source list even when its text layer is empty."""
+    """Keep the pdfplumber page in the source list even when its text layer is empty."""
     locator = f"PDF {number}쪽"
-    lines = [line.strip() for line in page.get_text(sort=True).splitlines() if line.strip()]
+    left, top, right, bottom = page.cropbox
+    # Text outside the visible page is not source text. Bold drawn twice is read once.
+    page = page.filter(lambda item: item["object_type"] != "char" or left <= (item["x0"] + item["x1"]) / 2 <= right
+                       and top <= (item["top"] + item["bottom"]) / 2 <= bottom).dedupe_chars()
+    lines = _page_rows(page)
     warnings = []
     if not lines:
         warnings.append(f"{locator}: 읽을 수 있는 텍스트가 없습니다. 스캔·벡터 영역은 미판독 상태입니다.")
     else:
         if any(marker in line for line in lines for marker in UNREADABLE_GLYPHS):
             warnings.append(f"{locator}: 텍스트의 판독 불가 문자를 원문에서 확인하세요.")
-        # Image block bounds are unrotated. Compare against the unrotated cropbox size.
-        bounds = page.rect * page.derotation_matrix
-        if any((bounds & image["bbox"]).get_area() >= bounds.get_area() * 0.03
-               for image in page.get_image_info()):
+        if any(not char["upright"] and char["text"].strip() for char in page.chars):
+            warnings.append(f"{locator}: 옆으로 누운 글은 순서가 섞일 수 있습니다. 원문에서 확인하세요.")
+        area = (right - left) * (bottom - top) * 0.03
+        if any(max(0, min(image["x1"], right) - max(image["x0"], left))
+               * max(0, min(image["bottom"], bottom) - max(image["top"], top)) >= area for image in page.images):
             warnings.append(f"{locator}: 이미지 안의 텍스트는 미판독 상태입니다. 원본을 확인하세요.")
     return {"locator": locator, "text": "\n".join(lines)}, warnings
 

@@ -1,7 +1,7 @@
 """서버 켜기: python back-end/start.py
 
 처음 한 번은 자료 폴더 안에 가상환경을 만들고 필요한 패키지를 설치한다.
-자료 폴더(가상환경, 데이터베이스, .env, outbox.log)는 저장소 밖에 둔다.
+자료 폴더(가상환경, 데이터베이스, PDF와 영상, .env)는 저장소 밖에 둔다.
 WISYNC_DATA_DIR로 정하고, 정하지 않으면 사용자 폴더의 WI-Sync를 쓴다.
 """
 import os
@@ -27,9 +27,7 @@ def read_env(path):
 def prepare_python():
     folder = DATA / 'venv'
     python = folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    lists = [HERE / 'requirements.txt']
-    if (HERE.parent / 'ai/ai/connect.py').is_file():
-        lists.append(HERE.parent / 'ai/requirements.txt')  # LLM 담당의 기능이 연결됐으면 그 패키지도 설치한다
+    lists = [path for path in (HERE / 'requirements.txt', HERE.parent / 'ai/requirements.txt') if path.is_file()]  # 뒤는 LLM 담당의 기능에 필요하다
     wanted = '\n'.join(path.read_text(encoding='utf-8') for path in lists)
     done = folder / 'installed.txt'  # 설치를 마친 목록. 목록이 바뀌면 다시 설치한다
     if not done.is_file() or done.read_text(encoding='utf-8') != wanted:

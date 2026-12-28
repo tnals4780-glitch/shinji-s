@@ -1,9 +1,9 @@
 """LLM 담당의 기능을 불러오는 자리. 문서 정리, 퀴즈, 영상은 여기서 만들지 않는다.
 
-LLM 담당이 ai/ai/connect.py에 아래 두 함수를 만들면 서버를 다시 켤 때 저절로 연결된다.
+LLM 담당이 ai/ai/connect.py에 아래 함수를 만들면 서버를 다시 켤 때 저절로 연결된다. 둘은 따로 연결되고, make_steps가 먼저 있어야 한다.
     make_steps(pdf, sections, progress)                → {'steps': [...], 'note': ''}
     make_content(manual, steps, video_path, progress)  → {'scenes': [...], 'quiz': [...], 'seconds': 123.4}
-없으면 올린 PDF는 'LLM 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
+없으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
 """
 import importlib
 import json
@@ -13,8 +13,9 @@ from importlib.util import find_spec
 
 from pydantic import BaseModel, Field, ValidationError
 
-from store import DATA
+from store import DATA, clean
 
+MAX_SECONDS = 999999  # 데이터베이스의 시각 칸이 담는 가장 큰 초
 SAMPLE = DATA / 'sample'  # manual.pdf, info.json, steps.json, content.json, video.mp4
 
 
@@ -47,7 +48,7 @@ class Outline(BaseModel):
 
 class Scene(BaseModel):
     no: int
-    start: float = Field(ge=0)
+    start: float
     end: float
 
 
@@ -62,7 +63,7 @@ class Question(BaseModel):
 class Content(BaseModel):
     scenes: list[Scene]
     quiz: list[Question] = Field(min_length=1, max_length=100)
-    seconds: float = Field(gt=0)
+    seconds: float = Field(ge=0.01, le=MAX_SECONDS)
 
 
 def load():
@@ -71,7 +72,7 @@ def load():
         return None
     try:
         module = importlib.import_module('ai.connect')
-        if callable(module.make_steps) and callable(module.make_content):
+        if callable(getattr(module, 'make_steps', None)):
             print('LLM: 연결됐어요.', flush=True)
             return module
     except Exception:
@@ -80,15 +81,27 @@ def load():
 
 
 module = load()
+can_generate = callable(getattr(module, 'make_content', None))
+
+
+def broken(why, step=None, say=''):
+    """LLM 담당의 기능이 준 값이 'LLM 연결 형식'과 다르다. 자세한 까닭은 서버 창에만 남기고 화면에는 할 일을 알려 준다."""
+    logging.error('LLM 결과의 형식이 맞지 않아요: %s', why)
+    if say:
+        return LlmError(say)
+    if step:
+        return LlmError(f'AI가 정리한 {step}단계에 빠지거나 잘못된 내용이 있어요. 매뉴얼을 다시 올려 주세요.')
+    return LlmError('AI가 만든 내용에 빠지거나 잘못된 곳이 있어요. 다시 해도 안 되면 서버 담당자에게 알려 주세요.')
 
 
 def shaped(kind, result):
     try:
-        return kind.model_validate(result).model_dump()
+        return clean(kind.model_validate(result).model_dump())
     except ValidationError as err:
         first = err.errors()[0]
-        where = '.'.join(map(str, first['loc'])) or '전체'
-        raise LlmError(f"LLM 결과의 형식이 맞지 않아요: {where} ({first['msg']})") from None
+        where = first['loc']
+        step = where[1] + 1 if len(where) > 1 and where[0] == 'steps' and isinstance(where[1], int) else None
+        raise broken(f"{'.'.join(map(str, where)) or '전체'} ({first['msg']})", step) from None
 
 
 def call(function, *args):
@@ -97,10 +110,10 @@ def call(function, *args):
         return function(*args)
     except ValueError as err:
         logging.warning('LLM 오류: %s', err, exc_info=True)
-        raise LlmError(str(err) or 'LLM이 결과를 만들지 못했어요.') from err
+        raise LlmError(str(err) or 'AI가 결과를 만들지 못했어요.') from err
     except Exception as err:
         logging.exception('LLM 오류')
-        raise LlmError('LLM이 결과를 만들지 못했어요. 서버 창의 기록을 확인해 주세요.') from err
+        raise LlmError('AI가 결과를 만들지 못했어요. 계속 안 되면 서버 담당자에게 알려 주세요.') from err
 
 
 def outline_of(pdf, sections, progress):
@@ -113,12 +126,17 @@ def content_of(manual, steps, video, progress, sample=False):
                     call(module.make_content, manual, steps, str(video), progress))
     numbers = [step['no'] for step in steps]
     if [scene['no'] for scene in result['scenes']] != numbers:
-        raise LlmError('LLM 결과의 형식이 맞지 않아요: 영상 장면이 승인한 단계와 달라요.')
+        raise broken('영상 장면이 승인한 단계와 달라요.')
+    for scene in result['scenes']:
+        if not 0 <= scene['start'] <= scene['end'] <= MAX_SECONDS:  # 데이터베이스의 규칙(007)과 같다
+            raise broken(f"{scene['no']}단계 장면의 시각이 맞지 않아요. start {scene['start']}, end {scene['end']}",
+                         say=f"AI가 만든 영상에서 {scene['no']}단계 장면의 시작과 끝 시각이 맞지 않아요. 다시 만들어 주세요. 계속 안 되면 서버 담당자에게 알려 주세요.")
     for number, one in enumerate(result['quiz'], 1):
-        if one['correct'] >= len(one['choices']) or len(set(one['choices'])) < len(one['choices']) or one['step'] not in numbers:
-            raise LlmError(f'LLM 결과의 형식이 맞지 않아요: 퀴즈 {number}번의 보기, 정답 번호, 단계를 확인해 주세요.')
+        if one['correct'] >= len(one['choices']) or len(set(one['choices'])) < len(one['choices']) or one['step'] not in numbers \
+                or not all(text.strip() for text in (one['prompt'], *one['choices'])):
+            raise broken(f'퀴즈 {number}번의 문제, 보기, 정답 번호, 단계를 확인해 주세요.')
     if not video.is_file() or not video.stat().st_size:
-        raise LlmError('LLM이 영상 파일을 만들지 않았어요.')
+        raise broken('영상 파일이 없거나 비어 있어요.')
     return result
 
 

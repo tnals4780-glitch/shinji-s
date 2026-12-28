@@ -18,7 +18,7 @@ Pages['/upload'] = {
             <label>매뉴얼 이름<input id="name" placeholder="예: 판넬 조립 작업지침서" /></label>
             <label>판<input id="rev" placeholder="예: Rev.3" /></label>
             <label>개정일<input id="date" type="date" /></label>
-            <div class="notice orange small" id="sameRev" role="status" hidden>같은 판 작업이 있어요 (<span id="sameInfo">확인할 항목 5개</span>). <a href="#/review" class="link" id="sameGo">이어서 하기</a> · <button class="link" id="newAnyway">그래도 새로 올리기</button></div>
+            <div class="notice orange small" id="sameRev" role="status" hidden>같은 판의 매뉴얼이 있어요 (<span id="sameInfo">확인할 항목 5개</span>). <a href="#/review" class="link" id="sameGo">이어서 하기</a> · <button class="link" id="newAnyway">그래도 새로 올리기</button></div>
             <div class="error" id="error"></div>
             <button class="btn primary big" id="submit" disabled>업로드하고 정리 시작</button>
             <p class="muted small" id="afterHint">판은 학습 화면에 이름과 함께 나와서 구판과 구별돼요.</p>
@@ -57,7 +57,7 @@ ${`
         const m = rows[0]
         const st = MANUAL_STATUS[m.status] || {}
         $('sameInfo').innerHTML = `${m.issues ? `확인할 항목 ${m.issues}개` : esc(manualLabel(m))}${rows.length > 1 ? ` · 모두 ${rows.length}개 중 최근 것` : ''}`
-        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : m.status === 'llm_wait' ? '변환 작업에서 보기' : '이어서 하기'
+        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : m.status === 'llm_wait' ? '매뉴얼 변환에서 보기' : '이어서 하기'
         $('sameGo').href = '#' + (st.next || '/home')
         $('sameGo').onclick = () => { if (!st.wait) openJob(m) }
       }
@@ -156,7 +156,7 @@ ${`
         if (!m) return
         $('bar').style.width = '100%'
         if (m.status === 'llm_wait') {
-          homeState.done = `"${esc(m.process)}"을(를) 올렸어요. 지금은 LLM 연결 대기 중이라, LLM 담당의 기능이 연결되면 작업 단계를 정리해요.`
+          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI 연결 대기 중이라, AI가 연결되면 작업 단계를 정리해요.`
           return go('/home')
         }
         openJob(m)
@@ -177,7 +177,7 @@ ${`
       if (LIVE) return sendFile()
       $('submit').hidden = true; $('afterHint').hidden = true
       $('progress').hidden = false
-      const stages = ['차례 기다리는 중 · PDF 올리는 중', '텍스트·표 추출 중', '작업 단계별로 나누는 중', '오류·모순 찾는 중']
+      const stages = ['차례 기다리는 중 · PDF 올리는 중', '텍스트·표 추출 중', '작업 단계별로 나누는 중', '확인할 곳 찾는 중']
       let p = 0
       const timer = setInterval(() => {
         p += 5
@@ -186,7 +186,7 @@ ${`
         if (p >= 100) {
           clearInterval(timer)
           const job = { id: 'n' + Date.now(), name: $('name').value.trim(), rev: $('rev').value.trim(), date: todayLabel(), status: 'review' }
-          SAMPLE_JOBS.unshift(job) // 변환 작업 목록에도 나타나게
+          SAMPLE_JOBS.unshift(job) // 매뉴얼 변환 목록에도 나타나게
           Store.job = { id: job.id, name: job.name, rev: job.rev }
           setTimeout(() => go('/review'), 400)
         }
