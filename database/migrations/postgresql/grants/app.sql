@@ -25,7 +25,8 @@ GRANT USAGE ON SEQUENCE wisync.user_accounts_id_seq, wisync.account_admin_logs_a
     TO wisync_app_runtime;
 
 -- 004 다음 번호가 만든 표의 권한. 마이그레이션 안에서도 주지만, 앱 역할을 마이그레이션 뒤에 만들었을 때
--- 이 파일을 다시 실행하면 같은 권한이 생긴다. 아직 적용하지 않은 번호의 표는 건너뛴다.
+-- 이 파일을 다시 실행하면 같은 권한이 생긴다. 아직 적용하지 않은 번호의 표나 지운 표는 건너뛴다.
+-- 010부터는 새 표의 권한을 마이그레이션 안에 넣지 않고 이 파일에만 둔다.
 DO $$
 BEGIN
     -- 007 승인 내용·검토 기록: 쌓기만 한다(SELECT·INSERT. UPDATE·DELETE 없음). 007 안의 권한과 같은 범위
@@ -38,6 +39,8 @@ BEGIN
         GRANT SELECT, INSERT ON wisync.video_watches TO wisync_app_runtime;
         GRANT UPDATE (position_seconds, seen_seconds, watched_at) ON wisync.video_watches TO wisync_app_runtime;
     END IF;
+    -- 아래 009 블록: 010이 이 표를 지우므로 지금 DB에서는 건너뛴다. 010을 되돌려 표가 다시 생긴 DB에서
+    -- 앱 역할을 나중에 만들었을 때 권한을 다시 주려고 남겨 둔다(010 되돌리기 파일 안의 권한과 같은 범위).
     -- 009 단계 임베딩(AI 검색용): 넣기, 다시 계산한 값으로 덮어쓰기. 매뉴얼·단계 번호는 못 바꾼다.
     -- DELETE는 주지 않는다(AI 코드가 지우지 않음). AI가 지우게 되면 여기에 DELETE를 더한다.
     IF to_regclass('wisync.step_embeddings') IS NOT NULL THEN
