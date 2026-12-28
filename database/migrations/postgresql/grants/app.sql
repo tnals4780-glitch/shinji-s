@@ -23,4 +23,26 @@ GRANT USAGE ON SEQUENCE wisync.user_accounts_id_seq, wisync.account_admin_logs_a
     wisync.video_scenes_video_scene_id_seq, wisync.quiz_questions_question_id_seq,
     wisync.quiz_choices_choice_id_seq, wisync.content_results_content_result_id_seq
     TO wisync_app_runtime;
+
+-- 004 다음 번호가 만든 표의 권한. 마이그레이션 안에서도 주지만, 앱 역할을 마이그레이션 뒤에 만들었을 때
+-- 이 파일을 다시 실행하면 같은 권한이 생긴다. 아직 적용하지 않은 번호의 표는 건너뛴다.
+DO $$
+BEGIN
+    -- 007 승인 내용·검토 기록: 쌓기만 한다(SELECT·INSERT. UPDATE·DELETE 없음). 007 안의 권한과 같은 범위
+    IF to_regclass('wisync.approved_outlines') IS NOT NULL THEN
+        GRANT SELECT, INSERT ON wisync.approved_outlines, wisync.review_logs TO wisync_app_runtime;
+        GRANT USAGE ON SEQUENCE wisync.review_logs_review_log_id_seq TO wisync_app_runtime;
+    END IF;
+    -- 008 영상 시청 기록: 처음 연 때와 누구·어느 영상인지는 바꿀 수 없고, 위치와 끝까지 본 때만 고친다. 지우지 않는다.
+    IF to_regclass('wisync.video_watches') IS NOT NULL THEN
+        GRANT SELECT, INSERT ON wisync.video_watches TO wisync_app_runtime;
+        GRANT UPDATE (position_seconds, seen_seconds, watched_at) ON wisync.video_watches TO wisync_app_runtime;
+    END IF;
+    -- 009 단계 임베딩(AI 검색용): 넣기, 다시 계산한 값으로 덮어쓰기. 매뉴얼·단계 번호는 못 바꾼다.
+    -- DELETE는 주지 않는다(AI 코드가 지우지 않음). AI가 지우게 되면 여기에 DELETE를 더한다.
+    IF to_regclass('wisync.step_embeddings') IS NOT NULL THEN
+        GRANT SELECT, INSERT ON wisync.step_embeddings TO wisync_app_runtime;
+        GRANT UPDATE (text_hash, model_digest, embedding) ON wisync.step_embeddings TO wisync_app_runtime;
+    END IF;
+END $$;
 COMMIT;

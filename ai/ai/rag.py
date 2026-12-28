@@ -1,7 +1,7 @@
 """DB에 저장된 작업지침서 전체에서 근거를 찾아 답하는 RAG 모듈. 순서: 검색 → 모델이 답 작성 → 근거와 대조.
 
-서버가 불러 쓰는 함수: ask(답까지), search(검색만, 모델을 부르지 않음). 사용법은 ai/README.md 참고.
-- 읽는 자료는 wisync.manuals뿐이다. 본인 문서의 제목, 판, 개정일, outline(작업 단계)만 쓴다.
+서버가 불러 쓰는 함수: ask(답까지), search(검색만, 답변 생성 없음). 사용법은 ai/README.md 참고.
+- 문서 원본은 wisync.manuals에서 읽는다. 하이브리드 검색은 단계 벡터 캐시도 사용한다. 본인 문서의 제목, 판, 개정일, outline(작업 단계)만 쓴다.
   사원, 계정, 점수, 퀴즈 정답은 읽지 않으므로 모델에 넘어가지 않는다.
 - account_id와 connect의 조건은 manuals.py와 같다.
 """
@@ -103,6 +103,7 @@ class RagAnswer:
     searched: list
     older: list
     choices: list  # choose_document일 때 고를 문서
+    retrieval: str = 'keyword'
 
 
 @dataclass(frozen=True)
@@ -338,7 +339,7 @@ def _procedure(steps, query, pairs):
     return [step for step in group if not numbers or min(numbers) <= step.number <= max(numbers)], []
 
 
-def _find(connect, account_id, question, manual_id, approved_only):
+def _find(connect, account_id, question, manual_id, approved_only, hybrid=None):
     query = _plan(question)
     documents, older, steps = _load(connect, account_id, manual_id, approved_only)
     pairs = _written_pairs([{"text": step.text} for step in steps])
@@ -346,22 +347,30 @@ def _find(connect, account_id, question, manual_id, approved_only):
     whole = not (query.asks or query.specs or query.numbers) and (query.order or bool(query.words or query.places) and any(
         _fits(step, query, pairs) and all(_has(word, step.name, pairs) for word in query.words) for step in steps))
     found, choices = _procedure(steps, query, pairs) if whole else (_rank(steps, query, pairs), [])
+    if hybrid and not whole:
+        # 규격·설비·단계 번호와 보류·충돌 판정은 의미 유사도보다 우선한다.
+        excluded = any(s.barred for s in found)
+        candidates = [s for s in steps if not s.barred and s.text and _fits(s, query, pairs)]
+        if not excluded:
+            # '주기' 등만 비슷한 다른 설비의 단계를 낮은 유사도로 채택하지 않는다.
+            found = hybrid.rank(question, candidates, found, allow_single=not (query.words & RELATIONS))
     omitted = [_describe(step, reason=step.barred) for step in found if step.barred]
     return [step for step in found if not step.barred], omitted, documents, older, whole, choices
 
 
-def search(connect, *, account_id, question, manual_id=None, approved_only=False):
-    """모델을 부르지 않고 질문과 관련된 단계만 찾는다."""
-    found, omitted, documents, older, _, choices = _find(connect, account_id, question, manual_id, approved_only)
+def search(connect, *, account_id, question, manual_id=None, approved_only=False, hybrid=None):
+    """답변을 생성하지 않고 관련 단계를 찾는다. hybrid 지정 시 임베딩을 사용한다."""
+    found, omitted, documents, older, _, choices = _find(connect, account_id, question, manual_id, approved_only, hybrid)
     return SearchResult([_source(step) for step in found], omitted, documents, older, choices)
 
 
-def ask(connect, client, *, account_id, question, manual_id=None, approved_only=False):
+def ask(connect, client, *, account_id, question, manual_id=None, approved_only=False, hybrid=None):
     """본인 문서 전체(manual_id를 주면 그 문서)에서 근거를 찾아 답한다. 답과 함께 sources를 반드시 보여 준다."""
-    found, omitted, documents, older, whole, choices = _find(connect, account_id, question, manual_id, approved_only)
+    found, omitted, documents, older, whole, choices = _find(connect, account_id, question, manual_id, approved_only, hybrid)
 
     def result(status, answer="", generated=False, sources=()):
-        return RagAnswer(status, answer, generated, [_source(step) for step in sources], omitted, documents, older, choices)
+        return RagAnswer(status, answer, generated, [_source(step) for step in sources], omitted, documents, older, choices,
+                         hybrid.mode if hybrid else 'keyword')
 
     if choices:
         return result("choose_document")

@@ -1,0 +1,31 @@
+"""백엔드가 원문과 저장을 담당한다. 이 모듈은 추출된 단계와 질의응답만 반환한다."""
+import os
+
+from ai import manuals, rag
+from ai.manuals import ManualError
+from ai.hybrid import Hybrid
+from ai.llm.local import LocalModelError, OllamaClient
+
+
+def client():
+    try:
+        return OllamaClient(port=int(os.getenv("WISYNC_OLLAMA_PORT", "11435")))
+    except ValueError:
+        raise ValueError("WISYNC_OLLAMA_PORT 설정을 확인하세요.") from None
+
+
+def make_steps(pdf, sections, progress):
+    """검토 화면과 동일한 원문 위치를 쓰기 위해 서버가 읽어 둔 sections를 사용한다."""
+    progress("작업 단계를 분석하고 있습니다.")
+    try:
+        steps, notes = manuals._analyze(sections, client())
+    except LocalModelError as exc:
+        raise ValueError(str(manuals._model_error(exc))) from None
+    if not steps:
+        raise ValueError(str(ManualError("no_steps")))
+    return {"steps": steps, "note": "\n".join(dict.fromkeys(notes))}
+
+
+def ask(connect, account_id, manual_id, question):
+    hybrid = Hybrid(connect)
+    return rag.ask(connect, client(), account_id=account_id, manual_id=manual_id, question=question, hybrid=hybrid)
