@@ -106,7 +106,8 @@ label input, label select, .choice-input, .caption-edit input {
   background: var(--surface-1); color: var(--ink); font-size: 16px; letter-spacing: 0.16px; outline: none; }
 label input:focus, label select:focus, .choice-input:focus, .caption-edit input:focus { outline: 2px solid var(--primary); outline-offset: -2px; }
 .error { color: var(--error); font-size: 12px; letter-spacing: 0.32px; }
-.check { color: var(--ink); font-size: 14px; }
+.check { color: var(--ink); font-size: 14px; min-height: 48px; }
+.check input[type=checkbox] { min-height: 0; } /* 초점 테두리가 네모 칸 크기에 맞게 */
 
 /* 로그인·회원가입 */
 .login { background: var(--surface-1); }
@@ -319,6 +320,9 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .modal { background: var(--canvas); color: var(--ink); width: 100%; max-width: 480px; padding: 24px; display: flex; flex-direction: column; gap: 8px; }
 .modal h2 { font-size: 20px; font-weight: 400; margin: 0 0 8px; }
 .modal p { margin: 0; }
+.modal .legal { max-height: 55vh; overflow: auto; font-size: 14px; line-height: 1.6; }
+.modal .legal h3 { margin: 16px 0 4px; font-size: 14px; font-weight: 600; }
+.modal .legal ul { margin: 0; padding-left: 20px; }
 .modal-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .empty.card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 32px; }
 
@@ -362,6 +366,7 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 /* ---- _40 추가: 레드팀 2차 반영 ---- */
 .del-soon { color: var(--error); }
 .title-side .keep { display: block; margin: 4px 0; }
+h2.q:focus { outline: 0; }
 .check-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .check.approve { margin: 4px 0; }
 .qset { padding: 8px 4px; }
@@ -372,13 +377,14 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .table-wrap { overflow-x: auto; }
 @media (max-width: 1199px) { .summary { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 767px) { .topbar .menu a { padding: 0 6px; font-size: 13px; } }
+@media (max-width: 767px) { .topbar a.me, .topbar .logout { line-height: 44px; } .topbar .logout { margin-left: 8px; } }
 /* 학습 결과 표: 태블릿·휴대폰에서는 한 사람씩 카드로 */
 @media (max-width: 767px) { .summary .huge { font-size: 28px; } }
 @media (max-width: 1199px) {
   .table-wrap thead { display: none; }
   .table-wrap tr { display: block; border-bottom: 1px solid var(--hairline); padding: 8px 0; }
-  .table-wrap td { display: flex; justify-content: space-between; gap: 12px; padding: 2px 4px; border: 0; }
-  .table-wrap td::before { content: attr(data-l); color: var(--muted, #6f6f6f); }
+  .table-wrap td { display: flex; justify-content: space-between; gap: 12px; height: auto; min-height: 48px; padding: 2px 4px; border: 0; }
+  .table-wrap td::before { flex: none; content: attr(data-l); color: var(--muted, #6f6f6f); }
 }
 @media (min-width: 768px) and (max-width: 1199px) { .table-wrap tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; } }
 
@@ -421,6 +427,14 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .learn-steps .done { color: #0043ce; }
 .video .muted { color: #c6c6c6; }
 @media (max-width: 767px) { .worker .bottom-btns > * { white-space: normal; } }
+/* 휴대폰: 제출 오류 글은 버튼 위 한 줄 전체에, 퀴즈 결과의 버튼은 위아래로 */
+@media (max-width: 767px) {
+  .bottom-btns:has(> #submit-error) { flex-wrap: wrap; }
+  .bottom-btns > #submit-error { flex: 1 0 100%; }
+  .bottom-btns > #submit-error:empty { position: absolute; }
+  .bottom-btns:has(> #nextCourse) { flex-direction: column; }
+  .bottom-btns:has(> #nextCourse) > * { flex: none; }
+}
 
 /* 변환 작업 홈: 줄마다 작업 · 상태 · 게시 내리기 · 버튼 칸을 맞춘다 */
 .job-list { list-style: none; margin: 0 0 24px; padding: 0; border-top: 1px solid var(--hairline); }
@@ -469,7 +483,7 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .learn-head h1 { margin: 8px 0 4px; }
 .learn-head p { margin: 0; }
 .center-btns { justify-content: center; }
-@media (max-width: 767px) { .menu-group:last-child .submenu { left: auto; right: 0; } }
+@media (max-width: 767px) { .menu-group:last-child:not(:only-child) .submenu { left: auto; right: 0; } }
 .job-left .badge { white-space: normal; border-radius: 12px; }
 
 /* 서버 연결: 내용 확인·직접 수정 */

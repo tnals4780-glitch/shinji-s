@@ -263,6 +263,8 @@ label select { padding: 12px; border: 1px solid var(--line); border-radius: 8px;
 .source-view .page-image { border: 0; }
 /* 내용 확인 PC 화면: 왼쪽 목록만 따로 스크롤되고, 원문·입력 칸은 화면에 고정 (엑셀 틀 고정처럼) */
 .review .groups, .review .source, .review .side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+/* 글이 길면 상자를 누르지 않고 오른쪽 칸을 스크롤한다. 없으면 상자만 작아져 글자가 겹친다 */
+.review .side > * { flex-shrink: 0; }
 .review .groups { overscroll-behavior: contain; padding-right: 4px; }
 .review .source-view { max-height: calc(100vh - 320px); min-height: 240px; }
 /* 태블릿·모바일(한 줄로 쌓임): 목록을 화면 절반 높이 상자에 넣어 원문·입력 칸이 바로 아래 보이게 */

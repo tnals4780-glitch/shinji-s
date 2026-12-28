@@ -4,7 +4,7 @@
 // 직원 상태: none 가입 전 → on 이용 중 ↔ off 정지, left 퇴사
 const NO_API = '<div class="notice orange small" id="noApi"><b>예시 화면</b> · 파일로 열어서 예시 값이 나와요. 버튼을 눌러도 서버에는 반영되지 않아요.</div>'
 const MEMBER_STATE = { none: ['가입 전', 'gray'], on: ['이용 중', 'green'], off: ['정지', 'red'], left: ['퇴사', 'gray'] }
-const MEMBER_ACTS = { none: ['leave'], on: ['stop', 'reset', 'leave'], off: ['open', 'reset', 'leave'], left: ['back'] }
+const MEMBER_ACTS = { none: ['edit', 'remove'], on: ['edit', 'stop', 'reset', 'leave'], off: ['edit', 'open', 'reset', 'leave'], left: ['back'] }
 // 할 일 → [버튼, 물어볼 말, 설명, 버튼 색]
 const MEMBER_ASK = {
   stop: ['이용 정지', '이용을 정지할까요?', '정지하면 바로 로그아웃되고 다시 로그인할 수 없어요. 학습 기록은 남아요.', 'danger'],
@@ -12,6 +12,8 @@ const MEMBER_ASK = {
   reset: ['비밀번호 초기화', '비밀번호를 초기화할까요?', '쓰던 비밀번호와 로그인은 바로 끝나요. 다음 화면에 나오는 임시 비밀번호를 본인에게만 알려 주세요.', 'primary'],
   leave: ['퇴사 처리', '퇴사 처리할까요?', '바로 로그아웃되고 가입과 로그인을 할 수 없어요. 학습 기록은 남아요.', 'danger'],
   back: ['퇴사 취소', '퇴사를 취소할까요?', '다시 재직 중으로 바꿔요. 가입했던 직원은 정지 상태로 돌아오니 이어서 정지를 해제해 주세요.', 'primary'],
+  edit: ['고치기'],
+  remove: ['등록 삭제', '등록을 지울까요?', '아직 가입하지 않은 직원이라 남는 기록이 없어요. 필요하면 다시 등록하면 돼요.', 'danger'],
   hand: ['넘기기', '관리자를 넘길까요?', '넘기면 내 관리자 계정은 바로 정지되고 로그아웃돼요. 올린 매뉴얼과 학습 결과는 그대로 남아 새 관리자가 이어서 관리해요. 되돌리려면 새 관리자가 정지를 해제해 주면 돼요.', 'danger'],
 }
 // 관리자끼리 할 수 있는 일. 내 계정은 넘기기만 된다
@@ -63,6 +65,11 @@ const SampleMembers = (() => {
       members.push(person(number, name, department, 'none'))
       return { done: `${name} 직원을 등록한 모습이에요. (예시)` }
     },
+    async editMember({ number, new_number, name, department }) {
+      if (new_number !== number && find(new_number)) fail('이미 쓰고 있는 번호예요. 다른 직원이나 관리자 ID와 같지 않은지 확인해 주세요.')
+      Object.assign(find(number), { number: new_number, name, department })
+      return { done: `${name} 님의 정보를 고친 모습이에요. (예시)` }
+    },
     async addAdmin(id) {
       if (find(id)) fail('이미 있는 관리자 ID이거나 사원 번호와 같아요. 다른 ID로 정해 주세요.')
       members.push({ ...person(id, id, '', 'on', new Date().toISOString(), null, 'admin'), temporary: true })
@@ -111,7 +118,7 @@ function memberDialog() {
   const error = `<div class="error" id="askError" role="alert">${esc(s.error)}</div>`
   const frame = (title, body, buttons) => `<div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="askTitle"><form class="modal" id="askForm" novalidate>
     <h2 id="askTitle">${title}</h2>${body}<div class="modal-btns">${buttons}</div></form></div>`
-  const cancel = '<button class="btn" type="button" id="askCancel">취소</button>'
+  const cancel = '<button class="btn" type="button" id="askCancel" data-esc>취소</button>'
   const ok = (label, tone = 'primary') => `<button class="btn ${tone}" id="askOk" ${s.busy ? 'disabled' : ''}>${label}</button>`
   const who = (m) => `<p>${m.role === 'admin' ? '관리자' : esc(m.name)} · ${esc(m.number)}</p>`
   if (a.kind === 'password') {
@@ -120,13 +127,14 @@ function memberDialog() {
       <p class="muted">이 창을 닫으면 다시 볼 수 없어요. 본인에게만 알려 주세요. 처음 로그인할 때 본인이 새 비밀번호를 정해요.</p>`,
     `<button class="btn" type="button" id="copyPassword">복사</button><button class="btn primary" type="button" id="askCancel">전했어요</button>`)
   }
-  if (a.kind === 'add') {
+  if (a.kind === 'add' || a.kind === 'edit') {
+    const edit = a.kind === 'edit', joined = edit && a.member.state !== 'none'
     const teams = [...new Set(s.members.map((m) => m.department).filter(Boolean))].sort()
-    return frame('직원 등록', `<p class="muted">등록한 직원은 사원 번호로 직접 가입할 수 있어요.</p>
-      <label>사원 번호<input id="addNumber" maxlength="64" placeholder="예: 00012 (앞자리 0까지)" autocomplete="off" value="${esc(a.number || '')}"></label>
+    return frame(edit ? '직원 정보 고치기' : '직원 등록', `<p class="muted">${joined ? '이미 가입해서 사원 번호는 바꿀 수 없어요.' : '등록한 직원은 사원 번호로 직접 가입할 수 있어요.'}</p>
+      <label>사원 번호<input id="addNumber" maxlength="64" placeholder="예: 00012 (앞자리 0까지)" autocomplete="off" value="${esc(a.number || '')}"${joined ? ' disabled' : ''}></label>
       <label>이름<input id="addName" maxlength="120" autocomplete="off" value="${esc(a.name || '')}"></label>
       <label>부서<input id="addDepartment" maxlength="64" list="teams" autocomplete="off" value="${esc(a.department || '')}"></label>
-      <datalist id="teams">${teams.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>${error}`, cancel + ok('등록'))
+      <datalist id="teams">${teams.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>${error}`, cancel + ok(edit ? '저장' : '등록'))
   }
   if (a.kind === 'admin') {
     return frame('관리자 추가', `<p class="muted">매뉴얼과 직원을 함께 관리할 사람이에요. 사원 번호와 다른 관리자 ID를 정하면 임시 비밀번호가 나와요.</p>
@@ -135,13 +143,13 @@ function memberDialog() {
   }
   if (a.kind === 'hand' && !heirs().length) {
     return frame('넘겨받을 관리자가 없어요', `<p>먼저 "관리자 추가"로 새 담당자의 계정을 만들어 주세요. 새 담당자가 로그인해 비밀번호를 정하면 넘길 수 있어요.</p>`,
-      '<button class="btn primary" type="button" id="askCancel">확인</button>')
+      '<button class="btn primary" type="button" id="askCancel" data-esc>확인</button>')
   }
   if (a.kind === 'import') return frame('명단 파일 올리기', importBody(a) + error, cancel + (a.check?.approval ? ok(a.check.count.insert + a.check.count.update ? `${a.check.count.insert + a.check.count.update}명 저장` : '저장') : ''))
   const [label, title, text, tone] = MEMBER_ASK[a.kind]
   return frame(title, `${who(a.member)}<p class="muted">${text}</p>
     ${a.kind === 'hand' ? `<label>넘겨받을 관리자<select id="heir">${heirs().map((m) => `<option ${a.heir === m.number ? 'selected' : ''}>${esc(m.number)}</option>`).join('')}</select></label>` : ''}
-    <label>사유 (필수${a.member.joined && a.kind !== 'back' ? ', 처리 기록에 남아요' : ''})<input id="why" maxlength="90" autocomplete="off" value="${esc(a.why || '')}"></label>${error}`, cancel + ok(label, tone))
+    ${a.kind === 'remove' ? '' : `<label>사유 (필수${a.member.joined && a.kind !== 'back' ? ', 처리 기록에 남아요' : ''})<input id="why" maxlength="90" autocomplete="off" value="${esc(a.why || '')}"></label>`}${error}`, cancel + ok(label, tone))
 }
 
 function importBody(a) {
@@ -205,15 +213,19 @@ Pages['/admin/members'] = {
     const keep = document.activeElement?.id
     document.getElementById('app').innerHTML = this.render()
     this.bind()
-    const el = adminState.ask ? (keep && document.getElementById(keep)) || document.querySelector('#askForm input:not([type=file]), #askForm .btn') : null
+    const el = adminState.ask ? (keep && document.getElementById(keep)) || document.querySelector('#askForm input:not([type=file]):not(:disabled), #askForm .btn') : null
     if (el) el.focus()
+    else if (this.from) { document.querySelector(this.from)?.focus(); this.from = '' } // 창을 닫으면 누른 버튼으로 돌아간다
   },
   bind() {
     bindLogout()
     const s = adminState, $ = (id) => document.getElementById(id)
     const redraw = () => this.redraw()
-    const open = (ask) => { Object.assign(s, { ask, error: '', done: '', busy: false }); redraw() }
-    const bindRows = () => document.querySelectorAll('[data-ask]').forEach((b) => (b.onclick = () => open({ kind: b.dataset.ask, member: s.members.find((m) => m.number === b.dataset.n) })))
+    const open = (ask) => { this.from = ask.member ? `[data-ask="${ask.kind}"][data-n="${CSS.escape(ask.member.number)}"]` : `#${ask.kind}Open`; Object.assign(s, { ask, error: '', done: '', busy: false }); redraw() }
+    const bindRows = () => document.querySelectorAll('[data-ask]').forEach((b) => (b.onclick = () => {
+      const member = s.members.find((m) => m.number === b.dataset.n)
+      open({ kind: b.dataset.ask, member, ...(b.dataset.ask === 'edit' && { number: member.number, name: member.name, department: member.department }) })
+    }))
     $('q').oninput = (e) => { s.q = e.target.value; document.querySelector('#memberTable tbody').innerHTML = memberRows(); bindRows() }
     document.querySelectorAll('#memberFilter [data-f]').forEach((b) => (b.onclick = () => { s.memberFilter = b.dataset.f; redraw() }))
     $('addOpen').onclick = () => open({ kind: 'add' })
@@ -224,7 +236,6 @@ Pages['/admin/members'] = {
     if (!a) return
 
     $('askCancel').onclick = () => { s.ask = null; s.error = ''; redraw() }
-    $('askForm').onkeydown = (e) => { if (e.key === 'Escape' && a.kind !== 'password') $('askCancel').click() }
     // 서버에 보내고, 되면 창을 닫고 목록을 새로 받는다. 안 되면 창에 이유를 보여 준다
     const send = async (work) => {
       s.busy = true; s.error = ''; redraw()
@@ -244,10 +255,11 @@ Pages['/admin/members'] = {
     $('askForm').onsubmit = (e) => {
       e.preventDefault()
       if (s.busy) return
-      if (a.kind === 'add') {
+      if (a.kind === 'add' || a.kind === 'edit') {
         Object.assign(a, { number: $('addNumber').value.trim(), name: $('addName').value.trim(), department: $('addDepartment').value.trim() })
         const blank = [['number', 'addNumber'], ['name', 'addName'], ['department', 'addDepartment']].find(([key]) => !a[key])
         if (blank) return fail('사원 번호, 이름, 부서를 모두 적어 주세요.', blank[1])
+        if (a.kind === 'edit') return send(() => Members.editMember({ number: a.member.number, new_number: a.number, name: a.name, department: a.department }))
         return send(() => Members.addMember({ number: a.number, name: a.name, department: a.department }))
       }
       if (a.kind === 'admin') {
@@ -258,6 +270,7 @@ Pages['/admin/members'] = {
       }
       if (a.kind === 'import') return a.check?.approval && send(() => Members.importMembers(a.file, a.check.approval))
       if (a.kind === 'password') return
+      if (a.kind === 'remove') return send(() => Members.memberAction(a.member.number, 'remove', ''))
       if (!$('why')) return
       a.why = $('why').value.trim()
       a.heir = $('heir')?.value

@@ -7,7 +7,7 @@
 // 여러 개 삭제: 작업마다 체크박스, 맨 위 "전체 선택"과 "선택 삭제" → 확인 창 → 하나씩 DELETE. 못 지운 작업은 이유와 함께 알려 주고 체크를 남긴다.
 // 대기 중·변환 중인 작업이 있으면 5초마다 목록만 다시 불러온다(홈을 떠나면 멈춤).
 let homeTimer = null
-const homeState = { deleted: [], asking: null, done: '', error: '', remade: [], liveAsk: null, busy: false, selected: [], bulkAsk: null }
+const homeState = { deleted: [], asking: null, done: '', error: '', remade: [], liveAsk: null, busy: false, selected: [], bulkAsk: null, unpubAsk: null }
 // 목록 위 도구줄: 전체 선택 · n개 선택 · 선택 삭제
 const bulkBar = () => `
   <div class="bulk-bar" id="bulkBar">
@@ -72,13 +72,21 @@ Pages['/home'] = {
         ${LIVE || jobs.length ? bulkBar() : ''}
         ${LIVE ? '<div id="jobs"><p class="muted">불러오는 중…</p></div>' : jobs.length ? jobList(rows) : `<div class="empty card"><strong>아직 변환한 매뉴얼이 없어요</strong><p class="muted">PDF를 올리면 여기에서 진행 상태를 볼 수 있어요.</p><a href="#/upload" class="btn primary">+ 새 매뉴얼 변환</a></div>`}
       </main>
-      ${homeState.bulkAsk ? `
+      ${homeState.unpubAsk ? `
+      <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="delTitle">
+        <div class="modal">
+          <h2 id="delTitle">게시를 내릴까요?</h2>
+          <p><strong>${esc(homeState.unpubAsk.name)}</strong></p>
+          <p class="muted">학습 메뉴에서 바로 빠져요. 지금 퀴즈를 풀고 있는 직원은 제출할 수 없어요. 자료와 학습 기록은 남아서 다시 게시할 수 있어요.</p>
+          <div class="modal-btns"><button class="btn" id="delCancel" data-esc>취소</button><button class="btn danger" id="unpubOk">게시 내리기</button></div>
+        </div>
+      </div>` : homeState.bulkAsk ? `
       <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="delTitle">
         <div class="modal">
           <h2 id="delTitle">선택한 매뉴얼 ${homeState.bulkAsk.length}개를 삭제할까요?</h2>
           <ul class="bulk-names">${homeState.bulkAsk.map((m) => `<li><strong>${esc(m.name)}</strong> <span class="muted">(${esc(m.rev)})</span></li>`).join('')}</ul>
           <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중인 매뉴얼은 지우지 못하고 남아요. 지운 매뉴얼은 화면에서 되살릴 수 없어요.' : '처리 중인 매뉴얼은 멈추고, 올린 PDF와 만든 자료(' + MADE_ITEMS + ')를 서버에서 바로 지워요. 게시한 자료는 학습 메뉴에서도 사라져요. 지운 뒤에는 되돌릴 수 없어요.'}</p>
-          <div class="modal-btns"><button class="btn" id="delCancel">취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : `${homeState.bulkAsk.length}개 삭제`}</button></div>
+          <div class="modal-btns"><button class="btn" id="delCancel" data-esc${homeState.busy ? ' disabled' : ''}>취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : `${homeState.bulkAsk.length}개 삭제`}</button></div>
         </div>
       </div>` : ask ? `
       <div class="modal-back" role="dialog" aria-modal="true" aria-labelledby="delTitle">
@@ -86,7 +94,7 @@ Pages['/home'] = {
           <h2 id="delTitle">이 매뉴얼을 삭제할까요?</h2>
           <p><strong>${esc(ask.name)}</strong> (${esc(ask.rev)})</p>
           <p class="muted">${LIVE ? '목록에서 사라지고, 게시한 ' + MADE_ITEMS + '도 학습 메뉴에서 바로 빠져요. 직원의 학습 기록은 "학습 결과"에 그대로 남아요. 만드는 중이면 끝난 뒤에 지울 수 있어요. 지운 매뉴얼은 화면에서 되살릴 수 없어요.' : `${['converting', 'waiting', 'making'].includes(ask.status) ? '처리를 멈추고 ' : ''}올린 PDF와 만든 자료(${MADE_ITEMS})를 서버에서 바로 지워요.${ask.status === 'published' ? ' 학습 메뉴에서도 사라져요.' : ''} 지운 뒤에는 되돌릴 수 없어요.`}</p>
-          <div class="modal-btns"><button class="btn" id="delCancel">취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : '삭제'}</button></div>
+          <div class="modal-btns"><button class="btn" id="delCancel" data-esc${homeState.busy ? ' disabled' : ''}>취소</button><button class="btn danger" id="delOk"${homeState.busy ? ' disabled' : ''}>${homeState.busy ? '삭제 중…' : '삭제'}</button></div>
         </div>
       </div>` : ''}`
   },
@@ -99,11 +107,24 @@ Pages['/home'] = {
     }
     // 이어서 갈 화면에서 어느 작업인지 알 수 있게 기억한다
     document.querySelectorAll('[data-job], [data-title]').forEach((a) => (a.onclick = () => { const j = SAMPLE_JOBS.find((x) => x.id === (a.dataset.job || a.dataset.title)); if (Store.job?.id !== j.id) reviewState = freshReview(); Store.job = { id: j.id, name: j.name, rev: j.rev } }))
+    const askUnpublish = (one) => { Object.assign(homeState, { unpubAsk: one, done: '', error: '' }); rerender() }
     // 게시를 내리면 학습 메뉴에서만 빠지고 만든 자료는 남는다
     document.querySelectorAll('[data-unpub]').forEach((b) => (b.onclick = () => {
       const j = SAMPLE_JOBS.find((x) => x.id === b.dataset.unpub)
-      j.status = 'ready'; homeState.done = `"${esc(j.name)}" 게시를 내렸어요. 자료는 남아 있어서 다시 게시할 수 있어요.`; rerender()
+      askUnpublish({ id: j.id, name: j.name })
     }))
+    const unpub = document.getElementById('unpubOk')
+    if (unpub) unpub.onclick = async () => {
+      const { id, name } = homeState.unpubAsk
+      unpub.disabled = true
+      try {
+        if (LIVE) await Api.unpublish(id)
+        else SAMPLE_JOBS.find((x) => x.id === id).status = 'ready'
+        homeState.done = `"${esc(name)}" 게시를 내렸어요. 자료는 남아 있어서 다시 게시할 수 있어요.`
+      } catch (err) { homeState.error = err.message }
+      homeState.unpubAsk = null
+      if (location.hash === '#/home') rerender()
+    }
     document.querySelectorAll('.remake').forEach((b) => (b.onclick = () => { homeState.remade.push(b.dataset.r); homeState.done = '실패한 장면만 다시 만들고 있어요.'; rerender() }))
     document.querySelectorAll('.del').forEach((b) => (b.onclick = () => { homeState.asking = b.dataset.id; homeState.done = ''; rerender() }))
     // 체크박스: 고를 때마다 도구줄(전체 선택 상태, 개수, 선택 삭제 버튼)을 맞춘다. 다시 그리지 않아 초점이 그대로 남는다.
@@ -139,7 +160,7 @@ Pages['/home'] = {
       homeState.done = ''; homeState.error = ''; rerender()
     }
     if (!LIVE) { SAMPLE_JOBS.forEach((j) => (names[j.id] = { id: j.id, name: j.name, rev: j.rev })); homeState.selected = homeState.selected.filter((id) => !homeState.deleted.includes(id)); bindPicks() }
-    const c = document.getElementById('delCancel'); if (c) { c.onclick = () => { homeState.asking = null; homeState.liveAsk = null; homeState.bulkAsk = null; rerender() }; c.focus() }
+    const c = document.getElementById('delCancel'); if (c) { c.onclick = () => { homeState.asking = null; homeState.liveAsk = null; homeState.bulkAsk = null; homeState.unpubAsk = null; rerender() }; c.focus() }
     const ok = document.getElementById('delOk')
     if (ok && homeState.bulkAsk) ok.onclick = async () => {
       const list = homeState.bulkAsk
@@ -244,14 +265,7 @@ Pages['/home'] = {
       if (mark) box.querySelector(`[${mark}="${CSS.escape(focused.getAttribute(mark))}"]`)?.focus()
       homeState.selected = homeState.selected.filter((id) => names[id])
       bindPicks()
-      box.querySelectorAll('[data-unpub-live]').forEach((b) => (b.onclick = async () => {
-        b.disabled = true; homeState.done = ''; homeState.error = ''
-        try {
-          await Api.unpublish(b.dataset.unpubLive)
-          homeState.done = `"${esc(b.dataset.name)}" 게시를 내렸어요. 자료는 남아 있어서 다시 게시할 수 있어요.`
-        } catch (err) { homeState.error = err.message }
-        if (location.hash === '#/home') rerender()
-      }))
+      box.querySelectorAll('[data-unpub-live]').forEach((b) => (b.onclick = () => askUnpublish({ id: b.dataset.unpubLive, name: b.dataset.name })))
       box.querySelectorAll('[data-del]').forEach((b) => {
         const m = rows.find((r) => r.id === b.dataset.del)
         b.onclick = () => {

@@ -94,6 +94,20 @@ document.addEventListener('keydown', (e) => {
   if (open) { open.setAttribute('aria-expanded', 'false'); open.focus() }
 })
 
+// 열린 창(.modal-back): Tab은 창 안에서만 돌고, Esc는 취소 버튼을 누른 것과 같다
+document.addEventListener('keydown', (e) => {
+  const box = !e.defaultPrevented && document.querySelector('.modal-back:not([hidden])')
+  if (!box) return
+  if (e.key === 'Escape') return box.querySelector('[data-esc]')?.click()
+  if (e.key !== 'Tab') return
+  const all = [...box.querySelectorAll('a[href], button, input, select, textarea, [tabindex="0"]')].filter((x) => !x.disabled && x.getClientRects().length)
+  if (!all.length) return
+  const at = all.indexOf(document.activeElement), end = e.shiftKey ? 0 : all.length - 1
+  if (at !== -1 && at !== end) return
+  e.preventDefault()
+  all[e.shiftKey ? all.length - 1 : 0].focus()
+})
+
 // 변환 4단계 (업로드 → 내용 확인 → 미리보기 → 게시). 지나온 내용 확인과 미리보기는 눌러서 다시 연다
 function steps(current) {
   const list = ['① 매뉴얼 업로드', '② 내용 확인', '③ 미리보기', '④ 게시']
