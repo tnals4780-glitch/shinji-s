@@ -30,14 +30,31 @@ CREATE TABLE IF NOT EXISTS wisync_server.generation_work (
     replaced boolean NOT NULL DEFAULT false
 );
 
--- 직원이 교육영상을 처음 연 때와 끝까지 본 때. 끝까지 봐야 퀴즈를 풀 수 있다
-CREATE TABLE IF NOT EXISTS wisync_server.video_views (
-    account_id bigint NOT NULL REFERENCES wisync.user_accounts(account_id) ON DELETE CASCADE,
-    generation_id bigint NOT NULL REFERENCES wisync.generations(generation_id) ON DELETE CASCADE,
-    opened_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    watched_at timestamptz,
-    PRIMARY KEY (account_id, generation_id)
-);
+-- 여기에 두던 영상 시청 기록은 008에서 생긴 wisync.video_watches로 옮겼다(database/docs/manual 9.4절). 예전 표가 남아 있으면 한 번만 옮긴다
+DO $$
+DECLARE
+    missing bigint;
+BEGIN
+    IF to_regclass('wisync_server.video_views') IS NOT NULL AND to_regclass('wisync.video_watches') IS NOT NULL THEN
+        SELECT count(*) INTO missing FROM wisync_server.video_views v
+        WHERE NOT EXISTS (SELECT 1 FROM wisync.contents c JOIN wisync.content_videos cv ON cv.content_id = c.content_id
+                          WHERE c.generation_id = v.generation_id AND c.content_kind = 'video');
+        IF missing > 0 THEN
+            RAISE EXCEPTION '영상이 없는 생성의 시청 기록이 %줄 있어 아무것도 옮기지 않았습니다.', missing;
+        END IF;
+        INSERT INTO wisync.video_watches AS w (account_id, content_id, opened_at, seen_seconds, watched_at)
+            SELECT v.account_id, c.content_id, v.opened_at,
+                   CASE WHEN v.watched_at IS NULL THEN 0 ELSE coalesce(cv.duration_seconds, 0) END, v.watched_at
+            FROM wisync_server.video_views v
+            JOIN wisync.contents c ON c.generation_id = v.generation_id AND c.content_kind = 'video'
+            JOIN wisync.content_videos cv ON cv.content_id = c.content_id
+        ON CONFLICT (account_id, content_id) DO UPDATE
+            SET opened_at = least(w.opened_at, EXCLUDED.opened_at),
+                seen_seconds = greatest(w.seen_seconds, EXCLUDED.seen_seconds),
+                watched_at = least(w.watched_at, EXCLUDED.watched_at);
+        DROP TABLE wisync_server.video_views;
+    END IF;
+END $$;
 
 -- 여기에 두던 승인 내용, 내용 확인 기록, 만든 자료의 저장 번호와 장면 시간, 문제별 결과는 007에서 생긴 wisync의 자리로 옮겼다.
 -- 예전 표가 남아 있으면 한 번만 옮긴다. 한 묶음이라 하나라도 못 옮기면 아무것도 지우지 않는다

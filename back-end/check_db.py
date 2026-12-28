@@ -28,12 +28,13 @@ NEEDED = [
     ('wisync_server', 'manual_work', 'deleted_at', 'tables.sql'),
     ('wisync_server', 'manual_work', 'deleted_by', 'tables.sql'),
     ('wisync_server', 'generation_work', 'replaced', 'tables.sql'),
-    ('wisync_server', 'video_views', 'watched_at', 'tables.sql'),
+    ('wisync', 'video_watches', 'watched_at', '008'),
     ('wisync_server', 'step_embeddings', 'embedding', 'tables.sql'),
 ]
 # tables.sql이 값을 옮기고 지우는 예전 자리. 남아 있으면 아직 옮기지 않은 것이다
 OLD = [('manual_work', 'revision'), ('approved_outlines', 'outline'), ('review_logs', 'action'),
-       ('generation_work', 'revision'), ('generation_work', 'scene_times'), ('result_details', 'details')]
+       ('generation_work', 'revision'), ('generation_work', 'scene_times'), ('result_details', 'details'),
+       ('video_views', 'watched_at')]
 
 
 def columns(db):
@@ -56,10 +57,12 @@ def not_ready(db, role=None):
         if not any(one[:2] == (schema, table) for one in found):
             continue
         needs = ('SELECT', 'INSERT') if table in ('content_results', 'approved_outlines', 'review_logs') \
-            else ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+            else ('SELECT', 'INSERT', 'UPDATE') if table == 'video_watches' else ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
         row = db.execute('''SELECT has_schema_privilege(coalesce(%(role)s, current_user), n.oid, 'USAGE') AS inside,
                                    ARRAY(SELECT need FROM unnest(%(needs)s::text[]) AS need
-                                         WHERE NOT has_table_privilege(coalesce(%(role)s, current_user), c.oid, need)) AS lacks
+                                         WHERE NOT CASE WHEN need = 'UPDATE'  -- 고칠 수 있는 칼럼이 정해진 표도 있다
+                                             THEN has_any_column_privilege(coalesce(%(role)s, current_user), c.oid, need)
+                                             ELSE has_table_privilege(coalesce(%(role)s, current_user), c.oid, need) END) AS lacks
                             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                             WHERE n.nspname=%(schema)s AND c.relname=%(table)s''',
                          {'role': role, 'needs': list(needs), 'schema': schema, 'table': table}).fetchone()
@@ -127,6 +130,11 @@ def old_values(db):
                                  WHERE w.scene_times ? s.scene_no::text ORDER BY 1, 2'''):
             if why := bad_scene(row['times']):
                 result.append(f"wisync_server.generation_work 생성 {row['id']}, 장면 {row['no']}: {why}. ({row['times']})")
+    if has('wisync_server', 'video_views', 'watched_at'):
+        for row in db.execute('''SELECT account_id, generation_id FROM wisync_server.video_views v WHERE NOT EXISTS (
+                                     SELECT 1 FROM wisync.contents c JOIN wisync.content_videos USING (content_id)
+                                     WHERE c.generation_id = v.generation_id) ORDER BY 1, 2'''):
+            result.append(f"wisync_server.video_views 계정 {row['account_id']}, 생성 {row['generation_id']}: 영상이 없는 자료의 시청 기록이에요.")
     return result
 
 

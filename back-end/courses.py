@@ -58,7 +58,7 @@ def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_us
             raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요.')
         if row['status'] != 'approved':
             raise HTTPException(409, '내용 확인에서 승인한 뒤에 만들 수 있어요.')
-        if not llm.can_generate and row['mode'] != 'sample':
+        if not llm.can_make(row['mode']):
             raise HTTPException(409, '영상과 퀴즈를 만드는 AI는 아직 연결되지 않았어요. 연결되면 만들 수 있어요. 내용은 저장했어요.')
         if is_making(db, key):
             raise HTTPException(409, '이미 만들고 있어요. 끝난 뒤에 다시 해 주세요.')
@@ -230,8 +230,9 @@ def llm_state(admin=Depends(admin_user)):
 def courses(user=Depends(current_user)):
     rows = store.many(ROW + ' ORDER BY g.generation_id DESC')
     if user['role'] != 'admin':
-        seen = watched_by(user)
-        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': int(row['id']) in seen}
+        seen, quiz = watched_by(user), quiz_of(user)
+        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': int(row['id']) in seen,
+                 'quiz': {name: value for name, value in quiz.get(int(row['id']), {}).items() if name != 'last'} or None}
                 for row in rows if row['status'] == 'published']
     return [{**row, 'progress': progress.get(int(row['id']), '')} for row in rows]
 
@@ -243,7 +244,9 @@ def course(key: Key, user=Depends(current_user)):
     if user['role'] != 'admin':
         # 정답과 해설은 제출한 뒤에만 준다
         body['quiz'] = [{'prompt': one['prompt'], 'choices': one['choices']} for one in body['quiz']]
-        row = {**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': key in watched_by(user)}
+        watch = store.one(WATCH + ' WHERE w.account_id=%s AND c.generation_id=%s', (user['id'], key))
+        row = {**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')},
+               **(watch or {'watched': False, 'position': 0, 'seen': 0}), 'quiz': quiz_of(user).get(int(key))}
     return {**row, 'body': body}
 
 
@@ -254,7 +257,8 @@ def course_video(key: Key, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, '영상 파일이 없어요. 다시 만들어 주세요.')
     if user['role'] != 'admin':  # 처음 연 때를 적어 둔다
-        store.execute('''INSERT INTO wisync_server.video_views(account_id, generation_id) VALUES (%s, %s)
+        store.execute('''INSERT INTO wisync.video_watches(account_id, content_id)
+                         SELECT %s, content_id FROM wisync.contents WHERE generation_id=%s AND content_kind='video'
                          ON CONFLICT DO NOTHING''', (user['id'], key))
     return FileResponse(path, media_type='video/mp4')
 
@@ -359,31 +363,95 @@ def unpublish(key: Key, admin=Depends(admin_user)):
 
 # ---- 영상 시청 ----
 FASTEST = 2  # 브라우저에서 고를 수 있는 가장 빠른 재생 속도
+GAP = 60  # 화면은 보는 동안 몇 초마다 위치를 알린다. 이만큼(초) 소식이 없으면 그 사이에 봤다고 치지 않는다
+WATCH = '''SELECT w.watched_at IS NOT NULL AS watched, w.position_seconds::float8 AS position, w.seen_seconds::float8 AS seen
+           FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id'''
+watching = {}  # (계정, 자료): [보기 시작한 때, 그때까지 본 곳, 마지막으로 알린 때]. 서버를 다시 켜면 저장한 곳부터 다시 잰다
 
 
 def watched_by(user):
-    return {row['id'] for row in store.many('''SELECT generation_id AS id FROM wisync_server.video_views
-                                               WHERE account_id=%s AND watched_at IS NOT NULL''', (user['id'],))}
+    return {row['id'] for row in store.many('''SELECT c.generation_id AS id FROM wisync.video_watches w
+                                               JOIN wisync.contents c ON c.content_id = w.content_id
+                                               WHERE w.account_id=%s AND w.watched_at IS NOT NULL''', (user['id'],))}
+
+
+def reachable(who, seen):
+    """실제로 흐른 시간에 볼 수 있는 가장 먼 곳. 영상을 보지 않고 위치만 보내는 요청을 막는다."""
+    now = time.monotonic()
+    start = watching.get(who)
+    if not start or now - start[2] > GAP:
+        start = watching[who] = [now, seen, now]
+    start[2] = now
+    return start[1] + (now - start[0]) * FASTEST + 2  # 2초는 요청이 늦게 닿는 만큼
+
+
+class Position(BaseModel):
+    seconds: float = Field(ge=0, le=999999, allow_inf_nan=False)
+
+
+@router.post('/courses/{key}/position')
+def position(key: Key, form: Position, user=Depends(current_user)):
+    """이어 볼 위치를 적고, 어디까지 본 것으로 적었는지 알려 준다."""
+    get_course(key, user)
+    if user['role'] == 'admin':
+        return {'seen': 0}  # 관리자의 시청은 기록하지 않는다
+    with store.tx() as db:
+        row = db.execute('''SELECT w.content_id, w.seen_seconds::float8 AS seen, w.watched_at IS NOT NULL AS watched,
+                                   v.duration_seconds::float8 AS total
+                            FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id
+                            JOIN wisync.content_videos v ON v.content_id = w.content_id
+                            WHERE w.account_id=%s AND c.generation_id=%s FOR UPDATE OF w''', (user['id'], key)).fetchone()
+        if not row:
+            raise HTTPException(409, '영상을 연 기록이 없어요. 영상을 다시 열어 주세요.')
+        here = min(form.seconds, row['total'] or form.seconds)
+        if not row['watched']:  # 처음 볼 때는 본 곳까지만 옮길 수 있다
+            here = min(here, max(row['seen'], reachable((user['id'], key), row['seen'])))
+        seen = max(row['seen'], here)
+        db.execute('UPDATE wisync.video_watches SET position_seconds=%s, seen_seconds=%s WHERE account_id=%s AND content_id=%s',
+                   (here, seen, user['id'], row['content_id']))
+    return {'seen': seen}
 
 
 @router.post('/courses/{key}/watched')
 def watched(key: Key, user=Depends(current_user)):
-    """영상을 끝까지 봤다고 화면이 알린다. 영상을 연 지 얼마 안 됐으면 받지 않는다."""
-    row = get_course(key, user)
+    """영상을 끝까지 봤다고 화면이 알린다. 적어 둔 본 곳이 끝에 닿지 않았으면 받지 않는다."""
+    get_course(key, user)
     if user['role'] == 'admin':
         return {'ok': True}  # 관리자의 시청은 기록하지 않는다
-    seconds = body_of(row).get('video_seconds') or 0
-    if not store.execute('''UPDATE wisync_server.video_views SET watched_at=coalesce(watched_at, now())
-                            WHERE account_id=%s AND generation_id=%s
-                              AND (watched_at IS NOT NULL OR opened_at <= now() - make_interval(secs => %s))''',
-                         (user['id'], key, max(0, seconds / FASTEST - 2))):
+    # 적힌 길이와 실제 파일의 길이가 조금 다를 수 있다. 다 본 영상은 다음에 처음부터 연다
+    if not store.execute('''UPDATE wisync.video_watches w SET watched_at=coalesce(w.watched_at, now()), position_seconds=0
+                            FROM wisync.contents c JOIN wisync.content_videos v ON v.content_id = c.content_id
+                            WHERE c.content_id = w.content_id AND w.account_id=%s AND c.generation_id=%s
+                              AND (w.watched_at IS NOT NULL OR w.seen_seconds >= coalesce(v.duration_seconds, 0) * 0.95 - 2)''',
+                         (user['id'], key)):
         raise HTTPException(409, '영상을 끝까지 본 뒤에 퀴즈를 풀 수 있어요.')
+    watching.pop((user['id'], key), None)
     return {'ok': True}
 
 
 # ---- 퀴즈 채점과 학습 결과 ----
+def quiz_of(user):
+    """푼 퀴즈마다 첫 점수(first), 모두 맞힌 적이 있는지(done), 낸 횟수(tries), 아직 틀린 문제 수(left), 이어 풀 때 쓸 마지막 답(last)."""
+    found = {}
+    for row in store.many('''SELECT c.generation_id AS id, r.score, r.total, r.details FROM wisync.content_results r
+                             JOIN wisync.contents c ON c.content_id = r.content_id
+                             WHERE r.account_id=%s AND r.content_kind='quiz' ORDER BY r.content_result_id''', (user['id'],)):
+        one = found.setdefault(row['id'], {'first': row['score'], 'total': row['total'], 'done': False, 'tries': 0})
+        one['tries'] += 1
+        one['done'] = one['done'] or row['score'] == row['total']
+        one['left'] = 0 if one['done'] else row['total'] - row['score']
+        one['last'] = None if one['done'] else without_answers(row['details'])
+    return found
+
+
+def without_answers(details):
+    """모두 맞히기 전에는 정답과 해설을 주지 않는다. 그대로 베껴 다시 낼 수 있기 때문이다."""
+    return [{name: one[name] for name in ('correct', 'answer', 'step', 'locator')} for one in details]
+
+
 class Answers(BaseModel):
     answers: list[int] = Field(max_length=100)
+    tries: int | None = None  # 화면이 알고 있는, 지금까지 낸 횟수
 
 
 @router.post('/courses/{key}/results/quiz')
@@ -402,14 +470,27 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
                for answer, one in zip(form.answers, questions)]
     score = sum(one['correct'] for one in details)
     with store.tx() as db:
-        result = db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
+        # 창 두 개에서 같은 퀴즈를 내면 한 번만 적는다. 동시에 내도 차례대로 센다
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('wisync quiz'), %s)", (user['id'],))
+        sent = db.execute('''SELECT count(*) AS n FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                             WHERE r.account_id=%s AND r.content_kind='quiz' AND c.generation_id=%s''', (user['id'], key)).fetchone()['n']
+        saved = False
+        if form.tries is not None and form.tries != sent:
+            # 저장한 뒤 연결이 끊겨 결과를 못 받은 직원이 같은 답을 다시 내면, 새로 적지 않고 그 결과를 돌려준다
+            last = db.execute('''SELECT r.details FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                                 WHERE r.account_id=%s AND r.content_kind='quiz' AND c.generation_id=%s
+                                 ORDER BY r.content_result_id DESC LIMIT 1''', (user['id'], key)).fetchone()
+            saved = form.tries + 1 == sent and [one['answer'] for one in last['details']] == [one['answer'] for one in details]
+            if not saved:
+                raise HTTPException(409, '이미 낸 퀴즈예요. 퀴즈 목록에서 다시 열어 주세요.')
+        result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
                                SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
                                WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
                             (user['id'], score, len(details), store.as_json(details), key)).fetchone()
         if not result:  # 푸는 사이에 관리자가 지웠다
             raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
-    if score < len(details):  # 모두 맞히기 전에는 정답과 해설을 주지 않는다. 그대로 베껴 다시 낼 수 있기 때문이다
-        details = [{name: one[name] for name in ('correct', 'answer', 'step', 'locator')} for one in details]
+    if score < len(details):
+        details = without_answers(details)
     return {'score': score, 'total': len(details), 'details': details}
 
 

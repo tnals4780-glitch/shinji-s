@@ -94,11 +94,28 @@ document.addEventListener('keydown', (e) => {
   if (open) { open.setAttribute('aria-expanded', 'false'); open.focus() }
 })
 
-// 변환 4단계 (업로드 → 내용 확인 → 미리보기 → 게시)
+// 열린 창(.modal-back): Tab은 창 안에서만 돌고, Esc는 취소 버튼을 누른 것과 같다
+document.addEventListener('keydown', (e) => {
+  const box = !e.defaultPrevented && document.querySelector('.modal-back:not([hidden])')
+  if (!box) return
+  if (e.key === 'Escape') return box.querySelector('[data-esc]')?.click()
+  if (e.key !== 'Tab') return
+  const all = [...box.querySelectorAll('a[href], button, input, select, textarea, [tabindex="0"]')].filter((x) => !x.disabled && x.getClientRects().length)
+  if (!all.length) return
+  const at = all.indexOf(document.activeElement), end = e.shiftKey ? 0 : all.length - 1
+  if (at !== -1 && at !== end) return
+  e.preventDefault()
+  all[e.shiftKey ? all.length - 1 : 0].focus()
+})
+
+// 변환 4단계 (업로드 → 내용 확인 → 미리보기 → 게시). 지나온 내용 확인과 미리보기는 눌러서 다시 연다
 function steps(current) {
   const list = ['① 매뉴얼 업로드', '② 내용 확인', '③ 미리보기', '④ 게시']
   return `<div class="steps">${list
-    .map((s, i) => `<div class="${i === current ? 'now' : i < current ? 'done' : ''}">${s}</div>`)
+    .map((s, i) => {
+      const path = i < current && ['', '/review', '/preview'][i]
+      return `<div class="${i === current ? 'now' : i < current ? 'done' : ''}">${path ? `<a href="#${path}">${s}</a>` : s}</div>`
+    })
     .join('')}</div>`
 }
 
@@ -107,15 +124,16 @@ function ph(label, cls = '') {
 }
 
 // 로그인을 끝내고 로그인 화면으로 간다. note는 로그인 화면에 한 번 보여 줄 말.
-// 페이지를 새로 불러와 앞 사람의 퀴즈 결과나 대화가 이 탭에 남지 않게 한다.
+// back은 다시 로그인하면 열 화면. 페이지를 새로 불러와 앞 사람의 퀴즈 결과나 대화가 이 탭에 남지 않게 한다.
 let leaving = false
-function endSession(note = '') {
+function endSession(note = '', back = '') {
   if (leaving) return
   sessionStorage.clear()
   if (!LIVE) { loginNote = note; Store.company = null; return go('/login') }
   leaving = true
   unsaved = null
   if (note) sessionStorage.setItem('login-note', note)
+  if (back) sessionStorage.setItem('after-login', back)
   history.replaceState(null, '', location.pathname + '#/login')
   location.reload()
 }
@@ -132,7 +150,7 @@ function bindLogout() {
 }
 
 // ── 저장하지 않고 나가기 막기 ──
-// 고치는 화면이 { save(), drop() }을 넣어 두면, 다른 화면으로 가거나 창을 닫기 전에 묻는다. save는 저장했으면 true를 준다.
+// 고치는 화면이 { save(), drop() }을 넣어 두면, 다른 화면으로 가거나 창을 닫기 전에 묻는다. save(나갈 때 할 일)는 저장했으면 true를 준다.
 let unsaved = null
 function askUnsaved(next) {
   document.getElementById('unsavedAsk')?.remove()
@@ -146,7 +164,7 @@ function askUnsaved(next) {
   $('unsavedDrop').onclick = () => { unsaved?.drop(); unsaved = null; close(); next() }
   $('unsavedSave').onclick = async () => {
     box.querySelectorAll('button').forEach((b) => (b.disabled = true))
-    const saved = !unsaved || await unsaved.save()
+    const saved = !unsaved || await unsaved.save(next)
     close()
     if (saved) { unsaved = null; next() } // 저장하지 못했으면 이유가 화면에 보인다
   }

@@ -1,4 +1,4 @@
-"""마이그레이션 004·005·006·007 시험 (테스트용 PostgreSQL 전용, 가짜 데이터).
+"""마이그레이션 004·005·006·007 시험 (테스트용 PostgreSQL 전용, 가짜 데이터). 008은 check_postgres_008.py.
 
 실행(저장소 루트):
     $env:WISYNC_TEST_POSTGRES_URL = 'host=127.0.0.1 port=55433 user=<시험 소유자> dbname=postgres'
@@ -24,6 +24,7 @@ ROLLBACK = Path(__file__).resolve().parents[1] / 'rollback' / 'postgresql_004_do
 ROLLBACK_005 = ROLLBACK.with_name('postgresql_005_down.sql')
 ROLLBACK_006 = ROLLBACK.with_name('postgresql_006_down.sql')
 ROLLBACK_007 = ROLLBACK.with_name('postgresql_007_down.sql')
+ROLLBACK_003 = ROLLBACK.with_name('postgresql_003_down.sql')
 NAME_005 = '005_manual_revision.sql'
 NAME_006 = '006_block_terminated_reactivation.sql'
 NAME_007 = '007_backend_alignment.sql'
@@ -247,7 +248,7 @@ def test_migration(db, base):
     columns_006, rows_006 = table_rows(db)
 
     print('6. 007 적용: 006 이전 데이터 그대로, 새 칼럼만 채워짐')
-    migrate(db)
+    apply_until(db, 7)  # 008 이후는 check_postgres_008.py에서 시험
     check('007 적용 기록', db.execute(APPLIED, (NAME_007,)).fetchone())
     check('007 적용 뒤 006 칼럼의 모든 행 그대로', table_rows(db, columns_006)[1] == rows_006)
     filled = db.execute('''SELECT (SELECT array_agg(DISTINCT manual_revision) FROM wisync.generations) AS revisions,
@@ -301,7 +302,24 @@ def test_migration(db, base):
     check('005 기록 삭제·매뉴얼 행 그대로', not db.execute(APPLIED, (NAME_005,)).fetchone()
           and db.execute(MANUAL_ROW).fetchall() == before)
 
-    print('9. 004 되돌리기 → 003 구조와 비교')
+    print('9. 004 되돌리기 전 검사: 004가 남아 있으면 003 되돌리기 차단, 다른 스키마의 FK가 있으면 004 되돌리기 차단')
+    message = blocked('004가 남아 있으면 003 되돌리기 차단', db, ROLLBACK_003)
+    print(f'     메시지: {message}')
+    check('003 되돌리기 차단 문구·구조 그대로', '003 다음 마이그레이션' in message and catalog(db) == after_004)
+    with db.transaction():  # 백엔드 wisync_server.manual_work처럼 wisync.manuals를 참조하는 가짜 표
+        db.execute('CREATE SCHEMA fake_server')
+        db.execute('''CREATE TABLE fake_server.manual_work (manual_id bigint PRIMARY KEY
+                      REFERENCES wisync.manuals(manual_id) ON DELETE CASCADE)''')
+    message = blocked('다른 스키마의 FK가 있으면 004 되돌리기 차단', db, ROLLBACK)
+    print(f'     메시지: {message}')
+    check('차단 문구에 참조하는 표', 'fake_server.manual_work → wisync.manuals' in message)
+    check('차단 뒤 구조·매뉴얼 행·가짜 표 그대로', catalog(db) == after_004
+          and db.execute(MANUAL_ROW).fetchall() == before
+          and db.execute("SELECT to_regclass('fake_server.manual_work') IS NOT NULL AS t").fetchone()['t'])
+    with db.transaction():
+        db.execute('DROP SCHEMA fake_server CASCADE')
+
+    print('9-1. 004 되돌리기 → 003 구조와 비교')
     db.execute(ROLLBACK.read_text(encoding='utf-8'))
     check('004 기록 삭제', not db.execute(APPLIED, ('004_accounts_and_contents.sql',)).fetchone())
     check('되돌린 구조 = 새로 만든 003 구조', catalog(db) == catalog(base))
@@ -309,8 +327,16 @@ def test_migration(db, base):
         "SELECT a.login_id, r.role_code FROM wisync.user_accounts a JOIN wisync.account_roles r USING (account_id)"
     ).fetchall() == [{'login_id': f'account-{active}', 'role_code': 'learner'}])
 
-    print('10. 재적용 (004~007)')
-    migrate(db)
+    print('9-2. 003 되돌리기 (003까지만 남은 DB)')
+    db.execute(ROLLBACK_003.read_text(encoding='utf-8'))
+    check('003 기록 삭제·옛 칼럼 이름(departments.id)', not db.execute(APPLIED, ('003_key_names.sql',)).fetchone()
+          and db.execute('''SELECT 1 FROM information_schema.columns WHERE table_schema='wisync'
+                            AND table_name='departments' AND column_name='id' ''').fetchone())
+    message = blocked('003이 없는 DB에서 003 되돌리기 차단', db, ROLLBACK_003)
+    check('003 미적용 문구', '003이 적용되지 않은' in message)
+
+    print('10. 재적용 (003~007)')
+    apply_until(db, 7)
     check('재적용 구조 = 첫 적용 구조', catalog(db) == after_007)
     check('재적용 후 기존 계정 유지', db.execute('SELECT count(*) AS n FROM wisync.user_accounts').fetchone()['n'] == 1)
     return ids, active

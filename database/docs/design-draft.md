@@ -14,7 +14,7 @@
 | 1 | 관리자 ID | 안 A: `user_accounts.admin_login_id`, 사원 번호 없이. 역할은 `member`·`server_admin` 두 개. `server_admin` ⇔ 관리자 ID(사원 계정은 항상 member, CHECK). 관리자 ID와 사원 번호가 겹치지 않게 트리거 두 개 |
 | 2 | 한 번 생성에 여러 종류 | 예. generations → contents(종류별 하나) |
 | 3 | 생성 상태 | `waiting/generating/ready/failed` + `finished_at` + `published_at` |
-| 4 | 이용 결과 | `content_results`(퀴즈·게임 점수)만 저장. 시청 기록·응답 상세 없음 → **2026-12-24 변경**: 문항별 결과 `details` 추가(007). 퀴즈 조건용 시청 기록은 백엔드 스키마(`wisync_server.video_views`)에 둠(owner 결정) |
+| 4 | 이용 결과 | `content_results`(퀴즈·게임 점수)만 저장. 시청 기록·응답 상세 없음 → **2026-12-24 변경**: 문항별 결과 `details` 추가(007). 퀴즈 조건용 시청 기록은 백엔드 스키마(`wisync_server.video_views`)에 둠(owner 결정) → **2026-12-24 다시 변경(13번)**: 시청 기록·시청 위치는 wisync의 `video_watches`(008). 2026-12-28 PR #60(`9ccbbaa`)부터 백엔드가 씀 |
 | 5 | 관리자 처리 기록 | `account_admin_logs` 생성 |
 | 6 | 내용 확인 데이터 | `manuals.outline` jsonb 한 칸. `video_scenes` 생성, 게임 카드는 장면 제목 사용. review_log(검수기록.csv)는 만들지 않음(**확인 필요**, 백엔드와 협의) → **2026-12-24 변경**: `review_logs`, `approved_outlines` 추가(007) |
 | 7 | 파일 기준 폴더 | 환경 변수 `WISYNC_CONTENT_DIR` |
@@ -23,10 +23,15 @@
 | 10 | 운영 DB | 확인되지 않음 → 테스트용 PostgreSQL에만 적용. 004의 삭제 SQL은 그대로 두고 문서에 "운영 DB 적용 전 백업과 별도 승인 필요" 표시 |
 | 11 | 사원 번호 형식 | **확인 필요**. TEXT + UNIQUE + 앞자리 0 보존만 적용(자릿수 CHECK 없음) |
 | 12 | 퇴사자 계정 | 운영자 CLI `terminate`가 이용 정지(트리거 자동 처리 없음). 퇴사자의 새 가입은 트리거로 차단 |
+| 13 | 시청 기록·시청 위치 저장 (2026-12-24 owner 요청 "기록과 시청 위치를 저장할 자리가 필요") | 008 `video_watches`: 주된 부모 `content_videos`(CASCADE), 참조 `user_accounts`(RESTRICT), PK (account_id, content_id) = 사람·영상마다 한 줄. 칼럼 `opened_at`, `position_seconds`(이어 볼 위치), `seen_seconds`(본 곳의 끝), `watched_at`. 앱 역할 SELECT·INSERT·UPDATE(위치·끝까지 본 때), DELETE 없음, 008 안과 `grants/app.sql` 두 곳. 값 옮기기와 전환은 백엔드가 함 → 2026-12-28 PR #60(`9ccbbaa`)에서 끝남(이어 보기 포함, 매뉴얼 9.4). 17번 결정에서도 지우지 않고 유지. 볼 때마다 쌓는 기록과 마지막 시청 시각은 화면에 없어 두지 않음(확인 필요) |
+| 14 | MSVC 설치 (2026-12-24 owner "MSVC 설치를 잠시 보류") | 보류. 그래서 pgvector 빌드도 보류. pgvector 단계 임베딩 초안은 `drafts/`에 그대로 두고 내용을 고치지 않음(나중에 009로). 백업 절차에는 "pgvector를 쓰면 확장도 챙김"을 보류 중으로 한 줄만 둠 |
+| 15 | 백업·복구 (2026-12-24 owner "백업 명령에 빠진 것이 있음") | `wisync`만 뜨던 백업을 DB 전체(`wisync_server`, `schema_migrations` 포함) + 역할 정보(비밀번호 없이) + 콘텐츠 폴더로 바꿈. 복구는 새 DB에 하고 스키마 이름을 바꾸지 않음(매뉴얼 11장) |
+| 16 | AI 단계 임베딩 저장 (2026-12-24 owner "real[]로 다시 짜기") | pgvector 대신 기본 자료형 `real[]`. 009 `step_embeddings`: 주된 부모 `manuals`(CASCADE), PK (manual_id, step_no), `text_hash`(소문자 16진수 64자), `model_digest`(16진수 64자, `sha256:` 붙어도 받음. Ollama는 소문자 16진수 64자를 줌, 2026-12-28 확인), `embedding real[]`(1차원, 1~4096개, NULL·NaN·무한대·모두 0 금지). 인덱스는 PK만. 앱 역할 SELECT·INSERT·UPDATE(text_hash, model_digest, embedding), 009 안과 `grants/app.sql`. DELETE는 주지 않음(2026-12-28 owner 결정: AI 코드가 지우지 않음. 필요해지면 `grants/app.sql`로 다시 줌). 값은 복사하지 않음(AI가 첫 검색 때 다시 계산). 이유: 설계 원칙 2, MSVC 보류, AI가 DB를 캐시로만 쓰고 검색은 Python에서 함. 나중에 pgvector로 바꾸려면 새 마이그레이션이 필요. 14번의 "pgvector 초안은 나중에 009로"는 이 결정으로 바뀜(초안은 `drafts/`에 보존만) → **2026-12-28 010에서 지움(17번)** |
+| 17 | 같은 뜻의 표 정리 (2026-12-28 owner "푸시된 010을 어떻게 고칠까요? → 임베딩 표만 지우게 고치기") | 010은 009의 `wisync.step_embeddings`만 지움(AI·백엔드는 `wisync_server.step_embeddings`를 쓰고 이 표는 늘 비어 있음). 행이 있으면 아무것도 바꾸지 않고 멈춤. `video_watches`(008)는 PR #60부터 백엔드가 쓰므로 유지. 같은 날 DB 브랜치에 푸시된 옛 010(`d31f5b7`, 두 표 모두 지움, develop 미병합)은 새 커밋으로 고치고 파일 이름을 `010_drop_step_embeddings.sql`로 바꿈(develop 전이라 예외로 고침). 010부터 새 표 권한은 `grants/app.sql`에만 둠 |
 
 2026-12-23 이후 확인한 점:
 - (2026-12-23) 백엔드가 SQLite와 이메일 가입을 쓰고 있었습니다. → (2026-12-24, PR #36 `310c6a9`) 백엔드가 PostgreSQL `wisync`, 사원 번호 가입, 관리자 ID로 바뀌어 9번과 1번 결정에 맞게 됐습니다. 백엔드는 wisync에 자리가 없는 값을 `wisync_server` 스키마(`back-end/tables.sql`)에 둡니다.
-- 12번 보완: 퇴사자 계정을 다시 `active`로 바꾸지 못하게 006(`006_block_terminated_reactivation.sql`) 트리거로 막았습니다.
+- 12번 보완: 퇴사자 계정을 다시 `active`로 바꾸지 못하게 006(`006_block_terminated_reactivation.sql`) 트리거로 막았습니다. (2026-12-24 확인한 실제 동작: SET에 `status`가 들어 있는 UPDATE에서 새 값이 `active`일 때만 검사. 비밀번호 등 다른 칼럼만 바꾸는 수정과 사원의 재직 상태만 바꾸는 수정은 막지 않음. 006 파일 주석의 "active로 둔 채 수정할 때"는 실제와 다름. 006은 고치지 않고 매뉴얼 3.1절에 바르게 적음)
 - 팀원 요청: 내용 확인(outline) 저장 때 옛 화면이 덮어쓰지 않도록 `manuals.revision`(integer, 기본 0)을 005(`005_manual_revision.sql`)로 추가했습니다. 번호는 서버가 저장할 때 1씩 올립니다(트리거 없음).
 
 2026-12-24 결정(owner "진행해줘", 직전 테이블 점검의 추천안 승인) → 007(`007_backend_alignment.sql`, PR #36 백엔드 기준으로 다시 맞춤):
@@ -45,6 +50,10 @@
 - 백엔드가 007의 자리에 직접 쓰고, 켤 때 예전 `wisync_server` 값을 한 번 옮긴 뒤 예전 표·칼럼을 지움. 남는 `wisync_server` 표는 `manual_work`, `generation_work`(`replaced`), `video_views`.
 - 작업 삭제는 행을 지우지 않고 `wisync_server.manual_work.deleted_at`·`deleted_by`로 표시. 영상 시청 기록은 `wisync_server.video_views`. 2026-12-24 owner 결정: 둘 다 `wisync_server`에 두고 wisync로 옮기지 않음. 0장 4번을 "퀴즈 조건용 시청 기록은 백엔드 스키마(wisync_server)에 둠"으로 고침(매뉴얼 9.3).
 - 006 되돌리기도 다음 번호가 남아 있으면 멈추게 하고, 004·005 되돌리기 오류 문구의 순서를 007부터로 고침.
+
+2026-12-28 PR #60(`9ccbbaa`) 확인:
+- 백엔드가 영상 시청 기록과 이어 볼 위치를 008의 `wisync.video_watches`에 쓰고, 켤 때 예전 `wisync_server.video_views`를 한 번 옮긴 뒤 지움. 남는 `wisync_server` 표는 `manual_work`, `generation_work`, `step_embeddings`.
+- `check_db`는 `video_watches`에 SELECT·INSERT·UPDATE(칼럼 하나라도)만 확인함(매뉴얼 9.6).
 
 초안과 달라진 구현:
 - `content_quizzes` 테이블은 만들지 않았습니다. 퀴즈 전체 정보가 없어서 `quiz_questions`가 `contents`를 바로 참조합니다(초안 3.2의 대안).

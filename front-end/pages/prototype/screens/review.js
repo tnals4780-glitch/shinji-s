@@ -54,12 +54,28 @@ const isMismatch = (err) => err.code === 'source_mismatch' && err.mismatches?.le
 // 남은 항목을 모두 보류했을 때: 보류한 단계만 빼고 만들 수 있다. 수치 항목이 섞여 있으면 게시는 막힌다고 알린다.
 function heldPanel(s) {
   const held = heldSteps(s.doc.outline)
-  return `<div class="card held-panel"><strong>남은 항목을 모두 보류했어요</strong>
+  const approved = s.doc.status === 'approved'
+  return `<div class="card held-panel"><strong>${approved ? '보류한 내용은 빼고 승인했어요' : '남은 항목을 모두 보류했어요'}</strong>
     <p class="small">보류한 항목이 있는 단계는 통째로 빼고 만들어요. 학습 화면에는 "아직 확인 중이라 뺀 내용 ${held.length}개"로 알려요: ${held.map(({ step, no }) => `${no}단계 ${esc(step.title)}`).join(', ')}</p>
     ${numericHeld(s.doc.outline) ? '<div class="notice orange small">보류한 항목에 수치가 있어요. 만들어서 미리보기까지는 할 수 있지만, 이 항목을 확인하기 전에는 게시할 수 없어요.</div>' : ''}
     ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
-    <button class="btn primary" id="approve" ${s.busy ? 'disabled' : ''}>${s.busy ? '만드는 중…' : '보류한 내용은 빼고 만들기'}</button>
+    ${makeNote(s.doc)}
+    ${approveButton(s, '', '보류한 내용은 빼고 만들기', '보류한 내용은 빼고 승인하기')}
     <span class="muted small">보류를 풀려면 아래 목록에서 항목을 눌러 값을 확인해 주세요.</span></div>`
+}
+// 영상·퀴즈를 만드는 AI가 없으면 승인까지만 한다. 승인한 뒤에는 다시 승인하라고 하지 않는다
+function approveButton({ doc, busy }, size, make, approve) {
+  const ended = doc.status === 'approved' && !doc.can_make
+  const label = busy ? (doc.can_make ? '만드는 중…' : '승인하는 중…') : ended ? '승인했어요' : doc.can_make ? make : approve
+  return `<button class="btn primary ${size}" id="approve" ${busy || ended || !doc.outline.length ? 'disabled' : ''}>${label}</button>`
+}
+const makeNote = (doc) => (doc.can_make ? '' : `<div class="notice blue small">영상·퀴즈를 만드는 AI가 아직 연결되지 않았어요. ${doc.status === 'approved' ? '승인한 내용은 저장했고, 연결되면 여기서 이어서 만들 수 있어요.' : '지금은 승인까지 할 수 있어요.'}</div>`)
+// 어느 단계에도 들어가지 않은 원문처럼 매뉴얼 전체에서 확인할 것. 한 줄에 하나씩이고, 여러 개면 접어 둔다
+function missedNote(doc) {
+  const lines = doc.error.split('\n').filter(Boolean)
+  if (!lines.length) return ''
+  if (lines.length === 1) return `<div class="notice orange small">${esc(lines[0])}</div>`
+  return `<details class="notice orange small missed"><summary>원문에서 확인할 곳이 ${lines.length}개 있어요. 눌러서 보기</summary><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul></details>`
 }
 const reviewLogLink = (doc) => `<a class="link small" href="${Api.reviewLog(doc.id)}" download>확인 기록 받기(CSV)</a>`
 
@@ -110,6 +126,7 @@ Pages['/review'] = {
     if (LIVE) s.hold = ITEMS.map((r, i) => (r.held ? i : -1)).filter((i) => i >= 0)
     const item = ITEMS[s.index]
     const left = ITEMS.length - s.done.length - s.hold.length
+    const finished = !LIVE && left <= 0 // 예시 화면에서 다 확인했다
     // 쪽 그림을 만들 수 없는 원문(TXT 등)은 이 단계에 연결한 사진을 대신 보여 준다
     const picture = !LIVE ? ph('작업 그림', 'tall')
       : item.image ? `<div class="source-view"><img class="page-image" src="${Api.photo(s.doc.id, item.image)}" alt="${esc(item.title)} 작업 사진" /></div>`
@@ -142,6 +159,7 @@ Pages['/review'] = {
           </div>
           <div class="title-side"><strong id="left">남은 항목 ${left}개</strong><a href="#/edit" class="btn" id="all">전체 내용 보기·수정</a>${LIVE ? reviewLogLink(s.doc) : ''}</div>
         </div>
+        ${LIVE ? missedNote(s.doc) : ''}
         ${LIVE && left <= 0 ? heldPanel(s) : ''}
         <div class="review">
           <ul class="groups">${REVIEW_GROUPS.map(group).join('')}</ul>
@@ -179,7 +197,7 @@ Pages['/review'] = {
               ${NUMERIC_ITEM.test(`${item.title} ${item.diff}`) ? '<div class="notice orange small">수치 항목이에요. 보류로 남기면 미리보기 자동 점검을 통과하지 못해 게시할 수 없어요.</div>' : '<div class="muted small">보류한 항목이 있는 단계는 교육영상에 넣지 않고, 학습 화면에 "아직 확인 중이라 뺀 내용"으로 알려요.</div>'}
               <button class="btn" id="holdOk" disabled>보류하기</button></div>` : ''}
             <div class="grow"></div>
-            <button class="btn primary big" id="next" ${s.choice !== null && !s.busy ? '' : 'disabled'}>${s.busy ? '저장하는 중…' : item.automatic ? '확인하고 저장' : '확인하고 다음 항목'}</button>
+            <button class="btn primary big" id="next" ${(finished || s.choice !== null) && !s.busy ? '' : 'disabled'}>${finished ? '미리보기로' : s.busy ? '저장하는 중…' : item.automatic ? '확인하고 저장' : '확인하고 다음 항목'}</button>
           </section>
         </div>
       </main>`
@@ -187,13 +205,18 @@ Pages['/review'] = {
   mount() {
     bindLogout()
     const s = reviewState
-    // 다시 그려도 화면 스크롤과 왼쪽 목록 스크롤 위치를 그대로 둔다 (항목을 눌러도 맨 위로 튀지 않게)
+    // 다시 그려도 화면 스크롤과 왼쪽 목록, 오른쪽 칸(같은 항목일 때) 스크롤 위치를 그대로 둔다 (항목을 눌러도 맨 위로 튀지 않게)
+    const sideItem = () => document.querySelector('.review .side h2')?.textContent + document.querySelector('.review .side .notice')?.textContent
     const rerender = () => {
+      if (location.hash !== '#/review') return // 저장하는 사이에 다른 화면으로 갔다
       const y = window.scrollY
       const list = document.querySelector('.review .groups')
       s.listScroll = list ? list.scrollTop : s.listScroll
+      const shown = sideItem(), sideScroll = document.querySelector('.review .side')?.scrollTop
       render()
       window.scrollTo(0, y)
+      if (sideScroll && shown === sideItem()) document.querySelector('.review .side').scrollTop = sideScroll
+      if (s.error) document.querySelector('.review .side .error')?.scrollIntoView({ block: 'nearest' })
     }
     const groups = document.querySelector('.review .groups')
     if (groups) {
@@ -201,6 +224,7 @@ Pages['/review'] = {
       groups.onscroll = () => { s.listScroll = groups.scrollTop }
     }
     if (LIVE) {
+      editState.from = 'review' // 전체 내용을 고친 뒤 여기로 돌아온다
       // 처음 들어오면 매뉴얼을 불러온다
       if (!Store.job || !Store.job.id) return go('/home')
       if (!s.doc || s.doc.id !== Store.job.id) {
@@ -217,8 +241,8 @@ Pages['/review'] = {
       s.choice = null; s.holding = false; s.mismatch = null
       const remain = ITEMS.findIndex((_, i) => !s.done.includes(i) && !s.hold.includes(i))
       if (remain === -1) {
-        // 다 확인하면 처음 상태로 되돌려 두고 미리보기로 (영상·게임·퀴즈 자동 생성)
-        reviewState = { index: 0, done: [], hold: [], choice: null, open: [], holding: false }
+        // 다 확인하면 미리보기로. 확인한 표시는 남겨서, 돌아와도 같은 항목이 다시 나오지 않는다
+        s.index = 0
         go('/preview')
       } else {
         s.index = remain
@@ -271,7 +295,7 @@ Pages['/review'] = {
       rerender()
     }
     document.getElementById('next').onclick = async () => {
-      if (!LIVE) { s.done.push(s.index); nextItem(); return }
+      if (!LIVE) { if (!s.done.includes(s.index) && !s.hold.includes(s.index)) s.done.push(s.index); nextItem(); return }
       // 고른 값을 단계에 넣고, 이 확인 문구를 지운 뒤 저장
       const item = ITEMS[s.index]
       const steps = s.doc.outline.map((st) => ({ ...st, issues: [...st.issues] }))
@@ -282,7 +306,7 @@ Pages['/review'] = {
       saveValue(steps, item)
     }
     async function saveValue(steps, item) {
-      s.busy = true; s.error = ''; rerender()
+      s.busy = true; s.error = ''; s.approveError = ''; rerender()
       try {
         s.doc = await Api.review(s.doc.id, steps, s.doc.revision)
         // 서버가 다시 계산해 같은 문구를 붙이면 그대로 남는다 → 안내
@@ -327,8 +351,10 @@ function emptyReview() {
       ${steps(1)}
       <h1>내용 확인</h1>
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
-      ${doc.error ? `<div class="notice orange">${esc(doc.error)}</div>` : ''}
-      <div class="notice green">원문과 작업 단계를 비교한 뒤 승인해 주세요. 승인하면 교육영상과 퀴즈를 만들기 시작해요.</div>
+      ${missedNote(doc)}
+      <div class="notice green">${doc.status === 'approved' ? '<b>내용 확인을 마치고 승인했어요.</b> 내용을 고치면 다시 승인해야 해요.'
+        : `원문과 작업 단계를 비교한 뒤 승인해 주세요.${doc.can_make ? ' 승인하면 교육영상과 퀴즈를 만들기 시작해요.' : ''}`}</div>
+      ${makeNote(doc)}
       <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span>${stepFacts(st)}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
       ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인한 내용 파일 받기</a>` : ''}
       ${reviewLogLink(doc)}
@@ -336,7 +362,7 @@ function emptyReview() {
       ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
       <div class="bottom-btns">
         <a href="#/edit" class="btn big">전체 내용 보기·수정</a>
-        <button class="btn primary big" id="approve" ${s.busy || !doc.outline.length ? 'disabled' : ''}>${s.busy ? '만드는 중…' : (doc.status === 'approved' ? '교육 자료 다시 만들기' : '승인하고 교육 자료 만들기')}</button>
+        ${approveButton(s, 'big', doc.status === 'approved' ? '교육 자료 만들기' : '승인하고 교육 자료 만들기', '승인하기')}
       </div>
     </main>`
 }
@@ -350,8 +376,9 @@ function bindApprove() {
     s.busy = true; s.error = ''; s.approveError = ''; s.mismatch = null; render()
     try {
       if (s.doc.status !== 'approved' || steps !== s.doc.outline) s.doc = await Api.review(s.doc.id, steps, s.doc.revision, true, heldSteps(steps).length > 0)
-      await Api.generate(s.doc.id)
       s.busy = false
+      if (!s.doc.can_make) { render(); window.scrollTo(0, 0); return }
+      await Api.generate(s.doc.id)
       previewState = freshPreview()
       go('/preview')
     } catch (err) {
