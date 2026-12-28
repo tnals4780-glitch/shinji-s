@@ -2,12 +2,12 @@
 
 담당 브랜치: `DB` / 담당자: (이름을 적어 주세요)
 
-콘텐츠(동영상, 미니게임, 퀴즈) 생성 프로그램의 데이터베이스 폴더입니다. 기준은 **PostgreSQL 마이그레이션 001~011**(스키마 `wisync`)입니다. 확장 기능은 쓰지 않습니다.
+콘텐츠(동영상, 미니게임, 퀴즈) 생성 프로그램의 데이터베이스 폴더입니다. 기준은 **PostgreSQL 마이그레이션 001~012**(스키마 `wisync`)입니다. 확장 기능은 쓰지 않습니다.
 
 - 사용법: [매뉴얼](docs/manual/README.md) (설치, 마이그레이션 적용·되돌리기, CLI, 테이블 트리, 백업·복구)
 - 백업은 `wisync_server`를 포함한 **DB 전체**(`pg_dump`, `-n` 없이)와 역할 정보(`pg_dumpall --roles-only --no-role-passwords`), 콘텐츠 폴더를 함께 하고, 복구는 **새 DB**에 합니다. 스키마 이름을 바꾸지 않습니다(매뉴얼 11장, 2026-12-24 고침).
 - 변경 기록: [changelog](docs/changelog.md) / 설계 근거: [design-draft](docs/design-draft.md) / 사원 파일 반입: [EMPLOYEE_DIRECTORY](docs/EMPLOYEE_DIRECTORY.md)
-- 상태: 004는 커밋(`883c2ca`), 005·006은 커밋(`d3b4437`)되어 develop에 병합(PR #31)되었습니다. 007은 커밋(`1c715a3`)되어 develop에 병합(PR #37)되었습니다. 008·009는 커밋(`d62269f`)되어 develop에 병합(PR #57)되었습니다. 010(009의 임베딩 표 지우기)은 커밋(`c66f592`)되어 2026-12-28 develop에 병합(PR #61)되었고, QA에도 들어갔습니다(PR #67). 모든 팀원이 develop을 받아야 합니다(010이 없는 코드로는 010을 적용한 DB를 켤 수 없음, 매뉴얼 3.6절). 011(장면 주의사항 칸 `video_scenes.caution`, 2026-12-28)은 **작업 폴더에만 있고 커밋·develop 병합 전**입니다. develop에 들어가면 모든 팀원이 같은 날 develop을 받아야 합니다(매뉴얼 3.8절).
+- 상태: 004는 커밋(`883c2ca`), 005·006은 커밋(`d3b4437`)되어 develop에 병합(PR #31)되었습니다. 007은 커밋(`1c715a3`)되어 develop에 병합(PR #37)되었습니다. 008·009는 커밋(`d62269f`)되어 develop에 병합(PR #57)되었습니다. 010(009의 임베딩 표 지우기)은 커밋(`c66f592`)되어 2026-12-28 develop에 병합(PR #61)되었고, QA에도 들어갔습니다(PR #67). 모든 팀원이 develop을 받아야 합니다(010이 없는 코드로는 010을 적용한 DB를 켤 수 없음, 매뉴얼 3.6절). 011(장면 주의사항 칸 `video_scenes.caution`, 2026-12-28)은 커밋(`21a1cae`)되어 develop에 병합(PR #74)되었습니다. 012(사원 번호·관리자 ID 동시 등록 막기, 2026-12-28)는 **DB 브랜치 로컬 커밋에만 있고 푸시·develop 병합 전**입니다. develop에 들어가면 모든 팀원이 같은 날 develop을 받아야 합니다(매뉴얼 3.8절).
 - 테스트용 PostgreSQL에서만 확인했습니다. 시험 결과가 기록으로 남은 것은 PostgreSQL 19입니다(004 무렵 17.12에서도 했다고 적혀 있으나, 지금 이 PC에는 17 실행 파일이 없어 다시 확인하지 못함). 004는 기존 데이터를 지우므로 **운영 DB에 적용하기 전에 백업과 별도 승인**이 필요합니다.
 
 > **백엔드와의 관계 (2026-12-28 origin/develop `9ccbbaa` 기준, 백엔드는 다른 팀원 담당)**
@@ -43,15 +43,16 @@ database/
 │  │  ├─ 009_step_embeddings.sql (AI 검색용 단계 임베딩 step_embeddings, real[], 새 표 권한)
 │  │  ├─ 010_drop_step_embeddings.sql (009의 step_embeddings 지우기. 행이 있으면 멈춤, GRANT 없음)
 │  │  ├─ 011_video_scene_caution.sql (장면 주의사항 video_scenes.caution text NOT NULL DEFAULT '', GRANT 없음: 표 단위 권한)
+│  │  ├─ 012_login_id_lock.sql (사원 번호·관리자 ID 동시 등록 막기: 004 트리거 함수 두 개에 로그인 값 잠금, 표·권한 변경 없음, 이미 겹친 값이 있으면 멈춤)
 │  │  └─ grants/ app.sql, directory_004.sql, exchange.sql (004 이후) / directory.sql (004 이전 전용)
 │  └─ sqlite/ 001~012 (현재 쓰지 않음, 보존)
-├─ rollback/  postgresql_011_down.sql, postgresql_010_down.sql, postgresql_009_down.sql, postgresql_008_down.sql, postgresql_007_down.sql, postgresql_006_down.sql, postgresql_005_down.sql, postgresql_004_down.sql, postgresql_003_down.sql, sqlite_012_down.sql
-├─ tests/check_postgres_004.py (003~007 시험), check_postgres_008.py (008 시험), check_postgres_009.py (009 시험), check_postgres_010.py (010 시험, 백엔드 시청 SQL 포함), check_postgres_011.py (011 시험, 앱 계정 직접 접속, 백엔드 사본 켜기) — 테스트용 PostgreSQL 전용
+├─ rollback/  postgresql_012_down.sql, postgresql_011_down.sql, postgresql_010_down.sql, postgresql_009_down.sql, postgresql_008_down.sql, postgresql_007_down.sql, postgresql_006_down.sql, postgresql_005_down.sql, postgresql_004_down.sql, postgresql_003_down.sql, sqlite_012_down.sql
+├─ tests/check_postgres_004.py (003~007 시험), check_postgres_008.py (008 시험), check_postgres_009.py (009 시험), check_postgres_010.py (010 시험, 백엔드 시청 SQL 포함), check_postgres_011.py (011 시험, 앱 계정 직접 접속, 백엔드 사본 켜기), check_postgres_012.py (012 시험, 두 연결 동시 등록 재현·차단, 백엔드 사본 켜기) — 테스트용 PostgreSQL 전용
 ├─ drafts/   pgvector 시절 단계 임베딩 초안·옮기기 SQL·옛 시험·패치(MSVC 설치 보류로 보류 중, 커밋 대상 아님)
 └─ docs/ manual/README.md, changelog.md, design-draft.md, EMPLOYEE_DIRECTORY.md
 ~~~
 
-## PostgreSQL 테이블 트리 (011 기준)
+## PostgreSQL 테이블 트리 (012 기준, 012는 표를 바꾸지 않음)
 
 주된 부모 → 자식(FK)으로 그렸습니다. `참조`는 주된 부모가 아닌 FK입니다. 자세한 PK·FK·UQ와 삭제 동작은 매뉴얼 5장을 보세요.
 
@@ -85,8 +86,8 @@ schema_migrations
 
 ## 작업 규칙
 
-- 이미 적용·커밋한 마이그레이션은 고치지 않습니다. 다음 변경은 `012_*.sql`부터 쓰고 짝이 되는 `rollback/postgresql_012_down.sql`을 만듭니다(010은 develop에 들어가기 전이라 owner 승인으로 고쳤던 예외). 멈춘 "사원 번호·관리자 ID 동시 등록 막기" 초안은 011을 주의사항 칸이 쓰게 되어 저장소 밖에 백업했고 012로 다시 쓸 예정입니다.
-- 되돌리기는 높은 번호부터 합니다. 003~011 되돌리기는 더 높은 번호가 남아 있으면 멈춥니다. 011 되돌리기는 빈 글이 아닌 주의사항이 적힌 장면이 있으면 멈춥니다. 004 되돌리기는 다른 스키마(백엔드의 `wisync_server` 등)의 표가 wisync 표를 참조하면 아무것도 바꾸지 않고 멈춥니다. 007 되돌리기는 승인본·검토 기록에, 008 되돌리기는 시청 기록에, 009 되돌리기는 임베딩에 행이 있으면 멈춥니다. 백엔드가 시청 기록을 쓰므로 008 아래로는 보통 백업 복구로 내려갑니다(백업 뒤 변경은 사라짐, 매뉴얼 3.2절·11장). 010 되돌리기는 빈 `step_embeddings`를 다시 만듭니다.
+- 이미 적용·커밋한 마이그레이션은 고치지 않습니다. 다음 변경은 `013_*.sql`부터 쓰고 짝이 되는 `rollback/postgresql_013_down.sql`을 만듭니다(010은 develop에 들어가기 전이라 owner 승인으로 고쳤던 예외). 멈췄던 "사원 번호·관리자 ID 동시 등록 막기" 초안(옛 011)은 012로 다시 썼습니다(2026-12-28).
+- 되돌리기는 높은 번호부터 합니다. 003~012 되돌리기는 더 높은 번호가 남아 있으면 멈춥니다. 012 되돌리기는 함수 본문만 011 상태로 되돌립니다(데이터 검사 없음). 011 되돌리기는 빈 글이 아닌 주의사항이 적힌 장면이 있으면 멈춥니다. 004 되돌리기는 다른 스키마(백엔드의 `wisync_server` 등)의 표가 wisync 표를 참조하면 아무것도 바꾸지 않고 멈춥니다. 007 되돌리기는 승인본·검토 기록에, 008 되돌리기는 시청 기록에, 009 되돌리기는 임베딩에 행이 있으면 멈춥니다. 백엔드가 시청 기록을 쓰므로 008 아래로는 보통 백업 복구로 내려갑니다(백업 뒤 변경은 사라짐, 매뉴얼 3.2절·11장). 010 되돌리기는 빈 `step_embeddings`를 다시 만듭니다.
 - `grants/directory.sql`은 004 이전 DB 또는 004를 되돌린 뒤에만 씁니다. 004 이후에 실행하면 지운 표와 칼럼을 가리켜 실패합니다. 004 이후 권한은 `grants/exchange.sql`, `grants/app.sql`, `grants/directory_004.sql`입니다. 007의 새 테이블 권한은 007 안에서 줍니다(백엔드가 실행하는 권한 파일 목록이 정해져 있어서). 007·008·009의 새 테이블 권한은 마이그레이션 안(역할이 있을 때만)과 `grants/app.sql`(표가 있을 때만) 두 곳에서 같은 범위로 줍니다. 010부터는 새 표 권한을 `grants/app.sql`에만 둡니다. 011의 새 칼럼은 `video_scenes` 표 단위 권한으로 쓰므로 권한 파일을 바꾸지 않았습니다. 앱 역할을 나중에 만들면 `grants/app.sql`을 다시 실행합니다.
 - 백엔드는 켤 때 새 마이그레이션을 자동 적용합니다. 공유·운영 DB는 쓰기 중지 → 백업(두 스키마, 역할, 콘텐츠 파일) → 한 버전의 코드로 migrate → 권한 파일 → `tables.sql` → 기동 검사 순서로 반영합니다(매뉴얼 3.7절).
 - `.gitattributes`가 `migrations/postgresql/*.sql`의 줄바꿈 변환을 끕니다. 적용한 파일의 바이트가 바뀌면 `migrate`가 멈춥니다.
