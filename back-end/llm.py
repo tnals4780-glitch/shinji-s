@@ -95,7 +95,7 @@ def broken(why, step=None, say=''):
     if say:
         return LlmError(say)
     if step:
-        return LlmError(f'AI가 정리한 {step}단계에 빠지거나 잘못된 내용이 있어요. 매뉴얼을 다시 올려 주세요.')
+        return LlmError(f'AI가 정리한 {step}단계에 빠지거나 잘못된 내용이 있어요. 다시 시도해 주세요.')
     return LlmError('AI가 만든 내용에 빠지거나 잘못된 곳이 있어요. 다시 해도 안 되면 서버 담당자에게 알려 주세요.')
 
 

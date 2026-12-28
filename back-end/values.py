@@ -47,7 +47,8 @@ def tidy(text):
 def flat(text):
     """띄어쓰기, 칸 구분, N·m 표기 차이를 없앤 글."""
     text = normalize('NFKC', text).casefold()
-    text = re.sub(r'(?<=[a-z])\s*[·⋅.*/-]\s*(?=c?m(?![a-z]))', '', text)
+    # 토크 단위(N·m, kgf·cm)에서만 뺀다. 줄을 넘거나 'BOLT - M8'의 줄표를 빼면 정상 원문을 못 찾는다. 화면의 review.js와 같은 식이다
+    text = re.sub(r'(?<![a-z])([kcm]?n|k?gf)[ \t]*[·⋅.*/-][ \t]*(?=c?m(?![a-z0-9]))', r'\1', text)
     return re.sub(r'[\s|]+', '', text)
 
 

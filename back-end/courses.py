@@ -1,6 +1,7 @@
 """교육 자료: LLM 담당이 만든 영상·퀴즈 받기, 미리보기, 자동 점검, 게시, 학습 결과. 화면은 preview.js, publish.js, learn.js."""
 import logging
 import re
+import struct
 import threading
 import time
 from typing import Literal
@@ -11,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 import llm
+import questions
 import store
 from auth import Key, admin_user, current_user
 from values import written_answers, wrong_answers
@@ -89,6 +91,7 @@ def build(course):
         manual = {'name': row['title'], 'version': row['version_label'], 'pdf': (store.FILES / row['source_path']).read_bytes()}
         made = llm.content_of(manual, steps, making, lambda text: progress.__setitem__(course, str(text)), row['mode'] == 'sample')
         making.replace(store.FILES / path)
+        made['seconds'] = mp4_seconds(store.FILES / path) or made['seconds']
         save_content(course, path, steps, made)
     except Exception:
         store.remove_file(path)
@@ -96,6 +99,28 @@ def build(course):
     finally:
         making.unlink(missing_ok=True)
     clean_old(row['manual_id'], course)
+
+
+def mp4_seconds(path):
+    """mp4 파일에 적힌 실제 길이(초). 읽지 못하면 None. 알려 준 길이가 실제보다 길면 끝까지 봐도 퀴즈가 열리지 않는다."""
+    with open(path, 'rb') as file:
+        while len(head := file.read(8)) == 8:
+            size, kind = struct.unpack('>I4s', head)
+            left = struct.unpack('>Q', file.read(8))[0] - 16 if size == 1 else size - 8
+            if kind != b'moov':
+                if left < 0:  # 파일 끝까지 이어지는 칸이거나 깨진 파일
+                    return None
+                file.seek(left, 1)
+                continue
+            data = file.read(left)
+            if b'mvhd' not in data:
+                return None
+            at = data.find(b'mvhd') + 4
+            try:
+                scale, length = struct.unpack_from('>IQ', data, at + 20) if data[at] else struct.unpack_from('>II', data, at + 12)
+            except (struct.error, IndexError):
+                return None
+            return length / scale if scale and length else None
 
 
 def save_content(course, path, steps, made):
@@ -120,16 +145,24 @@ def save_content(course, path, steps, made):
         db.execute("UPDATE wisync.generations SET status='ready', finished_at=now() WHERE generation_id=%s", (course,))
 
 
+# 치워도 되는 자료: 게시하지 않았고 영상을 보거나 퀴즈를 푼 기록도 없다. 지우면 기록도 함께 지워진다
+UNUSED = '''SELECT g.generation_id AS id FROM wisync.generations g
+            JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
+            WHERE g.status IN ('ready', 'failed') AND g.published_at IS NULL AND NOT w.replaced
+              AND NOT EXISTS (SELECT 1 FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                              WHERE c.generation_id = g.generation_id)
+              AND NOT EXISTS (SELECT 1 FROM wisync.video_watches v JOIN wisync.contents c ON c.content_id = v.content_id
+                              WHERE c.generation_id = g.generation_id)'''
+
+
 def clean_old(manual, course):
-    """새로 만들었으면, 게시하지 않았고 학습 기록도 없는 예전 자료를 치운다."""
-    old = store.many('''SELECT g.generation_id AS id FROM wisync.generations g
-                        JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
-                        WHERE g.manual_id=%s AND g.generation_id<>%s AND g.status IN ('ready', 'failed')
-                          AND g.published_at IS NULL AND NOT w.replaced
-                          AND NOT EXISTS (SELECT 1 FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
-                                          WHERE c.generation_id = g.generation_id)''', (manual, course))
-    for row in old:
+    """새로 만들었으면 쓰지 않는 예전 자료를 치운다."""
+    for row in store.many(UNUSED + ' AND g.manual_id=%s AND g.generation_id<>%s', (manual, course)):
         with store.tx() as db:
+            # 그사이 게시했을 수 있다. 아무도 못 바꾸게 잠근 뒤 한 번 더 본다
+            db.execute('SELECT 1 FROM wisync.generations WHERE generation_id=%s FOR UPDATE', (row['id'],))
+            if not db.execute(UNUSED + ' AND g.generation_id=%s', (row['id'],)).fetchone():
+                continue
             videos = video_paths(db, 'g.generation_id=%s', row['id'])
             db.execute('DELETE FROM wisync.generations WHERE generation_id=%s', (row['id'],))
         for path in videos:
@@ -222,8 +255,8 @@ def body_of(row):
 
 @router.get('/llm')
 def llm_state(admin=Depends(admin_user)):
-    """LLM 담당의 기능이 연결됐는지(connected 매뉴얼 정리, content 영상·퀴즈), 예시 자료를 넣을 수 있는지."""
-    return {'connected': bool(llm.module), 'content': llm.can_generate, 'sample': llm.sample_ready()}
+    """LLM 담당의 기능이 연결됐는지(connected 매뉴얼 정리, content 영상·퀴즈), 지금 쓸 수 없으면 그 이유(problem), 예시 자료를 넣을 수 있는지."""
+    return {'connected': bool(llm.module), 'problem': questions.ai_note() if llm.module else '', 'content': llm.can_generate, 'sample': llm.sample_ready()}
 
 
 @router.get('/courses')
@@ -460,7 +493,7 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
         raise HTTPException(403, '관리자가 푼 점수는 저장하지 않아요.')
     row = get_course(key, user)
     if key not in watched_by(user):
-        raise HTTPException(409, '영상을 끝까지 본 뒤에 퀴즈를 풀 수 있어요.')
+        return JSONResponse({'detail': '영상을 끝까지 본 뒤에 퀴즈를 풀 수 있어요.', 'code': 'not_watched'}, status_code=409)
     questions = body_of(row)['quiz']
     if len(form.answers) != len(questions) or any(not 0 <= answer < len(one['choices'])
                                                   for answer, one in zip(form.answers, questions)):
@@ -482,7 +515,7 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
                                  ORDER BY r.content_result_id DESC LIMIT 1''', (user['id'], key)).fetchone()
             saved = form.tries + 1 == sent and [one['answer'] for one in last['details']] == [one['answer'] for one in details]
             if not saved:
-                raise HTTPException(409, '이미 낸 퀴즈예요. 퀴즈 목록에서 다시 열어 주세요.')
+                return JSONResponse({'detail': '이미 낸 퀴즈예요. 퀴즈 목록에서 다시 열어 주세요.', 'code': 'already_sent'}, status_code=409)
         result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
                                SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
                                WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',

@@ -36,6 +36,7 @@ DECLARE
     missing bigint;
 BEGIN
     IF to_regclass('wisync_server.video_views') IS NOT NULL AND to_regclass('wisync.video_watches') IS NOT NULL THEN
+        LOCK TABLE wisync_server.video_views IN ACCESS EXCLUSIVE MODE;  -- 옮기는 사이에 예전 서버가 새로 적으면 함께 지워진다
         SELECT count(*) INTO missing FROM wisync_server.video_views v
         WHERE NOT EXISTS (SELECT 1 FROM wisync.contents c JOIN wisync.content_videos cv ON cv.content_id = c.content_id
                           WHERE c.generation_id = v.generation_id AND c.content_kind = 'video');

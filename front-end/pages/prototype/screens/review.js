@@ -14,7 +14,7 @@ let reviewState = freshReview()
 const STEP_FIELDS = [['part', '부품'], ['tool', '공구'], ['spec', '규격'], ['condition', '적용 조건'], ['direction', '방향'], ['caution', '주의사항']]
 // 띄어쓰기와 칸 구분을 뺀 글이 원문 근거 안에 그대로 있는지 (서버의 values.py와 같은 기준)
 const plainText = (text) => String(text || '').normalize('NFKC').toLowerCase()
-  .replace(/([a-z])\s*[·⋅.*/-]\s*(?=c?m(?![a-z]))/g, '$1').replace(/[\s|]+/g, '')
+  .replace(/(?<![a-z])([kcm]?n|k?gf)[ \t]*[·⋅.*/-][ \t]*(?=c?m(?![a-z0-9]))/g, '$1').replace(/[\s|]+/g, '')
 const cautionDiffers = (step) => String(step.caution || '').trim().split(/\n|(?<=[.!?])\s+/).some((line) => !plainText(step.quote).includes(plainText(line)))
 const CAUTION_NOTE = '원문 근거에 그대로 없는 주의사항이에요. 뜻이 달라지지 않았는지 원문과 견줘 보세요.'
 function stepFacts(step) {
@@ -372,20 +372,24 @@ function bindApprove() {
   if (!btn) return
   const s = reviewState
   // 보류한 단계가 있으면 빼고 승인한다
+  // 저장하는 사이에 다른 화면으로 갔으면 그 화면을 다시 그리거나 옮기지 않는다. 적던 글이 사라진다
+  const here = () => location.hash === '#/review' && reviewState === s
+  const redraw = () => { if (here()) render() }
   const approve = async (steps) => {
     s.busy = true; s.error = ''; s.approveError = ''; s.mismatch = null; render()
     try {
       if (s.doc.status !== 'approved' || steps !== s.doc.outline) s.doc = await Api.review(s.doc.id, steps, s.doc.revision, true, heldSteps(steps).length > 0)
       s.busy = false
-      if (!s.doc.can_make) { render(); window.scrollTo(0, 0); return }
+      if (!s.doc.can_make) { redraw(); if (here()) window.scrollTo(0, 0); return }
       await Api.generate(s.doc.id)
-      previewState = freshPreview()
+      if (reviewState === s) previewState = freshPreview()
+      if (!here()) return
       go('/preview')
     } catch (err) {
       s.busy = false
       s.mismatch = isMismatch(err) ? { list: err.mismatches, steps } : null
       s.approveError = s.mismatch ? '' : friendlyError(err.message)
-      render()
+      redraw()
       if (s.mismatch) document.getElementById('confirmTitle')?.focus()
     }
   }

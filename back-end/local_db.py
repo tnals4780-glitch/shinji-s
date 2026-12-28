@@ -73,12 +73,28 @@ def make_database(port):
         db.execute('GRANT CONNECT ON DATABASE wisync TO wisync_app')
 
 
+def only_one():
+    """같은 자료 폴더로 서버를 두 번 켜지 않게 한다. 창을 닫거나 서버가 갑자기 꺼지면 잠금은 윈도우가 푼다."""
+    global lock
+    lock = open(DATA / 'server.lock', 'w')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit('WI-Sync 서버가 이미 켜져 있어요. 켜져 있는 서버 창을 그대로 쓰거나, 그 창을 닫은 뒤 다시 켜 주세요.')
+
+
 running = False  # 서버가 직접 켠 데이터베이스를 쓰는지
 
 
 def start():
     """켰으면 True. 이때는 서버를 끌 때 stop을 부른다."""
     global running
+    only_one()  # 켜져 있는 서버의 데이터베이스와 하던 작업을 건드리기 전에 본다
     if os.environ.get('DATABASE_URL'):
         return False
     if not any((PROGRAM / name).is_file() for name in ('initdb.exe', 'initdb')):

@@ -50,6 +50,24 @@ def blocked(row, admin):
     return NOT_READY.get(row['status']) or ('정리한 내용이 없어요' if not row['outline'] else '')
 
 
+def ai_problem():
+    """AI를 지금 쓸 수 없는 이유의 종류(MODEL_ERRORS의 이름 등). 쓸 수 있으면 빈 글자. 모델을 돌리지 않고 켜져 있는지만 본다."""
+    if not connect:
+        return 'not_loaded'
+    try:
+        client.check_model()
+    except LocalModelError as err:
+        return err.code
+    return ''
+
+
+def ai_note():
+    """서버 상태와 매뉴얼 변환 화면에 보여 줄 이유. 쓸 수 있으면 빈 글자."""
+    code = ai_problem()
+    return code and {'connection': 'AI가 꺼져 있어요. 서버 PC에서 AI를 켜 주세요. 그동안 실패한 매뉴얼은 매뉴얼 변환에서 "다시 시도"를 누르면 돼요.',
+                     'missing_model': MODEL_ERRORS['missing_model']}.get(code, 'AI가 응답하지 않아요. 서버 담당자에게 알려 주세요.')
+
+
 def model_error(code):
     return MODEL_ERRORS.get(code) or ('AI가 답을 만들지 못했어요. 다시 물어봐 주세요.' if code else '')
 
@@ -57,13 +75,7 @@ def model_error(code):
 @router.get('')
 def ready(admin=Depends(admin_user)):
     """물어볼 매뉴얼 목록과 지금 AI를 쓸 수 있는지."""
-    problem = NOT_LOADED
-    if connect:
-        try:
-            client.check_model()
-            problem = ''
-        except LocalModelError as err:
-            problem = model_error(err.code)
+    problem = NOT_LOADED if not connect else model_error(ai_problem())
     rows = store.many(f'{MANUALS} ORDER BY m.manual_id DESC')
     found = []
     for row in rows:

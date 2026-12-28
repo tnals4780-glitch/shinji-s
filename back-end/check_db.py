@@ -31,6 +31,20 @@ NEEDED = [
     ('wisync', 'video_watches', 'watched_at', '008'),
     ('wisync_server', 'step_embeddings', 'embedding', 'tables.sql'),
 ]
+# 서버가 표마다 실제로 쓰는 권한: (표 전체의 권한, 고치는 칼럼). 쓰는 SQL이 바뀌면 여기도 바꾼다
+READ_ADD = ('SELECT', 'INSERT')
+USES = {
+    ('wisync', 'manuals'): (READ_ADD, ('outline', 'status', 'error_message', 'revision')),
+    ('wisync', 'generations'): ((*READ_ADD, 'DELETE'), ('status', 'finished_at', 'error_message', 'published_at')),
+    ('wisync', 'video_scenes'): (READ_ADD, ()),
+    ('wisync', 'content_results'): (READ_ADD, ()),
+    ('wisync', 'approved_outlines'): (READ_ADD, ()),
+    ('wisync', 'review_logs'): (READ_ADD, ()),
+    ('wisync', 'video_watches'): (READ_ADD, ('position_seconds', 'seen_seconds', 'watched_at')),
+    ('wisync_server', 'manual_work'): (READ_ADD, ('sections', 'deleted_at', 'deleted_by')),
+    ('wisync_server', 'generation_work'): (READ_ADD, ('replaced',)),
+    ('wisync_server', 'step_embeddings'): (READ_ADD, ('text_hash', 'model_digest', 'embedding')),
+}
 # tables.sql이 값을 옮기고 지우는 예전 자리. 남아 있으면 아직 옮기지 않은 것이다
 OLD = [('manual_work', 'revision'), ('approved_outlines', 'outline'), ('review_logs', 'action'),
        ('generation_work', 'revision'), ('generation_work', 'scene_times'), ('result_details', 'details'),
@@ -53,19 +67,18 @@ def not_ready(db, role=None):
               for schema, table, column, where in NEEDED if (schema, table, column) not in found]
     result += [f'wisync_server.{table}의 {column}에 예전 값이 남아 있어요. (tables.sql)'
                for table, column in OLD if ('wisync_server', table, column) in found]
-    for schema, table in dict.fromkeys((schema, table) for schema, table, _, _ in NEEDED):
+    for (schema, table), (needs, changes) in USES.items():
         if not any(one[:2] == (schema, table) for one in found):
             continue
-        needs = ('SELECT', 'INSERT') if table in ('content_results', 'approved_outlines', 'review_logs') \
-            else ('SELECT', 'INSERT', 'UPDATE') if table == 'video_watches' else ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+        changes = [column for column in changes if (schema, table, column) in found]  # 없는 칼럼은 위에서 알린다
         row = db.execute('''SELECT has_schema_privilege(coalesce(%(role)s, current_user), n.oid, 'USAGE') AS inside,
                                    ARRAY(SELECT need FROM unnest(%(needs)s::text[]) AS need
-                                         WHERE NOT CASE WHEN need = 'UPDATE'  -- 고칠 수 있는 칼럼이 정해진 표도 있다
-                                             THEN has_any_column_privilege(coalesce(%(role)s, current_user), c.oid, need)
-                                             ELSE has_table_privilege(coalesce(%(role)s, current_user), c.oid, need) END) AS lacks
+                                         WHERE NOT has_table_privilege(coalesce(%(role)s, current_user), c.oid, need))
+                                   || ARRAY(SELECT 'UPDATE ' || name FROM unnest(%(changes)s::text[]) AS name
+                                            WHERE NOT has_column_privilege(coalesce(%(role)s, current_user), c.oid, name, 'UPDATE')) AS lacks
                             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                             WHERE n.nspname=%(schema)s AND c.relname=%(table)s''',
-                         {'role': role, 'needs': list(needs), 'schema': schema, 'table': table}).fetchone()
+                         {'role': role, 'needs': list(needs), 'changes': changes, 'schema': schema, 'table': table}).fetchone()
         if not row['inside'] or row['lacks']:
             result.append(f"{schema}.{table} 표를 쓸 권한이 없어요. ({', '.join(row['lacks']) or 'USAGE'})")
     return result
