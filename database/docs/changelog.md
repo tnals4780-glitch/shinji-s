@@ -1,5 +1,29 @@
 # 변경 기록 (database/)
 
+## 2026-12-28 — 매뉴얼 보완: 옛 010 복구의 운영 분기, 행 수 비교 표 8개, 시청 완료 예외, 오프라인 문구
+
+상태: 커밋(DB 브랜치). owner 결정(item 46, "매뉴얼 보완 고치고 커밋하고 푸시해줘"). 4차 검토(N8, N9, N10, K5, K6)를 반영. 시작 때 로컬 `65ff28a` → origin/DB `388f318`로 ff만(파일 차이 없음). 기준 코드: origin/develop `a567e57`(`back-end/`는 `c64a7d8`과 같음).
+
+### 변경 (모두 `docs/manual/README.md`)
+
+- 3.6 "옛 010이 적용된 DB"(N8): 1번 확인 SQL에 `sha256`을 더하고 옛 010(`518430cd…`)과 지금 010(`dfff28a0…`)의 체크섬을 적음. 운영 DB는 1번 전에 서버 멈춤·백업. 3번을 둘로 나눔: 3-가 소유자 접속 주소(`WISYNC_MIGRATION_DATABASE_URL`)가 있는 개발·시험 PC는 서버를 켜면 적용, 3-나 비워 둔 운영 DB는 서버를 켜도 010이 적용되지 않으므로(`store.py` 54~55줄, `check_db.not_ready`는 기록을 보지 않음) `migrate` → 권한 파일 → `tables.sql` → `check_db.py after` → 기동. 4번 확인 SQL과 예상 결과를 새로 둠. 머리말에 소유자 주소가 없을 때 옛 010 DB로 켜면 나오는 문구(`… video_watches의 watched_at 칼럼이 없어요. (008)`)를 더함(임시 DB에서 확인).
+- 11.1의 3번(N9, K5): 행 수를 세는 표를 3개에서 8개로(`employees`, `user_accounts`, `manuals`, `wisync_server.manual_work`, `generations`, `quiz_questions`, `content_results`, `video_watches`). psql 종료 코드와 줄 수(8) 확인을 더함. `video_watches`가 없을 때 008 전 DB와 옛 010 DB를 `schema_migrations`(이름·체크섬)로 구분하게 함. 한계(행 수만 비교, 내용 차이와 8개 밖 표는 못 잡음)를 적음.
+- 11.2의 5번(K5): 같은 8개 표 명령, 종료 코드 확인, 실패하면 빈 파일과 `Compare-Object` null 오류가 난다는 안내.
+- 9.4 "끝까지 봤다고 인정하는 조건"(N10): 이미 끝까지 본 경우(seen과 무관하게 다시 받음, 위치 제한 없음), 영상 길이가 NULL이거나 약 2.1초 이하이면 바로 인정, 관리자 계정은 기록하지 않음을 `courses.py` 줄 번호와 함께 적음. "보기 시작한 곳"을 "보기 시작할 때 저장돼 있던 `seen_seconds`"로 바로잡음.
+- 12장: 서버를 켤 때 `… video_watches의 watched_at 칼럼이 없어요. (008)` 줄을 더함(옛 010 또는 008 전, 3.6·3.7절로 안내).
+- 2.1·2.2(K6): "인터넷에서 받으려다 실패"를 "pip 설정이 없으면"으로 한정. `--only-binary=:all:` 선택(미검증), 백엔드·AI 목록의 `pdfplumber` 범위는 한 번에 넘기면 pip가 교집합을 고름, 자료 폴더 `.env`에 `PIP_NO_INDEX`·`PIP_FIND_LINKS`를 적는 방법(코드 읽기, 미검증). AI 폐쇄망 준비는 "다른 팀원 담당, 확인 필요"로.
+
+### 바꾸지 않은 것
+
+- 마이그레이션·되돌리기·권한·시험 파일, `drafts/`, 011 초안(미커밋, owner가 중지시킨 작업).
+- `back-end/`(`start.py`의 wheelhouse 옵션, installed.txt 검사)는 다른 팀원 담당이라 매뉴얼에만 적음.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55499, trust, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- 매뉴얼에서 명령 줄을 그대로 뽑아 포트·폴더만 바꿔 실행. 8개 표 행 수: 백업 `psql 종료 코드: 0`, 줄 수 8, 복원 뒤 `Compare-Object` 출력 없음. `--schema-only` 복원은 16줄 차이로 잡음. `wisync_server` 없는 DB는 rc 1, 빈 파일, `Compare-Object`의 `DifferenceObject … null` 오류.
+- 옛 010 DB(`d31f5b7`의 `migrate`): 행 수 명령 `relation "wisync.video_watches" does not exist`(rc 1), `schema_migrations`에 `010_drop_watches_and_embeddings.sql|518430cd…`. 3.6 1·2번 그대로 → `size=4292`, `DELETE 1`, `COMMIT`. 3-나: 소유자 주소 없이 서버 점검 통과·기록 `009`까지 → `check_db.py after` `- 010_drop_step_embeddings.sql을 적용하지 않았어요.`(rc 1) → `migrate` `처리 완료` → 권한 세 개 `BEGIN`…`COMMIT` → `tables.sql` rc 0 → `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` → 4번 SQL 예상 결과와 같음.
+- 미검증: `--only-binary=:all:` 내려받기, `.env`의 pip 값, `start.py`로 처음 켜는 전체 과정(설치가 필요해 하지 않음).
+
 ## 2026-12-28 — 매뉴얼: 옛 010 복구 명령(UTF-16 문제), 010 병합 상태, 시청 완료 판단 설명
 
 상태: 커밋 전(작업 폴더). owner 요청(Home 채팅) 1·2번. 시작 때 로컬 = origin/DB = `dda6aa5`(따라갈 것 없음). 기준 코드: origin/QA `45a32d8`(origin/develop `c64a7d8`를 포함하고, `back-end/courses.py`는 둘이 같음). 전환하지 않고 `git show`로 읽음.
