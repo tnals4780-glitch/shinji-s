@@ -132,7 +132,7 @@ function bindLogout() {
 }
 
 // ── 저장하지 않고 나가기 막기 ──
-// 고치는 화면이 { save(), drop() }을 넣어 두면, 다른 화면으로 가거나 창을 닫기 전에 묻는다. save는 저장했으면 true를 준다.
+// 고치는 화면이 { save(), drop() }을 넣어 두면, 다른 화면으로 가거나 창을 닫기 전에 묻는다. save(나갈 때 할 일)는 저장했으면 true를 준다.
 let unsaved = null
 function askUnsaved(next) {
   document.getElementById('unsavedAsk')?.remove()
@@ -146,7 +146,7 @@ function askUnsaved(next) {
   $('unsavedDrop').onclick = () => { unsaved?.drop(); unsaved = null; close(); next() }
   $('unsavedSave').onclick = async () => {
     box.querySelectorAll('button').forEach((b) => (b.disabled = true))
-    const saved = !unsaved || await unsaved.save()
+    const saved = !unsaved || await unsaved.save(next)
     close()
     if (saved) { unsaved = null; next() } // 저장하지 못했으면 이유가 화면에 보인다
   }

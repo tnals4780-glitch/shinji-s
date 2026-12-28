@@ -141,7 +141,16 @@ if (LIVE) {
   let draft = null
   let selected = 0
   let message = ''
+  let leftover = null // 고친 단계에 확인할 항목이 남았을 때 묻는 중: { steps, run }
   let mismatch = null // 원문과 다른 값 확정을 기다리는 중: { list, run }
+  // 고친 단계의 확인할 항목을 해결했는지 저장하기 전에 묻는다. 묻지 않으면 내용 확인에 같은 항목이 다시 나온다
+  const leftoverBox = (list) => `<div class="hold-box confirm-box" id="leftoverBox" role="group" aria-labelledby="leftoverTitle">
+    <strong id="leftoverTitle" tabindex="-1">고친 단계의 확인할 항목을 해결했나요?</strong>
+    ${list.map((one) => `<span class="small">${draft.outline.indexOf(one) + 1}단계 ${esc(one.title)}: ${openIssues(one).map(esc).join(' ')}</span>`).join('')}
+    <span class="muted small">아직 저장하지 않았어요. 남겨 두면 내용 확인에 계속 보여요.</span>
+    <button class="btn" type="button" id="leftoverDone">해결했어요. 저장하기</button>
+    <button class="link" type="button" id="leftoverKeep">남겨 두고 저장하기</button></div>`
+  const openIssues = (step) => step.issues.filter((issue) => !step.holds?.[issue])
   const blank = () => ({title: '', detail: '', part: '', tool: '', spec: '', condition: '', direction: '', caution: '', locator: '', quote: '', ordered: false, issues: []})
 
   Pages['/edit'] = {
@@ -150,10 +159,11 @@ if (LIVE) {
       const doc = reviewState.doc
       if (!doc || doc.id !== Store.job?.id) return loadingReview()
       if (!draft || draft.id !== doc.id || draft.revision !== doc.revision) {
-        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline), solved: [] }
+        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline), solved: [], edited: [] }
         selected = 0
         message = ''
         mismatch = null
+        leftover = null
       }
       // 미리보기의 "고치러 가기"에서 오면 그 단계를 바로 연다
       if (editState.step) { selected = Math.min(editState.step, draft.outline.length) - 1; editState.step = 0 }
@@ -195,6 +205,7 @@ if (LIVE) {
               ${held.length ? `<p class="notice orange small">보류한 단계 ${held.length}개는 빼고 만들어요: ${held.map(({ step: st, no }) => `${no}단계 ${esc(st.title)}`).join(', ')}${numericHeld(draft.outline) ? '<br>수치 항목이 있어서, 확인하기 전에는 게시할 수 없어요.' : ''}</p>` : ''}
              </form>` : ''}
             ${mismatch ? confirmBox(mismatch.list) : ''}
+            ${leftover ? leftoverBox(leftover.steps) : ''}
             <p class="muted small" id="unsavedNote" ${unsaved ? '' : 'hidden'}>저장하지 않은 내용이 있어요.</p>
             <p id="edit-message" role="status">${esc(message)}</p>
           </section>
@@ -242,9 +253,13 @@ if (LIVE) {
         if (data.has('resolved')) draft.solved.push(step)
       }
       // 고칠 때마다 초안에 담아 두고, 저장하지 않고 나가려 하면 묻는다
-      const touched = () => { updateDraft(); mark() }
+      const touched = (event) => {
+        updateDraft(); mark()
+        const step = draft.outline[selected]
+        if (event.target.name !== 'resolved' && !draft.edited.includes(step)) draft.edited.push(step)
+      }
       const mark = () => {
-        unsaved = { save: async () => { await save(true); return !unsaved }, drop: () => { draft = null } }
+        unsaved = { save: async (leave) => { await save(leave); return !unsaved }, drop: () => { draft = null } }
         const note = document.getElementById('unsavedNote')
         if (note) note.hidden = false
       }
@@ -253,12 +268,14 @@ if (LIVE) {
       document.getElementById('step-select').onchange = event => {
         updateDraft()
         mismatch = null
+        leftover = null
         selected = Number(event.target.value)
         render()
       }
       document.getElementById('append-step').onclick = () => {
         updateDraft()
         mismatch = null
+        leftover = null
         selected = draft.outline.length ? selected + 1 : 0
         draft.outline.splice(selected, 0, blank())
         mark()
@@ -289,7 +306,7 @@ if (LIVE) {
       // 저장하고 화면의 초안을 서버 값으로 맞춘다 (보던 단계는 그대로)
       const keep = (saved) => {
         reviewState = { ...freshReview(), doc: saved }
-        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline), solved: [] }
+        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline), solved: [], edited: [] }
         unsaved = null
         selected = Math.min(selected, draft.outline.length - 1)
       }
@@ -301,6 +318,7 @@ if (LIVE) {
         if (location.hash !== '#/edit') return
         render()
         if (mismatch) document.getElementById('confirmTitle')?.focus()
+        if (leftover) document.getElementById('leftoverTitle')?.focus()
       }
       // 고친 단계를 저장·승인하고 교육 자료를 새로 만든다 (2026-12-21 결정: 직접 수정은 단계 고치고 다시 만들기)
       document.getElementById('rebuild').onclick = async event => {
@@ -310,14 +328,22 @@ if (LIVE) {
       }
       async function rebuild() {
         mismatch = null
+        if (askLeftover(rebuild)) return
         try {
           keep(await Api.review(doc.id, toSend(), draft.revision))
           keep(await Api.review(doc.id, draft.outline, draft.revision, true, heldSteps(draft.outline).length > 0))
+          if (!reviewState.doc.can_make) { message = '승인했어요. 영상·퀴즈를 만드는 AI가 아직 연결되지 않아서, 연결되면 만들 수 있어요.'; return show() }
           await Api.generate(doc.id)
           previewState = freshPreview()
           return go('/preview')
         } catch (err) { fail(err, rebuild) }
         show()
+      }
+      function askLeftover(run) {
+        const steps = draft.edited.filter((step) => !draft.solved.includes(step) && openIssues(step).length)
+        leftover = steps.length ? { steps, run } : null
+        if (leftover) { message = ''; show() }
+        return Boolean(leftover)
       }
       form.onsubmit = async event => {
         event.preventDefault()
@@ -325,15 +351,23 @@ if (LIVE) {
         event.submitter.disabled = true
         await save()
       }
-      // quiet: 나가면서 저장할 때. 되면 다시 그리지 않는다
-      async function save(quiet = false) {
+      // leave: 나가면서 저장할 때 할 일. 저장 전에 물은 것에 답하면 저장하고 이어서 나간다
+      async function save(leave) {
         mismatch = null
+        const again = async () => { await save(leave); if (leave && !unsaved) leave() }
+        if (askLeftover(again)) return
         try {
           keep(await Api.review(doc.id, toSend(), draft.revision))
-          message = quiet ? '' : '저장했어요.'
-          if (quiet) return
-        } catch (err) { fail(err, () => save()) }
+          message = leave ? '' : '저장했어요.'
+          if (leave) return
+        } catch (err) { fail(err, again) }
         show()
+      }
+      if (leftover) {
+        const { steps, run } = leftover
+        const answer = (solved) => () => { if (solved) draft.solved.push(...steps); draft.edited = []; leftover = null; run() }
+        document.getElementById('leftoverDone').onclick = answer(true)
+        document.getElementById('leftoverKeep').onclick = answer(false)
       }
       if (mismatch) {
         const run = mismatch.run

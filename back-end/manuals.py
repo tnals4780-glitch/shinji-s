@@ -36,6 +36,7 @@ def summary(row, waiting):
     row['ahead'] = waiting.index(row['id']) if row['id'] in waiting else 0
     if not row.pop('unread') and row['status'] == 'waiting' and not llm.module:
         row['status'] = 'llm_wait'  # 글자는 읽었고, 단계로 나눌 LLM 담당의 기능을 기다린다
+    row['can_make'] = llm.can_make(row['mode'])
     row['auto_delete'] = False  # 관리자가 지울 때까지 남긴다
     return row
 
@@ -219,7 +220,7 @@ def convert(key):
     check_outline(outline, sections)
     store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
                   (store.as_json(outline), 'needs_review' if issue_count(outline) or note or result['note'] else 'draft',
-                   ' '.join(filter(None, [note, result['note']])), key))
+                   '\n'.join(filter(None, [note, result['note']])), key))
 
 
 def convert_next():

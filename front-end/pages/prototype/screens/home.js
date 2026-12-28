@@ -22,7 +22,8 @@ const SHOWN = {
   waiting: DOING, converting: DOING, making: DOING,
   llm_wait: ['AI 연결 대기', 'gray'],
   review: CHECK, preview: CHECK, draft: CHECK, needs_review: CHECK,
-  ready: DONE, published: DONE, downloaded: DONE, approved: DONE,
+  ready: DONE, published: DONE, downloaded: DONE,
+  approved: ['확인 완료', 'green'],
   failed: FAILED, makefail: FAILED, unreadable: FAILED,
 }
 // j: { id, name, info, status, note, side, action, del } (info·note·side·버튼은 esc()를 거친 HTML)
@@ -97,7 +98,7 @@ Pages['/home'] = {
       Pages['/home'].mount()
     }
     // 이어서 갈 화면에서 어느 작업인지 알 수 있게 기억한다
-    document.querySelectorAll('[data-job]').forEach((a) => (a.onclick = () => { const j = SAMPLE_JOBS.find((x) => x.id === a.dataset.job); Store.job = { id: j.id, name: j.name, rev: j.rev } }))
+    document.querySelectorAll('[data-job]').forEach((a) => (a.onclick = () => { const j = SAMPLE_JOBS.find((x) => x.id === a.dataset.job); if (Store.job?.id !== j.id) reviewState = freshReview(); Store.job = { id: j.id, name: j.name, rev: j.rev } }))
     // 게시를 내리면 학습 메뉴에서만 빠지고 만든 자료는 남는다
     document.querySelectorAll('[data-unpub]').forEach((b) => (b.onclick = () => {
       const j = SAMPLE_JOBS.find((x) => x.id === b.dataset.unpub)
@@ -217,7 +218,7 @@ Pages['/home'] = {
       const html = rows.length ? jobList(rows.map((m) => {
         const { last, live } = made(m)
         // 승인한 뒤에는 만든 자료의 상태를 보여 준다
-        const course = m.status !== 'approved' ? null : !last ? { status: 'review', next: '/review', btn: '이어서 하기' } : {
+        const course = m.status !== 'approved' ? null : !last ? { status: 'approved', next: '/review', ...(m.can_make ? { btn: '교육 자료 만들기' } : { btn: '내용 보기', done: '영상·퀴즈를 만드는 AI가 연결되면 교육 자료를 만들 수 있어요.' }) } : {
           generating: { status: 'making', next: '/preview', btn: '진행 보기' },
           review: { status: 'preview', next: '/preview', btn: '이어서 하기' },
           failed: { status: 'makefail', next: '/review', btn: '다시 만들기', note: last.error },
@@ -226,7 +227,7 @@ Pages['/home'] = {
         const st = course || MANUAL_STATUS[m.status] || { next: '/review', btn: '열기' }
         return {
           id: m.id, name: m.process, status: course ? course.status : m.status,
-          info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}`,
+          info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}${course?.done ? `<br>${course.done}` : ''}`,
           note: esc(m.status === 'unreadable' ? m.error : course?.note || ''),
           side: live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '',
           action: st.wait || m.status === 'llm_wait' ? '' : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
