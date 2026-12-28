@@ -15,17 +15,27 @@ const LEARN_KIND = {
   video: { title: '영상', open: '영상 보기', empty: '게시된 영상이 없어요' },
   quiz: { title: '퀴즈', open: '퀴즈 풀기', empty: '게시된 퀴즈가 없어요' },
 }
+// 목록 한 줄의 꼬리표, 설명, 버튼. 관리자는 기록을 남기지 않아 꼬리표가 없다
+function learnStateOf(r, kind) {
+  const open = LEARN_KIND[kind].open
+  if (kind === 'video') return r.watched && !isAdmin() ? { badge: '다 봤어요', open: '다시 보기' } : { open }
+  if (!r.watched) return { note: '영상을 끝까지 보면 퀴즈가 열려요', open: LEARN_KIND.video.open }
+  if (r.quiz?.done) return { badge: `완료 ${r.quiz.total}/${r.quiz.total}`, note: `첫 점수 ${r.quiz.first}/${r.quiz.total}`, open: '다시 풀기' }
+  if (keptQuiz(r.id)) return { note: '풀던 퀴즈가 있어요', open: '이어 풀기' }
+  if (r.quiz?.left) return { note: `틀린 문제 ${r.quiz.left}개가 남았어요`, open: '틀린 문제 풀기' }
+  return { open }
+}
 const learnRows = (rows, kind) => rows.length
   ? `<ul class="job-list">${rows.map((r, i) => {
-    const locked = kind === 'quiz' && !r.watched
-    const open = LEARN_KIND[locked ? 'video' : kind].open
+    const { badge, note, open } = learnStateOf(r, kind)
     return `
-    <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${locked ? ' · 영상을 끝까지 보면 퀴즈가 열려요' : ''}</div></div>
+    <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${note ? ' · ' + note : ''}</div></div>
+      ${badge ? `<span class="badge green">${badge}</span>` : ''}
       <button class="btn" type="button" data-open="${i}" aria-label="${esc(r.name)} ${open}">${open}</button></li>`
   }).join('')}</ul>`
   : `<div class="empty card"><strong>${LEARN_KIND[kind].empty}</strong><p class="muted">${isAdmin() ? '매뉴얼 변환에서 게시하면 여기에 나타나요.' : '관리자가 게시하면 여기에 나타나요.'}</p></div>`
 
-// 자료 하나를 처음부터 연다
+// 자료 하나를 연다. 퀴즈는 풀던 곳이나 틀린 문제부터 이어진다(pkg.js의 openCourse)
 async function openLearn(kind, row) {
   if (LIVE) await openCourse(row.id)
   else pkgState = { ...freshPkg(), quiz: { mode: 'post', i: 0, ans: [], list: null, warn: '' }, watched: !isAdmin() && row.watched }
@@ -47,7 +57,7 @@ const learnList = (kind) => ({
     let rows = LIVE ? [] : samplePublished()
     if (LIVE) {
       try {
-        rows = (await Api.courses()).filter((c) => c.status === 'published').map((c) => ({ id: c.id, name: c.process, rev: c.version, watched: isAdmin() || c.watched }))
+        rows = (await Api.courses()).filter((c) => c.status === 'published').map((c) => ({ id: c.id, name: c.process, rev: c.version, watched: isAdmin() || c.watched, quiz: c.quiz }))
       } catch (err) { box.innerHTML = ''; error.textContent = err.message; return }
       box.innerHTML = learnRows(rows, kind)
     }

@@ -1,4 +1,5 @@
 // CVT_UPLOAD_01 매뉴얼 업로드
+let uploadDraft = {} // 올리기 전에 다른 화면에 다녀와도 적던 내용과 고른 파일이 남는다. 올리면 비운다
 Pages['/upload'] = {
   title: '매뉴얼 업로드',
   render() {
@@ -78,7 +79,10 @@ ${`
         sameTimer = setTimeout(() => { if ($('sameRev')) findSame().catch(() => {}) }, 400)
       }
     }
-    ;['name', 'rev', 'date'].forEach((id) => ($(id).oninput = check))
+    ;['name', 'rev', 'date'].forEach((id) => {
+      $(id).value = uploadDraft[id] || ''
+      $(id).oninput = () => { uploadDraft[id] = $(id).value; check() }
+    })
     $('newAnyway').onclick = () => { anyway = editionKey(); check() }
 
     function pickFile(f) {
@@ -95,12 +99,13 @@ ${`
       $('error').textContent = ''
       const automaticName = fileName.replace(/\.pdf$/i, '')
       fileName = f.name
-      picked = f
+      picked = uploadDraft.file = f
       $('drop').classList.add('has-file')
       $('dropText').innerHTML = `📄 ${esc(f.name)}<br><span class="muted small">눌러서 다른 파일 고르기</span>`
-      if (!$('name').value || $('name').value === automaticName) $('name').value = f.name.replace(/\.pdf$/i, '')
+      if (!$('name').value || $('name').value === automaticName) $('name').value = uploadDraft.name = f.name.replace(/\.pdf$/i, '')
       check()
     }
+    if (uploadDraft.file) pickFile(uploadDraft.file)
     $('file').onchange = (e) => pickFile(e.target.files[0])
     $('drop').ondragover = (e) => e.preventDefault()
     $('drop').ondrop = (e) => { e.preventDefault(); pickFile(e.dataTransfer.files[0]) }
@@ -151,6 +156,7 @@ ${`
           $('bar').style.width = Math.round(part * 60) + '%'
           $('progressText').textContent = part < 1 ? `PDF 올리는 중… ${Math.round(part * 100)}%` : '다 올렸어요. 서버가 파일을 받는 중…'
         })
+        uploadDraft = {}
         if (!onPage()) return
         const m = await waitConverted(sent)
         if (!m) return
@@ -174,7 +180,11 @@ ${`
 
     // 진행률을 흉내 내고 끝나면 내용 확인 화면으로 자동 이동
     $('submit').onclick = () => {
+      const limit = new Date()
+      limit.setFullYear(limit.getFullYear() + 1)
+      if (new Date($('date').value) > limit) return ($('error').textContent = '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
       if (LIVE) return sendFile()
+      uploadDraft = {}
       $('submit').hidden = true; $('afterHint').hidden = true
       $('progress').hidden = false
       const stages = ['차례 기다리는 중 · PDF 올리는 중', '텍스트·표 추출 중', '작업 단계별로 나누는 중', '확인할 곳 찾는 중']

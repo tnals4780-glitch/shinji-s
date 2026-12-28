@@ -7,22 +7,24 @@ const LIVE = location.protocol === 'http:' || location.protocol === 'https:'
 
 const Api = {
   // 공통 요청. 실패하면 서버가 보낸 detail 문구로 Error를 던진다. 401이면 로그인 화면으로 보낸다.
-  async call(path, { method = 'GET', data } = {}) {
+  async call(path, { method = 'GET', data, keepalive } = {}) {
     const json = data !== undefined && !(data instanceof FormData)
     const res = await fetch('/api' + path, {
       method,
       credentials: 'same-origin',
       headers: json ? { 'Content-Type': 'application/json' } : undefined,
       body: json ? JSON.stringify(data) : data,
-    })
+      keepalive, // 창을 닫아도 끝까지 보낸다
+    }).catch(() => { throw new Error('서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.') }) // 브라우저의 영어 문구 대신
     const body = await res.json().catch(() => ({}))
     // 로그인 없이 여는 화면(로그인, 가입 등)에서는 로그인 화면으로 보내지 않는다
     const open = typeof PUBLIC_ROUTES !== 'undefined' && PUBLIC_ROUTES.includes(location.hash.replace('#', '') || '/')
     if (res.status === 401 && path !== '/login' && !open) {
       // 저장하지 않은 내용이 있으면 화면을 지우지 않는다. 새 탭에서 로그인하면 이어서 저장할 수 있다
       if (unsaved) throw Object.assign(new Error('로그인이 끝났어요. 이 창은 그대로 두고 새 탭에서 로그인한 뒤, 여기로 돌아와 다시 저장해 주세요.'), { status: 401 })
-      if (path === '/session') { sessionStorage.clear(); go('/login') } // 화면을 처음 여는 중이라 지울 것이 없다
-      else endSession('로그인이 끝났어요. 다시 로그인해 주세요.')
+      const back = location.hash.slice(1) // 로그인하면 보려던 화면으로 돌아간다
+      if (path === '/session') { sessionStorage.clear(); sessionStorage.setItem('after-login', back); go('/login') } // 화면을 처음 여는 중이라 지울 것이 없다
+      else endSession('로그인이 끝났어요. 다시 로그인해 주세요.', back)
     }
     if (!res.ok) {
       const err = new Error(typeof body.detail === 'string' ? body.detail : '요청을 처리하지 못했어요. 입력값을 확인해 주세요.')
@@ -42,6 +44,7 @@ const Api = {
   // 직원 관리. action: stop 정지 · open 정지 해제 · reset 비밀번호 초기화(답에 임시 비밀번호) · leave 퇴사 · back 퇴사 취소
   members: () => Api.call('/members'),
   addMember: (data) => Api.call('/members/add', { method: 'POST', data }),
+  editMember: (data) => Api.call('/members/edit', { method: 'POST', data }),
   memberAction: (number, action, reason) => Api.call('/members/action', { method: 'POST', data: { number, action, reason } }),
   // 관리자 추가. 답에 임시 비밀번호가 온다. 넘기기는 memberAction(받을 관리자 ID, 'hand', 사유)
   addAdmin: (admin_id) => Api.call('/members/admins', { method: 'POST', data: { admin_id } }),
@@ -105,6 +108,8 @@ const Api = {
   // 퀴즈 점수. 관리자는 모두, 직원은 자기 기록만 온다
   results: () => Api.call('/results'),
   watched: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/watched', { method: 'POST' }), // 영상을 끝까지 봤다
+  // 이어 볼 위치(초). 응답의 seen은 서버가 본 것으로 적은 곳이다
+  position: (id, seconds) => Api.call('/courses/' + encodeURIComponent(id) + '/position', { method: 'POST', data: { seconds }, keepalive: true }),
   packageUrl: (id) => '/api/courses/' + encodeURIComponent(id) + '/package',
   player: (id, kind) => `?course=${encodeURIComponent(id)}#/pkg/${kind}`,
   analysis: (id) => `/api/manuals/${encodeURIComponent(id)}/analysis.json`,

@@ -108,7 +108,8 @@ def lost_caution(left, old, new, places):
 def check_steps(old, new, sections, every=False):
     """새 단계 목록을 확인하고 (정리한 목록, 원문과 다른 값, 기록할 일)을 돌려준다.
 
-    원문과 다른 값은 고친 단계에서만 알리고, 승인할 때(every)는 모든 단계에서 알린다.
+    원문과 다른 값은 고치거나 항목을 확인한 단계에서만 알리고, 승인할 때(every)는 보류해서 뺄 단계만 빼고 모두 알린다.
+    확인할 때 함께 알려야, 확정한 단계가 승인할 때 다시 나오지 않는다.
     """
     places = {section['locator']: section for section in sections}
     left, result, mismatches, log = list(old), [], [], []
@@ -139,7 +140,7 @@ def check_steps(old, new, sections, every=False):
         found, reasons = differences(step, source_parts(step, places)), step['confirmed']
         step['confirmed'] = {value: step['confirmed'][value].strip()[:500] for value, _ in found
                              if step['confirmed'].get(value, '').strip()}
-        if every or not before or any(base[key] != step[key] for key in (*TEXTS, 'confirmed')):
+        if (every and not is_held(step)) or not before or any(base[key] != step[key] for key in (*TEXTS, 'issues', 'confirmed')):
             mismatches += [{'step': number, 'title': step['title'], 'value': value, 'message': message}
                            for value, message in found if value not in step['confirmed']]
         edits = [key for key in TEXTS if before and base[key] != step[key]]
@@ -190,6 +191,8 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
     if mismatches:
         return JSONResponse({'detail': '사유가 필요한 항목이 있어요. 사유를 적고 확정해 주세요.', 'code': 'source_mismatch',
                              'mismatches': mismatches}, status_code=422)
+    if not form.approve and outline == row['outline']:
+        return detail(key)  # 바뀐 것이 없으면 승인한 상태를 그대로 둔다
     status = 'needs_review' if any(step['issues'] for step in outline) else 'draft'
     if form.approve:
         if issue_count(outline):

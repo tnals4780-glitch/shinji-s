@@ -32,7 +32,7 @@ function meInfo() {
   const line = (name, value) => `<div class="row-between"><span class="muted">${name}</span><strong>${value}</strong></div>`
   return line(isAdmin() ? '관리자 ID' : '사원 번호', esc(c.number))
     + (isAdmin() ? '' : line('이름', esc(c.manager)) + line('부서', esc(m.department) || '…'))
-    + line('역할', isAdmin() ? '관리자' : '작업자')
+    + line('역할', isAdmin() ? '관리자' : '직원')
     + line('가입일', m.joined ? ymd(m.joined) : '…') + line('마지막 로그인', m.last ? nowLabel(m.last) : '…')
 }
 function meScores() {

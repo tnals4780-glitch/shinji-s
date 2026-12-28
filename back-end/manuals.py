@@ -40,6 +40,7 @@ def summary(row, waiting):
     row['ahead'] = waiting.index(row['id']) if row['id'] in waiting else 0
     if not row.pop('unread') and row['status'] == 'waiting' and row['mode'] != 'sample' and not ai_on.is_set():
         row['status'] = 'llm_wait'  # 글자는 읽었고, 단계로 나눌 AI를 기다린다
+    row['can_make'] = llm.can_make(row['mode'])
     row['auto_delete'] = False  # 관리자가 지울 때까지 남긴다
     return row
 
@@ -163,6 +164,8 @@ async def upload(request: Request, admin=Depends(admin_user)):
             revision_date = datetime.date.fromisoformat(str(form.get('revision_date'))).isoformat()
         except ValueError:
             raise HTTPException(400, '개정일을 골라 주세요.') from None
+        if revision_date > (datetime.date.today() + datetime.timedelta(days=366)).isoformat():
+            raise HTTPException(400, '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
         if not hasattr(file, 'read') or not file.size:
             raise HTTPException(400, 'PDF 파일을 골라 주세요.')
         if file.size > MAX_BYTES:
@@ -284,7 +287,7 @@ def convert(key):
     check_outline(outline, sections)
     store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
                   (store.as_json(outline), 'needs_review' if issue_count(outline) or note or result['note'] else 'draft',
-                   ' '.join(filter(None, [note, result['note']])), key))
+                   '\n'.join(filter(None, [note, result['note']])), key))
 
 
 def put_back(key):
