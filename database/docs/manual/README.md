@@ -470,19 +470,24 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 2. 11장대로 백업하고 지울지 **별도 승인**을 받습니다. 임베딩은 AI가 다시 계산하는 값이라 옮기지 않아도 됩니다.
 3. 승인 뒤 `DELETE FROM wisync.step_embeddings;`(예상 결과: `DELETE <줄 수>`)를 실행하고, 3.1의 3번(`migrate`)을 다시 하거나 서버를 다시 켭니다. 예상 결과: `처리 완료`.
 
-**모두 같은 날 받기(팀원 공지).** 010을 적용한 DB를 010 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). 백엔드의 내장 DB(`%USERPROFILE%\WI-Sync`)는 한 PC의 모든 작업 폴더가 같이 쓰므로, 한 사람이 010이 든 코드로 한 번 켜면 그 PC의 010이 없는 다른 브랜치·작업 폴더는 모두 켜지지 않습니다. 그래서 010은 develop에 넣고 모든 팀원이 같은 날 develop을 받습니다. 이미 멈췄다면 010이 든 develop을 받아 켜면 됩니다.
+**모두 같은 날 받기(팀원 공지).** 010을 적용한 DB를 010 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). 백엔드의 내장 DB(`%USERPROFILE%\WI-Sync`)는 한 PC의 모든 작업 폴더가 같이 쓰므로, 한 사람이 010이 든 코드로 한 번 켜면 그 PC의 010이 없는 다른 브랜치·작업 폴더는 모두 켜지지 않습니다. 그래서 010은 develop에 넣었고(2026-12-28 PR #61, 커밋 `c66f592`. QA에도 PR #67로 들어감) 모든 팀원이 develop을 받습니다. 이미 멈췄다면 010이 든 develop을 받아 켜면 됩니다.
 
-**옛 010이 적용된 DB.** 2026-12-28 DB 브랜치에 잠시 있던 옛 010(`010_drop_watches_and_embeddings.sql`, 커밋 `d31f5b7`, develop에는 들어가지 않음)은 `video_watches`도 지웠습니다. 그 커밋으로 서버를 켠 DB가 있으면 지금 코드(새 010)나 develop으로 켤 때 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). DB 담당이 시험한 임시 DB는 모두 지웠고, 팀원 DB에 적용됐는지는 **확인 필요**입니다. 확인과 복구(스키마 소유자, 백업 뒤):
+**옛 010이 적용된 DB.** 2026-12-28 DB 브랜치에 잠시 있던 옛 010(`010_drop_watches_and_embeddings.sql`, 커밋 `d31f5b7`)은 `video_watches`도 지웠습니다. 이 커밋은 새 010 커밋(`c66f592`)과 함께 PR #61로 develop에 들어가 develop의 커밋 기록에는 남아 있습니다. 하지만 병합 결과(`b2ddc38`)와 그 뒤의 develop에는 옛 010 파일이 없고 새 010만 있습니다. 그 커밋으로 서버를 켠 DB가 있으면 지금 코드(새 010)나 develop으로 켤 때 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). DB 담당이 시험한 임시 DB는 모두 지웠고, 팀원 DB에 적용됐는지는 **확인 필요**입니다. 확인과 복구(스키마 소유자, 백업 뒤):
 
 1. `SELECT name FROM wisync.schema_migrations WHERE name LIKE '010%';` → `010_drop_watches_and_embeddings.sql`이 나오면 해당합니다.
-2. 옛 010의 되돌리기 파일로 두 표를 다시 만들고 옛 기록을 지웁니다(파일은 git 기록에 있음).
+2. 옛 010의 되돌리기 파일로 두 표를 다시 만들고 옛 기록을 지웁니다(파일은 git 기록에 있음). 저장소 최상위 폴더의 PowerShell에서 실행합니다.
 
    ```powershell
-   git show d31f5b7:database/rollback/postgresql_010_down.sql > $env:TEMP\old_010_down.sql
+   cmd /c "git show d31f5b7:database/rollback/postgresql_010_down.sql > %TEMP%\old_010_down.sql"
+   $env:PGCLIENTENCODING = 'UTF8'
    psql -v ON_ERROR_STOP=1 -d wisync -U wisync_owner -f $env:TEMP\old_010_down.sql
    ```
 
-   예상 결과: `BEGIN` … `CREATE TABLE` 두 번, `CREATE INDEX`, `DO`, `DELETE 1`, `COMMIT`. 다시 만든 `video_watches`는 비어 있습니다(옛 010 때 비어 있었음).
+   - 첫 줄은 git이 내보낸 글자를 **그대로**(UTF-8, BOM 없음) 파일에 씁니다. `cmd /c`(Windows 기본 명령 창)의 `>`는 바이트를 바꾸지 않기 때문입니다. 예상 결과: 아무것도 나오지 않음. 파일 크기 4,292바이트(`(Get-Item $env:TEMP\old_010_down.sql).Length`). 임시 폴더 경로에 띄어쓰기가 있으면(사용자 이름에 띄어쓰기) `%TEMP%`와 `$env:TEMP` 대신 띄어쓰기 없는 폴더(예: 미리 만든 `C:\wi_tmp`)를 두 줄 모두에 씁니다.
+   - PowerShell에서 `git show … > 파일`을 바로 쓰지 마세요. Windows PowerShell 5.1(Windows에 기본으로 든 PowerShell)의 `>`는 **UTF-16**(한 글자를 2바이트로 쓰는 방식, 파일 앞에 `FF FE`)으로 바꿔 저장하고, psql은 이 파일을 읽지 못해 `ERROR:  invalid byte sequence for encoding "UTF8": 0xff`로 멈춥니다(아무것도 바뀌지 않음, 임시 DB에서 확인). PowerShell 7에서는 같은 명령이 그대로 저장되지만, 두 판 모두에서 같게 동작하도록 `cmd /c`를 씁니다.
+   - 둘째 줄은 psql에 "파일이 UTF-8"이라고 알립니다. 이 파일에는 한글 오류 문구가 있어, Windows의 글자 설정이 한국어(코드 페이지 949)인 PC에서는 이 줄이 없으면 `ERROR:  character with byte sequence 0xec 0x9d in encoding "UHC" has no equivalent in encoding "UTF8"`로 멈춥니다(임시 DB에서 `PGCLIENTENCODING=UHC`로 흉내 내 확인). 이 설정은 이 PowerShell 창을 닫으면 사라집니다.
+
+   예상 결과: `BEGIN`, `pg_advisory_xact_lock` 표(빈 값, `(1개 행)`), `DO`, `CREATE TABLE`, `CREATE INDEX`, `CREATE TABLE`, `DO`, `DELETE 1`, `COMMIT`. 다시 만든 `video_watches`는 비어 있습니다(옛 010 때 비어 있었음).
 3. 지금 코드로 서버를 켭니다. 새 010이 적용되고 `store.prepare`가 통과합니다(임시 DB에서 확인).
 
 ### 3.7 공유·운영 DB에 반영하는 순서 (한 번에 한 버전)
@@ -868,7 +873,7 @@ VALUES (1, 4, 2, '수정', 2, '가짜 단계', '설명', '옛 값', '새 값'),
 | 칼럼 | 뜻 | 누가 언제 바꾸나 |
 | --- | --- | --- |
 | `account_id`, `content_id` | 누가(계정), 어느 영상(`content_videos`) | 처음 열 때만 넣음. 앱 역할은 바꿀 수 없음 |
-| `opened_at` | 처음 연 때 | 처음 열 때만. 앱 역할은 바꿀 수 없음(백엔드는 "연 지 얼마 안 됐는데 끝까지 봤다"는 요청을 거르는 데 씀) |
+| `opened_at` | 처음 연 때 | 처음 열 때만(넣을 때 기본값 지금). 앱 역할은 바꿀 수 없음. 지금 백엔드는 끝까지 봤는지 판단할 때 이 값을 쓰지 않음(아래 "끝까지 봤다고 인정하는 조건") |
 | `position_seconds` | 이어 볼 위치(마지막으로 보던 곳, 초). 다시 열면 화면이 여기부터 틂 | 보는 동안(화면이 재생할 때, 5초마다, 창을 닫을 때 보냄). 끝까지 보면 0 |
 | `seen_seconds` | 본 곳의 끝(초). 처음 볼 때 이보다 뒤로 건너뛰지 못함 | 보는 동안. 백엔드가 줄어들지 않게 계산해 저장 |
 | `watched_at` | 끝까지 본 때. 이 값이 있어야 퀴즈를 풂 | 끝까지 봤을 때 한 번(`coalesce`로 처음 값 유지) |
@@ -904,6 +909,13 @@ WHERE w.account_id=%s AND w.watched_at IS NOT NULL;
 ```
 
 예상 결과: 1)은 처음에 `INSERT 0 1`, 다시 열면 `INSERT 0 0`. 2)는 `UPDATE 1`. 3)은 끝까지 보지 않았으면 `UPDATE 0`(백엔드가 "영상을 끝까지 본 뒤에 퀴즈를 풀 수 있어요."로 거절), 보았으면 `UPDATE 1`. 4)는 끝까지 본 생성 번호 목록. `check_postgres_010`이 이 SQL을 그대로 복사해 010 적용 뒤 DB에서 앱 역할로 시험합니다.
+
+**끝까지 봤다고 인정하는 조건(2026-12-28 고침, 기준 origin/QA `45a32d8` = origin/develop과 같은 `back-end/courses.py`, 다른 팀원 담당).** 백엔드는 `opened_at`(처음 연 때)이 아니라 **`seen_seconds`(본 곳의 끝)** 로 판단합니다.
+
+1. 보는 동안(`position`, 393~412줄): 아직 끝까지 본 적이 없으면, 저장할 위치를 "이번에 보기 시작한 곳 + 그 뒤 실제로 흐른 시간 × 2(가장 빠른 재생 속도 `FASTEST`, 365줄) + 2초"까지로 줄입니다(`reachable`, 378줄, 408줄). 시간은 DB가 아니라 서버 메모리에서 재고, 위치 소식이 60초(`GAP`, 366줄) 넘게 없으면 그 사이는 본 것으로 치지 않습니다. 서버를 다시 켜면 저장된 `seen_seconds`부터 다시 잽니다. `seen_seconds`는 줄어들지 않습니다.
+2. 끝까지 봤을 때(`watched`, 416~429줄): `seen_seconds`가 영상 길이의 95% − 2초 이상일 때만 `watched_at`을 적습니다(위 3번 SQL). 그래서 영상을 열자마자 "끝까지 봤다"고 보내도 `seen_seconds`가 모자라 `UPDATE 0`이 되고 거절됩니다.
+
+예전 설명("`opened_at`으로 연 지 얼마 안 된 요청을 거름")은 지금 코드와 다릅니다. `opened_at`은 지금 기록으로만 남습니다(`back-end/tables.sql`이 예전 값을 옮길 때 이른 쪽을 남기는 데에만 씀).
 
 **예전 값 옮기기(끝남)**: 백엔드 `tables.sql`(`9ccbbaa`, 33~55줄)은 켤 때 `wisync_server.video_views`가 남아 있으면 한 묶음으로 `video_watches`에 옮기고 예전 표를 지웁니다. 영상을 찾을 수 없는 기록이 있으면 `영상이 없는 생성의 시청 기록이 N줄 있어 아무것도 옮기지 않았습니다.`로 멈추고 아무것도 옮기거나 지우지 않습니다. 이미 같은 사람·영상 줄이 있으면 처음 연 때와 끝까지 본 때는 이른 쪽, 본 곳의 끝은 큰 쪽을 남기고, 끝까지 본 기록의 본 곳의 끝은 영상 길이로 채웁니다(예전 표에는 위치가 없음). 예전 표가 없으면 아무것도 하지 않습니다. 2026-12-28 임시 PostgreSQL 19에서 예전 백엔드(`f2dc585`)로 만든 `video_views`에 가짜 기록을 넣고 010이 든 코드로 켜 보니, 기록이 `video_watches`로 옮겨지고(본 곳의 끝 = 영상 길이, 끝까지 본 때 그대로) `video_views`가 지워졌습니다.
 
@@ -1137,6 +1149,8 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 | --- | --- | --- |
 | `DATABASE_URL 환경변수를 설정하세요.` | 접속 변수 없음 | 2.3장대로 설정 |
 | `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.` | 적용한 SQL 파일이 바뀜(줄바꿈 변환 포함), DB보다 오래된 코드로 켬(예: 010을 적용한 DB를 010 파일이 없는 브랜치로 켬), 또는 옛 010(`010_drop_watches_and_embeddings.sql`, `d31f5b7`)이 적용된 DB | 파일을 저장소 원본으로 되돌림(`database/.gitattributes`가 SQL 줄바꿈 변환을 막음). 오래된 코드면 develop을 받아 켬. **옛 010이 적용된 DB면 3.6절의 복구 순서**(`SELECT name FROM wisync.schema_migrations WHERE name LIKE '010%'`로 확인) |
+| psql `-f`에서 `ERROR:  invalid byte sequence for encoding "UTF8": 0xff` | Windows PowerShell 5.1의 `>`(예: `git show … > 파일`)로 저장해 SQL 파일이 UTF-16이 됨 | `cmd /c "git show <커밋>:<경로> > <파일>"`로 다시 저장(3.6절). 아무것도 바뀌지 않았으므로 그대로 다시 실행 |
+| psql `-f`에서 `ERROR:  character with byte sequence … in encoding "UHC" has no equivalent in encoding "UTF8"` | 한국어 글자 설정(코드 페이지 949) PC에서 psql이 UTF-8 파일을 UHC로 읽음(파일 안 한글 문구) | 같은 창에서 `$env:PGCLIENTENCODING = 'UTF8'`을 실행한 뒤 다시 실행(3.6절). `ON_ERROR_STOP=1`과 한 트랜잭션 파일이면 아무것도 바뀌지 않음 |
 | `등록된 재직 사원만 가입할 수 있습니다.` | 미등록 번호 또는 퇴사자 | 사원 정보와 재직 상태 확인. 앞자리 0이 빠졌는지 확인 |
 | SQLSTATE 23505 `user_accounts_employee_id_key` | 이미 가입한 사원 | 비밀번호를 잊었다면 8장 |
 | `관리자 ID가 사원 번호와 같습니다.` / `사원 번호가 관리자 ID와 같습니다.` | 로그인 칸 하나에서 구분할 수 없음 | 다른 관리자 ID 사용 |
