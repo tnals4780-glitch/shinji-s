@@ -47,28 +47,59 @@
 ### 2.1 준비물 (인터넷이 되는 PC에서)
 
 1. PostgreSQL 설치 파일을 받습니다. Windows 서버는 PostgreSQL 공식 사이트에서 안내하는 Windows 설치 파일(16 이상 필요. 2.2의 마지막 `GRANT … WITH INHERIT FALSE, SET TRUE` 문법)을 받습니다. 시험 기록이 남은 것은 PostgreSQL 19입니다(004 무렵 17.12에서도 했다고 적혀 있으나 지금은 17 실행 파일이 없어 다시 확인하지 못함).
-2. Python 3.12 이상 설치 파일을 받습니다.
-3. 저장소 최상위 폴더에서 Python 패키지를 내려받아 둡니다. 서버와 같은 운영체제와 Python 버전에서 실행하세요.
+2. Python 설치 파일을 받습니다. 이 문서의 DB 도구는 3.12 이상, 백엔드 `back-end/start.py`는 3.10 이상, AI 안내(`ai/README.md`)는 3.11~3.14를 적고 있으므로 **3.12~3.14** 중 하나를 고르세요. 서버에 설치할 것과 **같은 버전(예: 3.12.x면 3.12)** 이어야 합니다(3번).
+3. Python 패키지를 내려받아 둡니다. **패키지(package)** 는 프로그램이 쓰는 추가 Python 부품이고, **wheel(`.whl`)** 은 바로 설치할 수 있게 묶인 패키지 파일입니다. 서버는 처음 켤 때 백엔드와 AI 패키지도 설치하므로 **세 목록을 모두** 받습니다.
+
+   | 목록 파일 | 누가 쓰나 | 담당 |
+   | --- | --- | --- |
+   | `database\requirements.txt` | 이 문서의 DB 도구(`migrate`, 사원 디렉터리 CLI 등, 3·4장) | DB |
+   | `back-end\requirements.txt` | 앱 서버(`back-end/start.py`가 처음 켤 때 설치) | 다른 팀원 담당 |
+   | `ai\requirements.txt` | AI 기능(`back-end/start.py`가 함께 설치) | 다른 팀원 담당 |
+
+   2026-12-28 `origin/develop`(`c64a7d8`) 기준 목록 안의 패키지: DB는 `psycopg[binary]`, `argon2-cffi`. 백엔드는 `fastapi`, `uvicorn`, `argon2-cffi`, `psycopg[binary,pool]`, `python-multipart`, `pypdfium2`, `pdfplumber`. AI는 `httpx`, `pydantic`, `pdfplumber`. 목록은 바뀔 수 있으니 받기 직전에 서버에 옮길 저장소의 파일을 그대로 씁니다.
+
+   **서버와 같은 운영체제(예: Windows 64비트)와 같은 Python 버전**의 PC에서, 서버에 옮길 저장소의 최상위 폴더에서 실행하세요. 운영체제나 Python 버전이 다르면 서버에 맞지 않는 파일을 받습니다. 세 목록을 **한 번에** 넘겨야 서로 맞는 버전으로 고릅니다. 목록에 없는 숨은 의존 패키지(**전이 의존성**: 패키지가 다시 필요로 하는 패키지, 예: `cffi`, `pydantic-core`)도 함께 받아집니다.
 
    ```powershell
-   python -m pip download -r database\requirements.txt -d wheelhouse
+   python -m pip download -r database\requirements.txt -r back-end\requirements.txt -r ai\requirements.txt -d wheelhouse
    ```
 
-   예상 결과: `wheelhouse` 폴더에 `psycopg`, `psycopg_binary`, `argon2_cffi` 등의 `.whl` 파일이 생깁니다.
+   예상 결과: 마지막에 `Successfully downloaded …`가 나오고 `wheelhouse` 폴더에 `psycopg`, `psycopg_binary`, `argon2_cffi`, `fastapi`, `uvicorn`, `pypdfium2`, `pdfplumber`, `httpx`, `pydantic` 등의 `.whl` 파일이 생깁니다. **미검증**: 이 PC에서는 설치·내려받기를 하지 않아 명령 문법만 확인했습니다. 받은 파일 중 이름이 `.tar.gz`로 끝나는 것(소스 묶음)이 있으면 서버에서 따로 빌드 도구가 필요할 수 있습니다(확인 필요).
+
+4. `wheelhouse` 폴더를 저장소와 함께 USB 등으로 서버에 옮깁니다.
+5. AI 쪽 준비물(다른 팀원 담당, 확인 필요): `ai/README.md`는 **Ollama**(로컬 LLM 실행 프로그램)와 모델 `qwen3.5:9b`, `qwen3-embedding:0.6b`(합쳐 약 6.6GB)가 필요하고 앱은 모델을 자동으로 받지 않는다고 적고 있습니다. 같은 문서의 준비 스크립트(`ai/scripts/setup.ps1`)는 Python이나 Ollama가 없으면 WinGet(인터넷 필요)으로 설치하고 패키지도 인터넷에서 받습니다. 인터넷 없는 서버로 Ollama 설치 파일과 모델을 옮기는 방법은 이 문서에서 확인하지 않았습니다(**확인 필요**, AI 담당).
 
 ### 2.2 서버에 설치
 
 1. PostgreSQL을 설치합니다. 접속은 서버 자신(`127.0.0.1`)이나 사내망에서만 받게 하세요.
-2. 저장소 최상위 폴더에서 가상 환경을 만들고, 내려받은 패키지를 인터넷 없이 설치합니다.
+2. 2.1에서 고른 것과 같은 버전의 Python을 설치합니다.
+3. DB 도구용: 저장소 최상위 폴더에서 **가상 환경**(이 폴더 전용 Python 패키지 공간)을 만들고, 옮겨 온 `wheelhouse`에서 인터넷 없이 설치합니다. `--no-index`는 인터넷(PyPI) 대신 `--find-links` 폴더만 보라는 뜻입니다.
 
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\python.exe -m pip install --no-index --find-links wheelhouse -r database\requirements.txt
    ```
 
-   예상 결과: `Successfully installed ...`
+   예상 결과: `Successfully installed ...`. `No matching distribution found for …`가 나오면 그 패키지가 `wheelhouse`에 없거나 운영체제·Python 버전이 다른 PC에서 받은 것입니다. 2.1의 3번을 서버와 같은 환경에서 다시 합니다.
 
-3. PostgreSQL 관리자(DBA)가 DB와 역할을 만듭니다. **역할(role)** 은 PostgreSQL의 사용자 또는 권한 묶음입니다. 비밀번호는 예시이므로 반드시 바꾸고 파일에 적지 마세요.
+4. 앱 서버용(백엔드·AI, 다른 팀원 담당): 같은 `wheelhouse`로 백엔드와 AI 패키지를 설치할 수 있습니다. 명령 형식은 다음과 같습니다.
+
+   ```powershell
+   <가상 환경의 python.exe> -m pip install --no-index --find-links <wheelhouse 폴더> -r back-end\requirements.txt -r ai\requirements.txt
+   ```
+
+   **지금 백엔드의 한계(2026-12-28 `origin/develop` `c64a7d8` 기준, 확인 필요):** `python back-end/start.py`는 처음 켤 때(또는 두 목록 내용이 바뀌었을 때) 자료 폴더(`WISYNC_DATA_DIR`, 기본 `%USERPROFILE%\WI-Sync`)에 가상 환경 `venv`를 새로 만들고, `back-end\requirements.txt`와 `ai\requirements.txt`를 `pip install`로 설치합니다(`back-end/start.py` 27~39줄). 이 명령에는 `--no-index`나 `--find-links`가 없어 **인터넷(PyPI)에서 받으려고 합니다.** 그래서 인터넷 없는 서버에서는 위 4번처럼 미리 설치해 두어도 `start.py`가 자기 가상 환경에 다시 설치하려다 실패하고 `준비하지 못했어요. 인터넷 연결을 확인하고 다시 켜 주세요.`로 멈춥니다(52~54줄). `database\requirements.txt`는 `start.py`가 설치하지 않습니다(백엔드 목록에 같은 `psycopg`, `argon2-cffi`가 들어 있음).
+
+   - **백엔드 담당과 맞출 일(다른 팀원 담당, 확인 필요):** `start.py`가 미리 받은 폴더(예: 환경 변수나 `.env`로 받은 `wheelhouse` 경로)가 있으면 `--no-index --find-links <폴더>`를 붙여 설치하도록 바꾸는 것. 바뀌기 전까지는 인터넷 없는 서버에서 `start.py`로 처음 켜는 절차가 확정되지 않았습니다.
+   - 임시 방법 후보(**미검증**, 백엔드 담당 확인 필요): pip는 `PIP_NO_INDEX`, `PIP_FIND_LINKS` 환경 변수를 `--no-index`, `--find-links`와 같은 뜻으로 읽고, `start.py`는 환경 변수를 그대로 pip에 넘깁니다. 그래서 `start.py`를 켜는 창에서 아래처럼 두 값을 정하면 `wheelhouse`에서 설치될 것으로 보입니다. 이 PC에서는 pip가 두 값을 읽어 인터넷 대신 지정한 폴더만 보는 것까지만 확인했고(빈 폴더를 넣은 `pip install --dry-run`이 `Looking in links: <그 폴더>`를 출력하고 패키지를 찾지 못해 끝남. 실제 설치 없음), `start.py`로 처음 켜는 전체 과정은 시험하지 않았습니다.
+
+     ```powershell
+     $env:PIP_NO_INDEX = '1'
+     $env:PIP_FIND_LINKS = 'D:\wisync\wheelhouse'
+     python back-end\start.py
+     ```
+
+5. PostgreSQL 관리자(DBA)가 DB와 역할을 만듭니다. **역할(role)** 은 PostgreSQL의 사용자 또는 권한 묶음입니다. 비밀번호는 예시이므로 반드시 바꾸고 파일에 적지 마세요.
 
    ```sql
    CREATE ROLE wisync_owner LOGIN PASSWORD '<스키마 소유자 비밀번호>';
@@ -352,7 +383,7 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
    - 004가 남아 있을 때 003 되돌리기 차단, 다른 스키마의 FK가 있으면 004 되돌리기가 아무것도 바꾸지 않고 멈춤(참조하는 표 이름 안내), 004 되돌리기(003 구조와 일치), 003 되돌리기, 003이 없으면 003 되돌리기 차단, 재적용(003~007)
    - 사원 번호 가입, 미등록·이미 가입·퇴사자 차단, 앞자리 0 보존
    - 퇴사자 계정 정지 해제 차단, 재직자·관리자 ID 정지 해제 허용
-   - 세 종류 콘텐츠 저장과 삭제, 007 칼럼·승인 내용·검토 기록 저장과 차단(게시본 둘, 장면 시각, 검토 동작 값, 기록을 남긴 계정 삭제), 지금 백엔드처럼 `manual_revision` 없이 생성·새 게시본 먼저 게시하는 순서
+   - 세 종류 콘텐츠 저장과 삭제, 007 칼럼·승인 내용·검토 기록 저장과 차단(게시본 둘, 장면 시각, 검토 동작 값, 기록을 남긴 계정 삭제), `manual_revision`을 빼고 생성하면 기본값 0(지금 백엔드는 값을 넣음)·새 게시본 먼저 게시하는 순서
    - 권한(앱·운영자 역할도 퇴사자 계정 재활성화 차단, 앱 역할은 검토 기록 수정·승인본 삭제 불가)
    - (`check_postgres_010`) 001~009 적용, 임베딩 행이 있으면 010이 멈추고 구조·적용 기록·행 그대로(줄 수 안내), 비면 010 적용(`step_embeddings`만 없어지고 `video_watches`와 그 행은 그대로, 나머지 구조 = 009 구조에서 한 표만 뺀 것, 두 번 실행해도 같음), 010 파일이 없는 코드의 `migrate`가 멈춤, 앱 역할을 010 뒤에 만들고 `grants/app.sql` 두 번(임베딩 블록 건너뜀, `video_watches` 권한 = 008), 앱 역할로 가입(미등록·이미 가입 차단, 앞자리 0)·콘텐츠 저장·퀴즈 읽기·채점, 백엔드(`9ccbbaa`)의 시청 SQL(열기 두 번에 한 줄, 위치 저장, 끝까지 안 본 요청 거절, 끝까지 본 때, 본 목록), 매뉴얼 삭제 CASCADE(시청 기록 포함), 010 되돌리기 머리 검사(011이 남음, 표가 이미 있음), 010이 남아 있으면 009 되돌리기 차단, 010 되돌리기 뒤 009 구조와 같음(칼럼 순서·자료형·NOT NULL·표 권한까지, 앱 권한 = 009), 되돌린 표에 앱 역할로 저장·덮어쓰기·삭제 거부·CHECK·FK, 행이 있으면 다시 적용 때도 멈춤, 재적용, 010 → 009 → 008 되돌리기(007 구조와 같음)와 다시 적용, 옛 010(`010_drop_watches_and_embeddings.sql`) 기록이 있는 DB에서 `migrate`가 멈춤
    - (`check_postgres_009`) 스키마 소유자로 CLI `migrate`(있는 번호 모두 적용 → 009 다음 번호 되돌리기, 표 소유자 확인), PK·FK·인덱스(PK 하나), 앱 역할을 나중에 만들고 `grants/app.sql` 다시 실행했을 때 권한(009 전 DB에서는 건너뜀), AI 코드의 저장(`ON CONFLICT … DO UPDATE`)·조회(`manual_id = ANY(…) AND model_digest = …`) SQL을 앱 로그인 역할로 실행, 1024개 float32 값 손실 없음, 덮어쓰기, 앱 역할의 DELETE 거부, 제약 위반 거부(원소 0개·4097개, 2차원, NULL·NaN·무한대, 모두 0·-0.0, 첫 번호가 1 아님, 해시·지문 모양, step_no 0, 없는 매뉴얼), 앱 역할의 번호 수정·TRUNCATE 거부, 009가 남아 있을 때 008 되돌리기 차단, 행이 있으면 009 되돌리기 차단, 1천·1만 줄 읽기 시간 측정, 매뉴얼 삭제 때 함께 삭제, 009 되돌리기(008 구조와 일치), 008 되돌리기, CLI 재적용(첫 적용 구조와 같음)과 다시 009까지 되돌린 구조
@@ -439,19 +470,24 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 2. 11장대로 백업하고 지울지 **별도 승인**을 받습니다. 임베딩은 AI가 다시 계산하는 값이라 옮기지 않아도 됩니다.
 3. 승인 뒤 `DELETE FROM wisync.step_embeddings;`(예상 결과: `DELETE <줄 수>`)를 실행하고, 3.1의 3번(`migrate`)을 다시 하거나 서버를 다시 켭니다. 예상 결과: `처리 완료`.
 
-**모두 같은 날 받기(팀원 공지).** 010을 적용한 DB를 010 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). 백엔드의 내장 DB(`%USERPROFILE%\WI-Sync`)는 한 PC의 모든 작업 폴더가 같이 쓰므로, 한 사람이 010이 든 코드로 한 번 켜면 그 PC의 010이 없는 다른 브랜치·작업 폴더는 모두 켜지지 않습니다. 그래서 010은 develop에 넣고 모든 팀원이 같은 날 develop을 받습니다. 이미 멈췄다면 010이 든 develop을 받아 켜면 됩니다.
+**모두 같은 날 받기(팀원 공지).** 010을 적용한 DB를 010 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). 백엔드의 내장 DB(`%USERPROFILE%\WI-Sync`)는 한 PC의 모든 작업 폴더가 같이 쓰므로, 한 사람이 010이 든 코드로 한 번 켜면 그 PC의 010이 없는 다른 브랜치·작업 폴더는 모두 켜지지 않습니다. 그래서 010은 develop에 넣었고(2026-12-28 PR #61, 커밋 `c66f592`. QA에도 PR #67로 들어감) 모든 팀원이 develop을 받습니다. 이미 멈췄다면 010이 든 develop을 받아 켜면 됩니다.
 
-**옛 010이 적용된 DB.** 2026-12-28 DB 브랜치에 잠시 있던 옛 010(`010_drop_watches_and_embeddings.sql`, 커밋 `d31f5b7`, develop에는 들어가지 않음)은 `video_watches`도 지웠습니다. 그 커밋으로 서버를 켠 DB가 있으면 지금 코드(새 010)나 develop으로 켤 때 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). DB 담당이 시험한 임시 DB는 모두 지웠고, 팀원 DB에 적용됐는지는 **확인 필요**입니다. 확인과 복구(스키마 소유자, 백업 뒤):
+**옛 010이 적용된 DB.** 2026-12-28 DB 브랜치에 잠시 있던 옛 010(`010_drop_watches_and_embeddings.sql`, 커밋 `d31f5b7`)은 `video_watches`도 지웠습니다. 이 커밋은 새 010 커밋(`c66f592`)과 함께 PR #61로 develop에 들어가 develop의 커밋 기록에는 남아 있습니다. 하지만 병합 결과(`b2ddc38`)와 그 뒤의 develop에는 옛 010 파일이 없고 새 010만 있습니다. 그 커밋으로 서버를 켠 DB가 있으면 지금 코드(새 010)나 develop으로 켤 때 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). DB 담당이 시험한 임시 DB는 모두 지웠고, 팀원 DB에 적용됐는지는 **확인 필요**입니다. 확인과 복구(스키마 소유자, 백업 뒤):
 
 1. `SELECT name FROM wisync.schema_migrations WHERE name LIKE '010%';` → `010_drop_watches_and_embeddings.sql`이 나오면 해당합니다.
-2. 옛 010의 되돌리기 파일로 두 표를 다시 만들고 옛 기록을 지웁니다(파일은 git 기록에 있음).
+2. 옛 010의 되돌리기 파일로 두 표를 다시 만들고 옛 기록을 지웁니다(파일은 git 기록에 있음). 저장소 최상위 폴더의 PowerShell에서 실행합니다.
 
    ```powershell
-   git show d31f5b7:database/rollback/postgresql_010_down.sql > $env:TEMP\old_010_down.sql
+   cmd /c "git show d31f5b7:database/rollback/postgresql_010_down.sql > %TEMP%\old_010_down.sql"
+   $env:PGCLIENTENCODING = 'UTF8'
    psql -v ON_ERROR_STOP=1 -d wisync -U wisync_owner -f $env:TEMP\old_010_down.sql
    ```
 
-   예상 결과: `BEGIN` … `CREATE TABLE` 두 번, `CREATE INDEX`, `DO`, `DELETE 1`, `COMMIT`. 다시 만든 `video_watches`는 비어 있습니다(옛 010 때 비어 있었음).
+   - 첫 줄은 git이 내보낸 글자를 **그대로**(UTF-8, BOM 없음) 파일에 씁니다. `cmd /c`(Windows 기본 명령 창)의 `>`는 바이트를 바꾸지 않기 때문입니다. 예상 결과: 아무것도 나오지 않음. 파일 크기 4,292바이트(`(Get-Item $env:TEMP\old_010_down.sql).Length`). 임시 폴더 경로에 띄어쓰기가 있으면(사용자 이름에 띄어쓰기) `%TEMP%`와 `$env:TEMP` 대신 띄어쓰기 없는 폴더(예: 미리 만든 `C:\wi_tmp`)를 두 줄 모두에 씁니다.
+   - PowerShell에서 `git show … > 파일`을 바로 쓰지 마세요. Windows PowerShell 5.1(Windows에 기본으로 든 PowerShell)의 `>`는 **UTF-16**(한 글자를 2바이트로 쓰는 방식, 파일 앞에 `FF FE`)으로 바꿔 저장하고, psql은 이 파일을 읽지 못해 `ERROR:  invalid byte sequence for encoding "UTF8": 0xff`로 멈춥니다(아무것도 바뀌지 않음, 임시 DB에서 확인). PowerShell 7에서는 같은 명령이 그대로 저장되지만, 두 판 모두에서 같게 동작하도록 `cmd /c`를 씁니다.
+   - 둘째 줄은 psql에 "파일이 UTF-8"이라고 알립니다. 이 파일에는 한글 오류 문구가 있어, Windows의 글자 설정이 한국어(코드 페이지 949)인 PC에서는 이 줄이 없으면 `ERROR:  character with byte sequence 0xec 0x9d in encoding "UHC" has no equivalent in encoding "UTF8"`로 멈춥니다(임시 DB에서 `PGCLIENTENCODING=UHC`로 흉내 내 확인). 이 설정은 이 PowerShell 창을 닫으면 사라집니다.
+
+   예상 결과: `BEGIN`, `pg_advisory_xact_lock` 표(빈 값, `(1개 행)`), `DO`, `CREATE TABLE`, `CREATE INDEX`, `CREATE TABLE`, `DO`, `DELETE 1`, `COMMIT`. 다시 만든 `video_watches`는 비어 있습니다(옛 010 때 비어 있었음).
 3. 지금 코드로 서버를 켭니다. 새 010이 적용되고 `store.prepare`가 통과합니다(임시 DB에서 확인).
 
 ### 3.7 공유·운영 DB에 반영하는 순서 (한 번에 한 버전)
@@ -837,7 +873,7 @@ VALUES (1, 4, 2, '수정', 2, '가짜 단계', '설명', '옛 값', '새 값'),
 | 칼럼 | 뜻 | 누가 언제 바꾸나 |
 | --- | --- | --- |
 | `account_id`, `content_id` | 누가(계정), 어느 영상(`content_videos`) | 처음 열 때만 넣음. 앱 역할은 바꿀 수 없음 |
-| `opened_at` | 처음 연 때 | 처음 열 때만. 앱 역할은 바꿀 수 없음(백엔드는 "연 지 얼마 안 됐는데 끝까지 봤다"는 요청을 거르는 데 씀) |
+| `opened_at` | 처음 연 때 | 처음 열 때만(넣을 때 기본값 지금). 앱 역할은 바꿀 수 없음. 지금 백엔드는 끝까지 봤는지 판단할 때 이 값을 쓰지 않음(아래 "끝까지 봤다고 인정하는 조건") |
 | `position_seconds` | 이어 볼 위치(마지막으로 보던 곳, 초). 다시 열면 화면이 여기부터 틂 | 보는 동안(화면이 재생할 때, 5초마다, 창을 닫을 때 보냄). 끝까지 보면 0 |
 | `seen_seconds` | 본 곳의 끝(초). 처음 볼 때 이보다 뒤로 건너뛰지 못함 | 보는 동안. 백엔드가 줄어들지 않게 계산해 저장 |
 | `watched_at` | 끝까지 본 때. 이 값이 있어야 퀴즈를 풂 | 끝까지 봤을 때 한 번(`coalesce`로 처음 값 유지) |
@@ -873,6 +909,13 @@ WHERE w.account_id=%s AND w.watched_at IS NOT NULL;
 ```
 
 예상 결과: 1)은 처음에 `INSERT 0 1`, 다시 열면 `INSERT 0 0`. 2)는 `UPDATE 1`. 3)은 끝까지 보지 않았으면 `UPDATE 0`(백엔드가 "영상을 끝까지 본 뒤에 퀴즈를 풀 수 있어요."로 거절), 보았으면 `UPDATE 1`. 4)는 끝까지 본 생성 번호 목록. `check_postgres_010`이 이 SQL을 그대로 복사해 010 적용 뒤 DB에서 앱 역할로 시험합니다.
+
+**끝까지 봤다고 인정하는 조건(2026-12-28 고침, 기준 origin/QA `45a32d8` = origin/develop과 같은 `back-end/courses.py`, 다른 팀원 담당).** 백엔드는 `opened_at`(처음 연 때)이 아니라 **`seen_seconds`(본 곳의 끝)** 로 판단합니다.
+
+1. 보는 동안(`position`, 393~412줄): 아직 끝까지 본 적이 없으면, 저장할 위치를 "이번에 보기 시작한 곳 + 그 뒤 실제로 흐른 시간 × 2(가장 빠른 재생 속도 `FASTEST`, 365줄) + 2초"까지로 줄입니다(`reachable`, 378줄, 408줄). 시간은 DB가 아니라 서버 메모리에서 재고, 위치 소식이 60초(`GAP`, 366줄) 넘게 없으면 그 사이는 본 것으로 치지 않습니다. 서버를 다시 켜면 저장된 `seen_seconds`부터 다시 잽니다. `seen_seconds`는 줄어들지 않습니다.
+2. 끝까지 봤을 때(`watched`, 416~429줄): `seen_seconds`가 영상 길이의 95% − 2초 이상일 때만 `watched_at`을 적습니다(위 3번 SQL). 그래서 영상을 열자마자 "끝까지 봤다"고 보내도 `seen_seconds`가 모자라 `UPDATE 0`이 되고 거절됩니다.
+
+예전 설명("`opened_at`으로 연 지 얼마 안 된 요청을 거름")은 지금 코드와 다릅니다. `opened_at`은 지금 기록으로만 남습니다(`back-end/tables.sql`이 예전 값을 옮길 때 이른 쪽을 남기는 데에만 씀).
 
 **예전 값 옮기기(끝남)**: 백엔드 `tables.sql`(`9ccbbaa`, 33~55줄)은 켤 때 `wisync_server.video_views`가 남아 있으면 한 묶음으로 `video_watches`에 옮기고 예전 표를 지웁니다. 영상을 찾을 수 없는 기록이 있으면 `영상이 없는 생성의 시청 기록이 N줄 있어 아무것도 옮기지 않았습니다.`로 멈추고 아무것도 옮기거나 지우지 않습니다. 이미 같은 사람·영상 줄이 있으면 처음 연 때와 끝까지 본 때는 이른 쪽, 본 곳의 끝은 큰 쪽을 남기고, 끝까지 본 기록의 본 곳의 끝은 영상 길이로 채웁니다(예전 표에는 위치가 없음). 예전 표가 없으면 아무것도 하지 않습니다. 2026-12-28 임시 PostgreSQL 19에서 예전 백엔드(`f2dc585`)로 만든 `video_views`에 가짜 기록을 넣고 010이 든 코드로 켜 보니, 기록이 `video_watches`로 옮겨지고(본 곳의 끝 = 영상 길이, 끝까지 본 때 그대로) `video_views`가 지워졌습니다.
 
@@ -962,7 +1005,32 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
    New-Item -ItemType Directory E:\backup\20261224
    ```
 
-3. DB 전체를 백업합니다. 스키마 소유자로 실행합니다. `-n`(스키마 고르기)을 **붙이지 않습니다.**
+3. 백업 직전 원본의 **행 수**(표에 든 줄 수)를 파일로 적어 둡니다. 복구한 뒤 같은지 비교합니다(11.2의 5번). 표가 있어도 안이 비어 있는 복구를 잡아내려는 것입니다. 1번에서 앱을 멈췄으므로 이 수와 백업 내용은 같아야 합니다. 스키마 소유자로 실행합니다.
+
+   | 표 | 무엇 | 담당 |
+   | --- | --- | --- |
+   | `wisync.manuals` | 매뉴얼(올린 PDF) | DB |
+   | `wisync_server.manual_work` | 매뉴얼별 작업 정보(분석 방식 `mode`, 나눈 부분 `sections`, 삭제 표시 `deleted_at`) | 백엔드(`back-end/tables.sql`), 다른 팀원 담당 |
+   | `wisync.video_watches` | 영상 시청 기록과 이어 볼 위치(008) | DB(백엔드가 씀) |
+
+   ```powershell
+   psql -X -At -h 127.0.0.1 -p 5432 -U wisync_owner -d wisync -o E:\backup\20261224\row_counts.txt -c "SELECT 'wisync.manuals', count(*) FROM wisync.manuals UNION ALL SELECT 'wisync_server.manual_work', count(*) FROM wisync_server.manual_work UNION ALL SELECT 'wisync.video_watches', count(*) FROM wisync.video_watches"
+   Get-Content E:\backup\20261224\row_counts.txt
+   ```
+
+   예상 결과(숫자는 DB마다 다름): 세 줄이 `표 이름|행 수` 모양으로 나옵니다.
+
+   ```text
+   wisync.manuals|3
+   wisync_server.manual_work|3
+   wisync.video_watches|5
+   ```
+
+   - `relation "wisync_server.manual_work" does not exist`: 백엔드를 한 번도 켜지 않은 DB입니다. 명령에서 `UNION ALL SELECT 'wisync_server.manual_work', … manual_work` 부분을 빼고 다시 실행하고, 11.2의 5번에서도 같은 명령(뺀 것)을 씁니다. `wisync.video_watches`가 없다는 오류면 008 전 DB이니 같은 방법으로 그 부분을 뺍니다.
+   - `permission denied`: PostgreSQL 관리자(`postgres`)로 같은 명령을 실행합니다.
+   - 0인 줄이 있어도 원본이 실제로 비어 있으면 정상입니다. 복구 뒤 같은 0이 나오면 됩니다.
+
+4. DB 전체를 백업합니다. 스키마 소유자로 실행합니다. `-n`(스키마 고르기)을 **붙이지 않습니다.**
 
    ```powershell
    pg_dump -Fc -h 127.0.0.1 -p 5432 -U wisync_owner -d wisync -f E:\backup\20261224\wisync.dump
@@ -970,7 +1038,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
    예상 결과: 아무것도 출력하지 않고 끝나며 `wisync.dump` 파일이 생깁니다. `permission denied`가 나오면 스키마 소유자가 읽을 수 없는 객체가 있는 것이니 PostgreSQL 관리자(`postgres`)로 같은 명령을 실행합니다.
 
-4. 백업에 두 스키마가 모두 들어갔는지 확인합니다.
+5. 백업에 두 스키마가 모두 들어갔는지 확인합니다.
 
    ```powershell
    pg_restore -l E:\backup\20261224\wisync.dump | Select-String 'TABLE DATA'
@@ -978,7 +1046,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
    예상 결과: `TABLE DATA wisync schema_migrations`, `TABLE DATA wisync video_watches`, `TABLE DATA wisync_server manual_work` 같은 줄이 나옵니다. 백엔드를 한 번도 켜지 않은 DB에는 `wisync_server` 줄이 없습니다.
 
-5. 역할 정보를 비밀번호 없이 백업합니다. PostgreSQL 관리자로 실행합니다(역할 정보를 읽으려면 관리자 권한이 필요).
+6. 역할 정보를 비밀번호 없이 백업합니다. PostgreSQL 관리자로 실행합니다(역할 정보를 읽으려면 관리자 권한이 필요).
 
    ```powershell
    pg_dumpall -h 127.0.0.1 -p 5432 -U postgres --roles-only --no-role-passwords -f E:\backup\20261224\roles.sql
@@ -986,7 +1054,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
    예상 결과: `roles.sql`에 `CREATE ROLE wisync_owner;`, `GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE, SET TRUE …` 같은 줄이 있고 `PASSWORD`는 없습니다. 이 PC의 다른 역할도 함께 들어갑니다.
 
-6. 콘텐츠 폴더를 복사합니다. 원본은 `WISYNC_CONTENT_DIR`입니다(비어 있으면 백엔드는 자료 폴더의 `files`, 기본 `%USERPROFILE%\WI-Sync\files`를 씁니다. 다른 팀원 담당, 확인 필요).
+7. 콘텐츠 폴더를 복사합니다. 원본은 `WISYNC_CONTENT_DIR`입니다(비어 있으면 백엔드는 자료 폴더의 `files`, 기본 `%USERPROFILE%\WI-Sync\files`를 씁니다. 다른 팀원 담당, 확인 필요).
 
    ```powershell
    robocopy $env:WISYNC_CONTENT_DIR E:\backup\20261224\content /E /COPY:DAT /R:1 /W:1
@@ -994,7 +1062,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
    예상 결과: 마지막 요약의 `실패`(Failed)가 0이고 결과 코드(`$LASTEXITCODE`)가 0~7입니다(8 이상이면 실패).
 
-7. 앱을 다시 시작합니다. 백업 폴더는 권한이 제한된 별도 저장 장치에 둡니다. `roles.sql`에는 비밀번호가 없지만 역할 이름이 있으므로 함께 보호합니다.
+8. 앱을 다시 시작합니다. 백업 폴더는 권한이 제한된 별도 저장 장치에 둡니다. `roles.sql`에는 비밀번호가 없지만 역할 이름이 있으므로 함께 보호합니다.
 
 ### 11.2 복구 (새 DB에)
 
@@ -1010,7 +1078,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
    예상 결과: `CREATE ROLE`, `ALTER ROLE`, `GRANT ROLE` 여러 줄. `role "postgres" already exists`처럼 이미 있는 역할의 오류는 무시해도 됩니다. `\password`는 새 비밀번호를 두 번 묻습니다. 로그인하는 역할(`wisync_owner`, `wisync_app`, `wisync_operator`)마다 하고, 비밀번호는 비밀번호 파일이나 앱 서버의 환경 변수에만 넣습니다.
 
-3. 새 DB를 만들고 접속 권한을 줍니다(2.2의 3번과 같음).
+3. 새 DB를 만들고 접속 권한을 줍니다(2.2의 5번과 같음).
 
    ```sql
    CREATE DATABASE wisync_restore OWNER wisync_owner;
@@ -1036,6 +1104,22 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
    예상 결과: 백업 시점의 마이그레이션 목록(3.1의 5번), `wisync`와 `wisync_server`의 표 수가 백업한 DB와 같습니다.
 
+   표 수만 같으면 표 안이 비어 있어도 알 수 없으므로 **행 수도 비교합니다.** 11.1의 3번과 같은 명령을 `-d wisync_restore`로 실행해 다른 파일에 적고, 백업 때 적은 파일과 비교합니다. 11.1의 3번에서 뺀 표가 있으면 여기서도 똑같이 뺍니다.
+
+   ```powershell
+   psql -X -At -h 127.0.0.1 -p 5432 -U wisync_owner -d wisync_restore -o E:\backup\20261224\row_counts_restore.txt -c "SELECT 'wisync.manuals', count(*) FROM wisync.manuals UNION ALL SELECT 'wisync_server.manual_work', count(*) FROM wisync_server.manual_work UNION ALL SELECT 'wisync.video_watches', count(*) FROM wisync.video_watches"
+   Get-Content E:\backup\20261224\row_counts_restore.txt
+   Compare-Object (Get-Content E:\backup\20261224\row_counts.txt) (Get-Content E:\backup\20261224\row_counts_restore.txt)
+   ```
+
+   예상 결과: `Get-Content`가 백업 때와 같은 세 줄(예: `wisync.manuals|3`, `wisync_server.manual_work|3`, `wisync.video_watches|5`)을 보여 주고, `Compare-Object`는 **아무것도 출력하지 않습니다**(두 파일이 같음).
+
+   다르면(`Compare-Object`가 `=>`, `<=`가 붙은 줄을 출력하면. `<=`는 백업 때 값, `=>`는 복원한 값):
+   1. **6번(넘기기)으로 가지 마세요.** 지금 쓰는 `wisync` DB는 아직 그대로이므로 앱은 원래 DB로 다시 켤 수 있습니다.
+   2. 원인을 확인합니다. 백업 때 앱을 멈추지 않았는지(11.1의 1번), 다른 날짜의 `wisync.dump`를 복원했는지, 4번에서 오류가 났는데 넘어갔는지 봅니다. `wisync_server.manual_work`만 다르면 백엔드 표이므로 백엔드 담당과도 확인합니다(다른 팀원 담당).
+   3. 새 DB를 지우고(`DROP DATABASE wisync_restore;`, PostgreSQL 관리자) 3번부터 다시 합니다. 이 DB는 방금 만든 복원용이라 지워도 원본에 영향이 없습니다.
+   4. 다시 해도 다르면 복구를 멈추고, 두 파일(`row_counts.txt`, `row_counts_restore.txt`)과 함께 DB 담당에게 알립니다.
+
 6. 새 DB로 넘깁니다. PostgreSQL 관리자로, 두 DB에 아무도 접속하지 않은 상태에서 이름을 바꿉니다. 앱의 접속 설정(`dbname=wisync`)은 그대로 둡니다.
 
    ```sql
@@ -1057,12 +1141,16 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 
 2026-12-24 임시 PostgreSQL 19 두 대에서 이 절차를 시험했습니다(`origin/develop`의 `back-end/tables.sql`로 만든 `wisync_server` 표와 가짜 데이터): 예전 `-n wisync` 백업에는 `wisync_server` 표가 없음, 새 백업을 같은 서버의 새 DB와 역할 파일을 실행한 새 서버에 각각 복원해 표 목록·행 수·행 내용·제약·FK 대상 스키마(`wisync`)·권한·마이그레이션 기록이 원본과 같음, 새 서버의 `wisync_app`으로 두 스키마를 읽음, DB 이름 바꿔 넘기기. `robocopy`는 가짜 파일로만 해 봤습니다. PostgreSQL 17은 이 PC에 없어 **미검증**입니다.
 
+2026-12-28 행 수 비교(11.1의 3번, 11.2의 5번)를 임시 PostgreSQL 19(저장소 밖, `127.0.0.1`, trust)에서 이 문서의 명령 그대로 시험했습니다(001~010과 `back-end/tables.sql`, 가짜 데이터: 매뉴얼 3, `manual_work` 3, 시청 기록 5). `pg_dump` → 새 DB에 `pg_restore` 뒤 두 파일이 같아 `Compare-Object` 출력 없음. 표만 복원하고 행은 빈 DB(`pg_restore --schema-only`)는 5번의 표 수가 원본과 같았지만(`wisync|23`, `wisync_server|3`) 행 수 비교에서 여섯 줄(`=>` 0, `<=` 원본 값)이 나와 잡아냈습니다. `wisync_server` 스키마가 없는 DB에서는 `relation "wisync_server.manual_work" does not exist`가 나오고, 그 부분을 뺀 명령은 두 줄을 출력했습니다.
+
 ## 12. 오류 해결
 
 | 증상 | 원인 | 해결 |
 | --- | --- | --- |
 | `DATABASE_URL 환경변수를 설정하세요.` | 접속 변수 없음 | 2.3장대로 설정 |
 | `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.` | 적용한 SQL 파일이 바뀜(줄바꿈 변환 포함), DB보다 오래된 코드로 켬(예: 010을 적용한 DB를 010 파일이 없는 브랜치로 켬), 또는 옛 010(`010_drop_watches_and_embeddings.sql`, `d31f5b7`)이 적용된 DB | 파일을 저장소 원본으로 되돌림(`database/.gitattributes`가 SQL 줄바꿈 변환을 막음). 오래된 코드면 develop을 받아 켬. **옛 010이 적용된 DB면 3.6절의 복구 순서**(`SELECT name FROM wisync.schema_migrations WHERE name LIKE '010%'`로 확인) |
+| psql `-f`에서 `ERROR:  invalid byte sequence for encoding "UTF8": 0xff` | Windows PowerShell 5.1의 `>`(예: `git show … > 파일`)로 저장해 SQL 파일이 UTF-16이 됨 | `cmd /c "git show <커밋>:<경로> > <파일>"`로 다시 저장(3.6절). 아무것도 바뀌지 않았으므로 그대로 다시 실행 |
+| psql `-f`에서 `ERROR:  character with byte sequence … in encoding "UHC" has no equivalent in encoding "UTF8"` | 한국어 글자 설정(코드 페이지 949) PC에서 psql이 UTF-8 파일을 UHC로 읽음(파일 안 한글 문구) | 같은 창에서 `$env:PGCLIENTENCODING = 'UTF8'`을 실행한 뒤 다시 실행(3.6절). `ON_ERROR_STOP=1`과 한 트랜잭션 파일이면 아무것도 바뀌지 않음 |
 | `등록된 재직 사원만 가입할 수 있습니다.` | 미등록 번호 또는 퇴사자 | 사원 정보와 재직 상태 확인. 앞자리 0이 빠졌는지 확인 |
 | SQLSTATE 23505 `user_accounts_employee_id_key` | 이미 가입한 사원 | 비밀번호를 잊었다면 8장 |
 | `관리자 ID가 사원 번호와 같습니다.` / `사원 번호가 관리자 ID와 같습니다.` | 로그인 칸 하나에서 구분할 수 없음 | 다른 관리자 ID 사용 |

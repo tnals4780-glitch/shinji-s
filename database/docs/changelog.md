@@ -1,5 +1,61 @@
 # 변경 기록 (database/)
 
+## 2026-12-28 — 매뉴얼: 옛 010 복구 명령(UTF-16 문제), 010 병합 상태, 시청 완료 판단 설명
+
+상태: 커밋 전(작업 폴더). owner 요청(Home 채팅) 1·2번. 시작 때 로컬 = origin/DB = `dda6aa5`(따라갈 것 없음). 기준 코드: origin/QA `45a32d8`(origin/develop `c64a7d8`를 포함하고, `back-end/courses.py`는 둘이 같음). 전환하지 않고 `git show`로 읽음.
+
+### 변경
+
+- 매뉴얼 3.6 "옛 010이 적용된 DB" 2번: `git show … > $env:TEMP\old_010_down.sql`을 `cmd /c "git show d31f5b7:database/rollback/postgresql_010_down.sql > %TEMP%\old_010_down.sql"`로 바꿈. Windows PowerShell 5.1의 `>`는 UTF-16(앞에 `FF FE`)으로 저장해 psql이 `invalid byte sequence for encoding "UTF8": 0xff`로 멈춤. psql 앞에 `$env:PGCLIENTENCODING = 'UTF8'`을 더함(파일 안 한글 문구 때문에 한국어 코드 페이지 949 PC에서 UHC로 읽어 멈추는 것을 막음). 이유 설명, 파일 크기(4,292바이트), 예상 결과(실제 출력 순서대로)를 적음.
+- 매뉴얼 3.6 "모두 같은 날 받기": 010이 develop(PR #61, `c66f592`)과 QA(PR #67)에 들어갔다고 고침.
+- 매뉴얼 9.4: `opened_at` 줄의 "백엔드는 연 지 얼마 안 된 요청을 거르는 데 씀"을 지움. 새 단락 "끝까지 봤다고 인정하는 조건": 백엔드는 `seen_seconds`로 판단(`position`에서 흐른 시간 × 2배속 + 2초까지로 줄임, 60초 넘게 소식이 없으면 그 사이는 치지 않음, `watched`에서 영상 길이 95% − 2초 이상일 때만 `watched_at`). 줄 번호는 origin/QA `back-end/courses.py` 기준.
+- 매뉴얼 12장: 두 오류 문구(UTF-16의 `0xff`, UHC의 `has no equivalent`)와 해결을 더함.
+- `README.md` 10줄: 010 "develop 병합 전"을 "커밋(`c66f592`)되어 develop에 병합(PR #61), QA에도 들어감(PR #67)"으로 고침.
+
+### 바꾸지 않은 것
+
+- 아래 옛 항목들의 "develop 병합 전" 문구(그때 기록).
+- (같은 날 추가) PR 번호 고침: 010이 develop에 들어간 PR은 #66이 아니라 **#61**(병합 커밋 `b2ddc38`)입니다. 위 두 줄과 `README.md` 10줄, 매뉴얼 3.6을 고쳤습니다. #66은 나중의 DB → develop 병합입니다.
+- (같은 날 추가, owner 결정) 옛 010 문구 고침: 옛 010 커밋 `d31f5b7`은 새 010 커밋과 함께 PR #61로 develop에 들어가 **develop 커밋 기록에는 있지만**, 병합 결과(`b2ddc38`)와 그 뒤 develop에는 옛 010 파일이 없고 새 010만 있습니다. 예전의 "develop에 들어가지 않음/미병합" 문구를 이 뜻으로 고쳤습니다(매뉴얼 3.6, `README.md` 18줄, `design-draft.md` 17번).
+- 매뉴얼의 다른 `psql -f` 명령(3.1의 권한 파일, 3.2의 되돌리기 파일 등): 저장소의 파일을 바로 읽으므로 UTF-16 문제는 없음. 다만 한글 문구가 든 파일이라 코드 페이지 949 PC에서 UHC 문제가 날 수 있음 — **확인 필요**(이번에는 고치지 않음, 12장에 해결만 적음).
+- 마이그레이션·되돌리기·권한·시험 파일, `drafts/`.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55611, trust, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- 바이트 비교(`git cat-file blob`이 원본, 4,292바이트): Windows PowerShell 5.1.19041의 옛 방식 → 7,326바이트, 앞 `ff fe 2d 00`(UTF-16). 5.1과 PowerShell 7.7.1의 `cmd /c` 방식 → 4,292바이트, SHA-256이 원본과 같음, 앞 `2d 2d 20`(BOM 없음). PowerShell 7의 옛 방식도 원본과 같았음.
+- 옛 방식 파일을 psql -f → `ERROR:  invalid byte sequence for encoding "UTF8": 0xff`, rc=3.
+- `PGCLIENTENCODING=UHC`로 새 파일을 psql -f → `ERROR:  character with byte sequence 0xec 0x9d in encoding "UHC" has no equivalent in encoding "UTF8"`, rc=3. `UTF8`이면 문구가 바르게 나옴. (이 PC는 시스템 코드 페이지가 65001이라 기본값으로도 UTF8이었음.)
+- 매뉴얼 절차 전체(5.1, 7 각각, 새 DB에서): `d31f5b7`의 `migrate`로 옛 010 상태(`010_drop_watches_and_embeddings.sql`, `video_watches` 없음) → 지금 코드 `migrate`는 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.` → 매뉴얼의 세 줄을 그대로 실행: `BEGIN` … `DO`, `CREATE TABLE`, `CREATE INDEX`, `CREATE TABLE`, `DO`, `DELETE 1`, `COMMIT`, rc=0 → 지금 코드 `migrate` `처리 완료` → 010 기록 `010_drop_step_embeddings.sql`, `video_watches` 있음, `step_embeddings` 없음.
+- 미검증: 임시 폴더 경로에 띄어쓰기가 있을 때(매뉴얼에 다른 폴더를 쓰라고만 적음).
+
+### 검토
+
+- 1회: 매뉴얼 9.4의 "흐른 시간 × 2배속" 문구가 시작 위치를 빠뜨려 "이번에 보기 시작한 곳 + 흐른 시간 × 2 + 2초"로 고침. 임시 폴더 경로의 띄어쓰기 안내를 더함. 작업 범위(database/ 안), 비밀 정보가 없는지 확인.
+- 2회: 문제 없음. 끝.
+
+## 2026-12-28 — 매뉴얼: 복구 때 행 수 비교, 인터넷 없는 서버의 패키지 준비(백엔드·AI 포함), 시험 설명 문구
+
+상태: 커밋 전(작업 폴더). owner 요청(Home 채팅) 1·2·3번. 시작 전 `git merge --ff-only origin/DB`(`0145f18` → `68a4cc7`, database/ 차이 없음, back-end·front-end만 바뀜). 백엔드·AI 기준은 `origin/develop` `c64a7d8`(작업 폴더의 back-end/·ai/requirements.txt와 같음).
+
+### 변경
+
+- 매뉴얼 11.1: 새 3번 — 백업 직전에 `wisync.manuals`, `wisync_server.manual_work`(백엔드 담당 표로 표시), `wisync.video_watches`의 행 수를 `row_counts.txt`에 적음(`psql -X -At … -o`). 표가 없는 DB(백엔드를 켜지 않음, 008 전)와 권한 오류 때 할 일. 뒤 번호를 하나씩 밀었습니다(4~8번).
+- 매뉴얼 11.2의 5번: 표 수만으로는 빈 복구를 못 잡는다는 점, 같은 명령을 `wisync_restore`에 실행해 `Compare-Object`로 비교(같으면 출력 없음), 다르면 6번(넘기기)으로 가지 않고 원인 확인 → 복원용 DB를 지우고 3번부터 다시 → 그래도 다르면 멈추고 알림. 11장 끝에 시험 기록.
+- 매뉴얼 2.1: 세 목록(`database`, `back-end`, `ai`의 `requirements.txt`)을 한 번의 `pip download … -d wheelhouse`로 받기(전이 의존성 포함), 서버와 같은 OS·Python 버전(3.12~3.14)에서 받기, 목록별 담당 표, AI 준비물(Ollama와 모델 두 개, `ai/README.md` 기준, 옮기는 방법은 확인 필요).
+- 매뉴얼 2.2: DB 도구 설치(`--no-index --find-links`), 백엔드·AI 패키지 설치 형식, **`back-end/start.py` 27~39줄이 인터넷에서 설치하는 한계**(미리 설치해도 자기 `venv`에 다시 설치하려다 실패), 백엔드 담당과 맞출 일(다른 팀원 담당, 확인 필요), 임시 방법 후보 `PIP_NO_INDEX`·`PIP_FIND_LINKS`(미검증). 역할 만들기는 3번 → 5번(11.2의 3번 참조도 고침).
+- 매뉴얼 3.3과 `tests/check_postgres_004.py` 456줄: 시험 설명만 고침. 지금 백엔드(`back-end/courses.py` 65줄 `generate`)는 `manual_revision`을 넣으므로 "지금 백엔드처럼 … 없이 생성" → "`manual_revision`을 빼고 생성하면 기본값 0 (지금 백엔드는 값을 넣음)". 시험 동작은 그대로입니다.
+
+### 바꾸지 않은 것
+
+- 마이그레이션·되돌리기·권한 파일, 다른 시험 파일, `drafts/`. 아래 옛 항목의 "지금 백엔드처럼 `manual_revision` 없이" 문구는 그때 기록이라 그대로 둡니다.
+- `back-end/start.py`(다른 팀원 담당, 보고로 제안만).
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55497, trust, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- 행 수 비교: 001~010 + `back-end/tables.sql` + 가짜 데이터(매뉴얼 3, `manual_work` 3, 시청 5). 11.1의 3번 → `pg_dump` → 새 DB에 `pg_restore`(rc=0) → 11.2의 5번: `wisync.manuals|3`, `wisync_server.manual_work|3`, `wisync.video_watches|5`가 같고 `Compare-Object` 출력 없음. `--schema-only`로 복원한 빈 DB는 표 수가 같았지만(`wisync|23`, `wisync_server|3`) `Compare-Object`가 여섯 줄을 출력. `wisync_server`가 없는 DB는 `relation "wisync_server.manual_work" does not exist`, 그 부분을 뺀 명령은 성공.
+- `check_postgres_004`: `모두 통과: 110개`(고친 이름 `[통과] 007: manual_revision을 빼고 생성하면 기본값 0 …`).
+- pip: **미검증**(설치·내려받기 안 함). `pip download --help`로 `-r`, `-d`, `--no-index`, `--find-links` 확인. `PIP_NO_INDEX=1`, `PIP_FIND_LINKS=<빈 폴더>`로 `pip install --dry-run -r back-end/requirements.txt -r ai/requirements.txt` → `Looking in links: <빈 폴더>`, `No matching distribution found for fastapi<1,>=0.115`(인터넷 안 씀, 설치 없음).
+
 ## 2026-12-28 — 010 고치기: 임베딩 표만 지우기(`step_embeddings`), `video_watches`는 유지
 
 상태: DB 브랜치에 새 커밋(develop 병합 전, 옛 010 커밋 `d31f5b7`은 고치지 않고 그 위에 쌓음). owner 결정(원문, 'DB 정리' 일): "푸시된 010을 어떻게 고칠까요? → 임베딩 표만 지우게 고치기". 이유: origin/develop `9ccbbaa`(PR #60)부터 백엔드가 `wisync.video_watches`(008)에 시청 기록과 이어 볼 위치를 씁니다. 010은 develop에 들어가지 않았으므로 owner 승인으로 고쳤습니다(이미 적용·커밋된 001~009는 그대로). 시험 기준 백엔드는 `9ccbbaa`입니다.

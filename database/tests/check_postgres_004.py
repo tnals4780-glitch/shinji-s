@@ -453,7 +453,7 @@ def test_contents(db, owner):
         plain = db.execute('INSERT INTO wisync.generations(manual_id) VALUES (%s) RETURNING manual_revision',
                            (manual,)).fetchone()
         db.execute('DELETE FROM wisync.generations WHERE manual_revision = 0 AND manual_id=%s', (manual,))
-    check('007: 지금 백엔드처럼 manual_revision 없이 생성 → 0', plain == {'manual_revision': 0})
+    check('007: manual_revision을 빼고 생성하면 기본값 0 (지금 백엔드 courses.py generate는 값을 넣음)', plain == {'manual_revision': 0})
     rejects('007: 매뉴얼당 게시본 둘 차단(커밋 때)', db, errors.ExclusionViolation,
             '''INSERT INTO wisync.generations(manual_id, manual_revision, status, finished_at, published_at)
                VALUES (%s, 1, 'ready', now(), now())''', (manual,))
