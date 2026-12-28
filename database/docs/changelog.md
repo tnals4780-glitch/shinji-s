@@ -1,5 +1,65 @@
 # 변경 기록 (database/)
 
+## 2026-12-28 — 011: 장면 주의사항 칸 `video_scenes.caution`
+
+상태: **커밋 전**(작업 폴더, DB 브랜치). develop에 들어가지 않았음. owner 요청(Home 채팅 "주의사항 칸 추가, 이제 시작해 주세요"). 시작 때 로컬 = origin/DB = `6d07ab1`(ff 할 것 없음). 기준 코드: origin/develop `a567e57`(전환하지 않고 `git show`·`git grep`으로 읽음).
+
+### 먼저 한 일: 멈춘 로그인 잠금 초안 치우기 (번호 충돌)
+
+- owner가 멈춘 "사원 번호·관리자 ID 동시 등록 막기" 초안(`011_login_id_lock.sql`, `postgresql_011_down.sql`, `check_postgres_011.py`, 고친 `check_postgres_010.py`)을 저장소 밖 `%LOCALAPPDATA%\shinji-s-backup\login-lock-draft-20261228-154004`에 원래 상대 경로대로 복사하고 `check_postgres_010.diff`를 저장. 네 파일 SHA-256이 원본과 같음을 확인한 뒤 미추적 세 파일을 지우고 `check_postgres_010.py`는 `git restore`. 백업 폴더 `README.txt`: 나중에 012로 다시 씀. `drafts/`는 건드리지 않음.
+
+### 변경
+
+- `migrations/postgresql/011_video_scene_caution.sql`(새 파일): `ALTER TABLE wisync.video_scenes ADD COLUMN caution text NOT NULL DEFAULT ''`. 예전 장면은 빈 글. CHECK 없음(같은 표의 `caption`도 NOT NULL만, 길이는 백엔드 `llm.py:34`·화면 `edit.js:187`이 4000자로 막음, 빈 글 = 주의사항 없음). GRANT 없음: 앱 역할의 `video_scenes` 권한이 표 단위라 새 칼럼도 포함(`grants/app.sql` 변경 없음).
+- `rollback/postgresql_011_down.sql`(새 파일): 칼럼과 011 기록을 지움. 012 이상이 남아 있거나, 표를 잠근 뒤 센 **빈 글이 아닌 주의사항이 하나라도 있으면** 아무것도 지우지 않고 멈춤(007·008·009 되돌리기처럼 데이터 보호. 안전 주의사항은 다시 만들 수 없는 업무 내용).
+- `tests/check_postgres_011.py`(새 파일): 아래 시험.
+- `tests/check_postgres_010.py`: `migrate` 뒤 010 다음 번호를 높은 번호부터 되돌리는 `migrate_to_010`을 더함(백업한 초안의 고침과 같은 내용). 그대로 두면 011까지 적용돼 `010 적용 기록, 001~010 열 줄`에서 실패함(커밋된 판으로 확인).
+- `docs/manual/README.md`: 011 기준. 1장, 2.2.1, 3.1(권한·11줄·"011이 하는 일"), 3.2(되돌리기 표·주의·순서 011 → 010 → 009 → 008), 3.3(시험 실행·개수·내용, 앱 계정 접속 조건, 백엔드 사본 시험), 3.7(새 번호는 012부터), **3.8(새 절: 모두 같은 날 develop 받기 공지, 운영 DB 반영, 확인 SQL)**, 5.1 칼럼 표, 6장 대응표(단계 `caution` → 장면 `caution`, 화면 이름 미정), 9장 표, **9.7(새 절: 칼럼, CHECK 없는 이유, 백엔드가 쓸 SQL, 남은 일)**, 9.6(`NEEDED`에 없음), 12장 오류 세 줄.
+- `README.md`: 001~011, 상태(011 커밋 전), 파일 목록, 트리, 규칙(다음은 012, 초안은 012로), 되돌리기·권한 설명.
+- `docs/design-draft.md`: 0장 18번 결정, `video_scenes` 칼럼 표에 `caution`.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55471, trust, 저장소 밖 `%TEMP%\wisync011_pg`, 끝난 뒤 끄고 지움)
+
+- `check_postgres_011` `모두 통과: 50개`: 001~010 + 가짜 장면 → `postgres.migrate`로 011(예전 장면 `''`, 다른 값 그대로, 구조 = 010 + 칼럼과 그 NOT NULL 제약), NULL 차단, 앱 역할을 나중에 만들고 `grants/app.sql`, 앱 계정 `wisync_app`(LOGIN)으로 직접 접속해 SELECT·INSERT(지금 백엔드 SQL은 빈 글, 새 SQL은 값)·UPDATE·NULL 차단, 되돌리기 머리 검사(012, 주의사항 1개, 010 되돌리기 차단), 비운 뒤 되돌리기 = 010 구조, 재적용, 011 없는 코드의 `migrate` 멈춤, 011 → 008 되돌리기와 다시 적용. origin/develop(`a567e57`) 백엔드 사본(임시 폴더, `git archive` + 이 `database/`, 자료 폴더도 임시)의 `store.prepare`가 010 상태 DB를 011까지 올림: `store.prepare OK wisync_app 11 011_video_scene_caution.sql []`(두 번), `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 백엔드 사본은 `psycopg_pool`이 있는 기존 파이썬(저장소 밖)으로 실행(설치 없음).
+- 기존 시험: `check_postgres_004` 110개, `check_postgres_008` 42개, `check_postgres_009` 49개, `check_postgres_010` 48개 모두 통과.
+- PostgreSQL 18부터 NOT NULL도 `pg_constraint`에 이름 있는 제약(`video_scenes_caution_not_null`)으로 남아 구조 비교에 넣음.
+
+### 검토와 반영 (3회)
+
+1. 매뉴얼 3.3의 백엔드 사본 없이 돌린 개수(44 → 실제 45), 1장 "더했습니다" → "더합니다(develop 전)", 2.2.1 `001~011`, 3.3의 009 시험 설명(되돌리는 번호 010·011), 3.8의 `check_db` 문구 근거 표기를 고침.
+2. `check_postgres_011.py`의 쓰지 않는 import 하나를 지움.
+3. 다섯 시험 다시 실행(011 50개, 004 110개, 008 42개, 009 49개, 010 48개 통과). 설계 원칙(PK·FK·UQ 표시, TIMESTAMPTZ 무관, 기본 기능만), 문서와 SQL 일치, 가짜 값만 씀, 비밀 정보 없음 확인. 더 고칠 것 없음 → 종료.
+
+### 확인 필요 (다른 팀원 담당)
+
+- 백엔드: 장면 저장(`courses.py:110`)에 `caution`을 넣고 화면에 주는 장면(`body_of`)에 더하기, `check_db.py`의 `NEEDED`에 `('wisync', 'video_scenes', 'caution', '011')` 더하기.
+- 화면: 학습(`live-course.js:69`)·미리보기(`preview.js:19`)에서 장면 주의사항을 보여 줄지와 이름. 지금은 장면 제목·작업 내용만 보여 줌.
+- 예전 장면을 승인 내용의 `caution`으로 다시 채울지(owner: 빈 글로 남아도 됨).
+
+## 2026-12-28 — 매뉴얼 보완: 옛 010 복구의 운영 분기, 행 수 비교 표 8개, 시청 완료 예외, 오프라인 문구
+
+상태: 커밋(DB 브랜치). owner 결정(item 46, "매뉴얼 보완 고치고 커밋하고 푸시해줘"). 4차 검토(N8, N9, N10, K5, K6)를 반영. 시작 때 로컬 `65ff28a` → origin/DB `388f318`로 ff만(파일 차이 없음). 기준 코드: origin/develop `a567e57`(`back-end/`는 `c64a7d8`과 같음).
+
+### 변경 (모두 `docs/manual/README.md`)
+
+- 3.6 "옛 010이 적용된 DB"(N8): 1번 확인 SQL에 `sha256`을 더하고 옛 010(`518430cd…`)과 지금 010(`dfff28a0…`)의 체크섬을 적음. 운영 DB는 1번 전에 서버 멈춤·백업. 3번을 둘로 나눔: 3-가 소유자 접속 주소(`WISYNC_MIGRATION_DATABASE_URL`)가 있는 개발·시험 PC는 서버를 켜면 적용, 3-나 비워 둔 운영 DB는 서버를 켜도 010이 적용되지 않으므로(`store.py` 54~55줄, `check_db.not_ready`는 기록을 보지 않음) `migrate` → 권한 파일 → `tables.sql` → `check_db.py after` → 기동. 4번 확인 SQL과 예상 결과를 새로 둠. 머리말에 소유자 주소가 없을 때 옛 010 DB로 켜면 나오는 문구(`… video_watches의 watched_at 칼럼이 없어요. (008)`)를 더함(임시 DB에서 확인).
+- 11.1의 3번(N9, K5): 행 수를 세는 표를 3개에서 8개로(`employees`, `user_accounts`, `manuals`, `wisync_server.manual_work`, `generations`, `quiz_questions`, `content_results`, `video_watches`). psql 종료 코드와 줄 수(8) 확인을 더함. `video_watches`가 없을 때 008 전 DB와 옛 010 DB를 `schema_migrations`(이름·체크섬)로 구분하게 함. 한계(행 수만 비교, 내용 차이와 8개 밖 표는 못 잡음)를 적음.
+- 11.2의 5번(K5): 같은 8개 표 명령, 종료 코드 확인, 실패하면 빈 파일과 `Compare-Object` null 오류가 난다는 안내.
+- 9.4 "끝까지 봤다고 인정하는 조건"(N10): 이미 끝까지 본 경우(seen과 무관하게 다시 받음, 위치 제한 없음), 영상 길이가 NULL이거나 약 2.1초 이하이면 바로 인정, 관리자 계정은 기록하지 않음을 `courses.py` 줄 번호와 함께 적음. "보기 시작한 곳"을 "보기 시작할 때 저장돼 있던 `seen_seconds`"로 바로잡음.
+- 12장: 서버를 켤 때 `… video_watches의 watched_at 칼럼이 없어요. (008)` 줄을 더함(옛 010 또는 008 전, 3.6·3.7절로 안내).
+- 2.1·2.2(K6): "인터넷에서 받으려다 실패"를 "pip 설정이 없으면"으로 한정. `--only-binary=:all:` 선택(미검증), 백엔드·AI 목록의 `pdfplumber` 범위는 한 번에 넘기면 pip가 교집합을 고름, 자료 폴더 `.env`에 `PIP_NO_INDEX`·`PIP_FIND_LINKS`를 적는 방법(코드 읽기, 미검증). AI 폐쇄망 준비는 "다른 팀원 담당, 확인 필요"로.
+
+### 바꾸지 않은 것
+
+- 마이그레이션·되돌리기·권한·시험 파일, `drafts/`, 011 초안(미커밋, owner가 중지시킨 작업).
+- `back-end/`(`start.py`의 wheelhouse 옵션, installed.txt 검사)는 다른 팀원 담당이라 매뉴얼에만 적음.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55499, trust, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- 매뉴얼에서 명령 줄을 그대로 뽑아 포트·폴더만 바꿔 실행. 8개 표 행 수: 백업 `psql 종료 코드: 0`, 줄 수 8, 복원 뒤 `Compare-Object` 출력 없음. `--schema-only` 복원은 16줄 차이로 잡음. `wisync_server` 없는 DB는 rc 1, 빈 파일, `Compare-Object`의 `DifferenceObject … null` 오류.
+- 옛 010 DB(`d31f5b7`의 `migrate`): 행 수 명령 `relation "wisync.video_watches" does not exist`(rc 1), `schema_migrations`에 `010_drop_watches_and_embeddings.sql|518430cd…`. 3.6 1·2번 그대로 → `size=4292`, `DELETE 1`, `COMMIT`. 3-나: 소유자 주소 없이 서버 점검 통과·기록 `009`까지 → `check_db.py after` `- 010_drop_step_embeddings.sql을 적용하지 않았어요.`(rc 1) → `migrate` `처리 완료` → 권한 세 개 `BEGIN`…`COMMIT` → `tables.sql` rc 0 → `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` → 4번 SQL 예상 결과와 같음.
+- 미검증: `--only-binary=:all:` 내려받기, `.env`의 pip 값, `start.py`로 처음 켜는 전체 과정(설치가 필요해 하지 않음).
+
 ## 2026-12-28 — 매뉴얼: 옛 010 복구 명령(UTF-16 문제), 010 병합 상태, 시청 완료 판단 설명
 
 상태: 커밋 전(작업 폴더). owner 요청(Home 채팅) 1·2번. 시작 때 로컬 = origin/DB = `dda6aa5`(따라갈 것 없음). 기준 코드: origin/QA `45a32d8`(origin/develop `c64a7d8`를 포함하고, `back-end/courses.py`는 둘이 같음). 전환하지 않고 `git show`로 읽음.

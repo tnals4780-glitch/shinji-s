@@ -94,6 +94,17 @@ def denied(name, db, sql, params=()):
     raise AssertionError(f'{name}: 허용됨')
 
 
+def migrate_to_010(db):
+    """서버가 켤 때 쓰는 postgres.migrate로 있는 번호를 모두 적용한 뒤, 010 다음 번호는 높은 번호부터 되돌려 010까지만 남긴다.
+    (2026-12-28 011 추가 때 더함. 이 시험은 010 상태를 본다. 011은 check_postgres_011)"""
+    migrate(db)
+    later = [row['name'] for row in db.execute(
+        'SELECT name FROM wisync.schema_migrations WHERE name > %s ORDER BY name DESC', (NAME_010,))]
+    for name in later:
+        db.execute(ROLLBACK.with_name(f'postgresql_{name[:3]}_down.sql').read_text(encoding='utf-8'))
+    return later
+
+
 def migrate_fails(db, error, sql_dir=None):
     """postgres.migrate가 멈추는지 본다(서버가 켤 때 쓰는 함수). sql_dir를 주면 그 폴더의 파일로 migrate한다."""
     saved = postgres.MIGRATIONS
@@ -175,7 +186,7 @@ def test(db, base, admin):
     db.execute('DELETE FROM wisync.step_embeddings')
 
     print('3. 임베딩이 비면 010 적용 (시청 기록은 행이 있어도 그대로)')
-    migrate(db)
+    migrate_to_010(db)
     check('010 적용 기록, 001~010 열 줄', db.execute(APPLIED, (NAME_010,)).fetchone()
           and db.execute(COUNT).fetchone()['n'] == 10)
     check('step_embeddings 없음(to_regclass 빈 값), 남은 개체 없음', not exists(db, GONE) and leftovers(db) == [])
@@ -183,7 +194,7 @@ def test(db, base, admin):
         'SELECT position_seconds FROM wisync.video_watches').fetchone()['position_seconds'] == 41.5)
     check('나머지 구조 = 009까지 적용한 구조에서 step_embeddings만 뺀 것', catalog(db) == without_gone(after_009))
     after_010 = catalog(db)
-    migrate(db)
+    migrate_to_010(db)
     check('migrate 두 번 실행해도 같음', catalog(db) == after_010 and db.execute(COUNT).fetchone()['n'] == 10)
 
     print('4. 010이 적용된 DB를 010 파일이 없는 코드로 켜면 멈춤 (알려진 일)')
@@ -289,7 +300,7 @@ def test(db, base, admin):
     as_app(db, 'DELETE FROM wisync.manuals WHERE manual_id = %s', (manual,))
     check('매뉴얼 삭제 CASCADE로 임베딩 행도 삭제', db.execute(
         'SELECT count(*) AS n FROM wisync.step_embeddings').fetchone()['n'] == 0)
-    migrate(db)
+    migrate_to_010(db)
     check('재적용 구조 = 첫 적용 구조', catalog(db) == after_010 and db.execute(COUNT).fetchone()['n'] == 10)
 
     print('9. 되돌리는 순서 010 → 009 → 008 → 다시 적용')
@@ -300,7 +311,7 @@ def test(db, base, admin):
     db.execute(ROLLBACK_008.read_text(encoding='utf-8'))
     check('008 되돌리기 실행됨 → 007까지 적용한 구조', catalog(db) == after_007
           and db.execute(COUNT).fetchone()['n'] == 7)
-    migrate(db)
+    migrate_to_010(db)
     check('008·009·010 다시 적용 → 010 구조, 열 줄', catalog(db) == after_010 and db.execute(COUNT).fetchone()['n'] == 10)
     db.execute(APP_SQL)
     check('다시 적용한 뒤 grants/app.sql 오류 없음, video_watches 권한 그대로', leftovers(db) == []
