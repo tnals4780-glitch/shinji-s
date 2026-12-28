@@ -205,13 +205,18 @@ Pages['/review'] = {
   mount() {
     bindLogout()
     const s = reviewState
-    // 다시 그려도 화면 스크롤과 왼쪽 목록 스크롤 위치를 그대로 둔다 (항목을 눌러도 맨 위로 튀지 않게)
+    // 다시 그려도 화면 스크롤과 왼쪽 목록, 오른쪽 칸(같은 항목일 때) 스크롤 위치를 그대로 둔다 (항목을 눌러도 맨 위로 튀지 않게)
+    const sideItem = () => document.querySelector('.review .side h2')?.textContent + document.querySelector('.review .side .notice')?.textContent
     const rerender = () => {
+      if (location.hash !== '#/review') return // 저장하는 사이에 다른 화면으로 갔다
       const y = window.scrollY
       const list = document.querySelector('.review .groups')
       s.listScroll = list ? list.scrollTop : s.listScroll
+      const shown = sideItem(), sideScroll = document.querySelector('.review .side')?.scrollTop
       render()
       window.scrollTo(0, y)
+      if (sideScroll && shown === sideItem()) document.querySelector('.review .side').scrollTop = sideScroll
+      if (s.error) document.querySelector('.review .side .error')?.scrollIntoView({ block: 'nearest' })
     }
     const groups = document.querySelector('.review .groups')
     if (groups) {
@@ -219,6 +224,7 @@ Pages['/review'] = {
       groups.onscroll = () => { s.listScroll = groups.scrollTop }
     }
     if (LIVE) {
+      editState.from = 'review' // 전체 내용을 고친 뒤 여기로 돌아온다
       // 처음 들어오면 매뉴얼을 불러온다
       if (!Store.job || !Store.job.id) return go('/home')
       if (!s.doc || s.doc.id !== Store.job.id) {

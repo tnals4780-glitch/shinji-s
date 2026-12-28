@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 from typing import Literal
 
@@ -29,6 +30,7 @@ ACTIONS = {
     'reset': ('{} 님의 비밀번호를 초기화했어요.', ('on', 'off'), 'password_reset'),
     'leave': ('{} 님을 퇴사 처리했어요.', ('none', 'on', 'off'), 'disable'),
     'back': ('{} 님의 퇴사를 취소했어요.', ('left',), None),
+    'remove': ('{} 님의 등록을 지웠어요.', ('none',), None),
 }
 STATE = '''CASE WHEN e.employment_status = 'terminated' THEN 'left' WHEN a.account_id IS NULL THEN 'none'
                 WHEN a.status = 'active' THEN 'on' ELSE 'off' END'''
@@ -36,6 +38,8 @@ COLUMNS = {'employee_number': ('사원번호', '사번', 'employee_number'), 'na
            'department_code': ('부서', '부서명', 'department', 'department_code')}
 MAX_PROBLEMS = 50
 ADDED = '관리자 추가'
+NUMBER = re.compile(r'[0-9A-Za-z가-힣][0-9A-Za-z가-힣._-]*')
+BAD_NUMBER = '사원 번호는 한글, 영문, 숫자와 . _ - 만 쓸 수 있어요. 띄어쓰기는 빼 주세요.'
 
 
 class Person(BaseModel):
@@ -44,13 +48,17 @@ class Person(BaseModel):
     department: str = Field(max_length=64)
 
 
+class Edit(Person):
+    new_number: str = Field(max_length=64)
+
+
 class NewAdmin(BaseModel):
     admin_id: str = Field(max_length=64)
 
 
 class Action(BaseModel):
     number: str = Field(max_length=64)
-    action: Literal['stop', 'open', 'reset', 'leave', 'back', 'hand']
+    action: Literal['stop', 'open', 'reset', 'leave', 'back', 'hand', 'remove']
     reason: str = Field('', max_length=100)
 
 
@@ -147,6 +155,10 @@ def register(raw, entries, approval=None, ask=True):
         changes, issues = roster.make_plan(db, entries, None, None)
         count = {kind: sum(one['action'] == kind for one in changes) for kind in ('insert', 'update', 'unchanged')}
         problems = [{'line': one['line'], 'reason': worded(one['reason'])} for one in issues]
+        # 이미 등록한 번호는 예전 것이라도 고칠 수 있게 두고, 새 번호만 모양을 본다
+        problems += [{'line': one['line'], 'reason': BAD_NUMBER} for one in changes
+                     if one['action'] == 'insert' and not NUMBER.fullmatch(one['values'][0])]
+        problems.sort(key=lambda one: one['line'])
         teams = {row['department_id']: row['name'] for row in db.execute('SELECT department_id, name FROM wisync.departments')}
         # 이미 등록한 사람의 이름이나 부서가 바뀌면 누가 어떻게 바뀌는지 모두 알린다. 번호를 잘못 적으면 다른 사람이 될 수 있다
         updates = [{'number': one['values'][0], 'name': [one['prior'][1], one['values'][1]],
@@ -194,6 +206,54 @@ def add_person(form: Person, admin=Depends(admin_user)):
     return {'done': f"{data['name']} 직원을 등록했어요. 이제 사원 번호로 가입할 수 있어요."}
 
 
+@router.post('/edit')
+def edit_person(form: Edit, admin=Depends(admin_user)):
+    """이름과 부서를 고친다. 사원 번호는 로그인에 쓰므로 가입하기 전에만 바꿀 수 있다."""
+    number, new, name, team = form.number.strip(), form.new_number.strip(), form.name.strip(), form.department.strip()
+    if not (new and name and team):
+        raise HTTPException(400, '사원 번호, 이름, 부서를 모두 적어 주세요.')
+    if new != number and not NUMBER.fullmatch(new):
+        raise HTTPException(400, BAD_NUMBER)
+    if not name.isprintable() or not team.isprintable():
+        raise HTTPException(400, '이름과 부서에 쓸 수 없는 글자가 있어요.')
+    with store.directory() as db:
+        db.execute('LOCK TABLE wisync.departments, wisync.employees IN SHARE ROW EXCLUSIVE MODE')
+        now = db.execute(f'''SELECT e.employee_id, {STATE} AS state FROM wisync.employees e
+                             LEFT JOIN wisync.user_accounts a ON a.employee_id = e.employee_id
+                             WHERE e.employee_number=%s''', (number,)).fetchone()
+        if not now:
+            raise HTTPException(404, '직원을 찾지 못했어요. 목록을 새로고침해 주세요.')
+        if new != number and now['state'] != 'none':
+            raise HTTPException(409, '이미 가입한 직원은 사원 번호를 바꿀 수 없어요. 이름과 부서만 고칠 수 있어요.')
+        data = {'department_code': team}
+        use_departments(db, [(1, data)])
+        try:
+            changed = db.execute('''UPDATE wisync.employees e SET employee_number=%s, name=%s, department_id=d.department_id, updated_at=now()
+                                    FROM wisync.departments d WHERE e.employee_id=%s AND d.code=%s AND d.active''',
+                                 (new, name, now['employee_id'], data['department_code'])).rowcount
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(409, '이미 쓰고 있는 번호예요. 다른 직원이나 관리자 ID와 같지 않은지 확인해 주세요.') from None
+        if not changed:
+            raise HTTPException(400, '쓸 수 없는 부서예요. 부서 이름을 확인해 주세요.')
+    return {'done': f'{name} 님의 정보를 고쳤어요.'}
+
+
+def remove_person(number):
+    """잘못 등록한 사람을 지운다. 가입한 적이 없어 남길 기록이 없을 때만 된다. 지우기는 표를 만드는 계정만 할 수 있어 그 접속을 쓴다."""
+    if not os.environ.get(store.OWNER_URL):
+        raise HTTPException(503, '이 서버에서는 화면에서 지울 수 없어요. 번호나 이름이 틀렸다면 "고치기"로 바꿔 주세요.')
+    with connect(store.OWNER_URL) as db:
+        try:
+            gone = db.execute('''DELETE FROM wisync.employees e WHERE employee_number=%s AND employment_status='employed'
+                                 AND NOT EXISTS (SELECT 1 FROM wisync.user_accounts a WHERE a.employee_id = e.employee_id)
+                                 RETURNING name''', (number,)).fetchone()
+        except psycopg.errors.ForeignKeyViolation:  # 그사이 가입했다
+            gone = None
+        if not gone:
+            raise HTTPException(409, '그사이 직원의 상태가 바뀌었어요. 목록을 다시 확인해 주세요.')
+    return {'done': ACTIONS['remove'][0].format(gone['name']), 'password': ''}
+
+
 # ---- 직원 한 명 처리 ----
 def temporary_password():
     """읽고 옮겨 적기 쉬운 임시 비밀번호. 헷갈리는 글자(i, l, o, 0, 1)는 뺀다."""
@@ -204,6 +264,8 @@ def temporary_password():
 @router.post('/action')
 def act(form: Action, admin=Depends(admin_user)):
     number, reason = form.number.strip(), form.reason.strip()
+    if form.action == 'remove':
+        return remove_person(number)
     if not reason:
         raise HTTPException(400, '사유를 적어 주세요.')
     if form.action == 'hand' or store.one('SELECT 1 FROM wisync.user_accounts WHERE admin_login_id=%s', (number,)):
