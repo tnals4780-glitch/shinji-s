@@ -36,6 +36,8 @@ async function openCourse(id, still = () => true) {
   courseQuiz = c.body.quiz.map(q=>({q:q.prompt, opts:q.choices, answer:q}))
   pkgState = freshPkg()
   pkgState.watched = isAdmin() || Boolean(c.watched)
+  pkgState.position = c.position || 0
+  pkgState.seen = c.seen || 0
   return true
 }
 
@@ -183,11 +185,15 @@ Pages['/pkg'] = {
 }
 
 // PKG_VIDEO_01 교육영상
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+let keepPosition = () => {} // 보던 곳을 서버에 적는다. 영상 화면이 열려 있을 때만 한다
+window.addEventListener('pagehide', () => keepPosition())
 Pages['/pkg/video'] = {
   title: '교육영상',
   render() {
     const s = pkgState
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
+      ${s.position > 0 ? `<div class="notice blue small" id="resumed">지난번에 보던 ${clock(s.position)}부터 이어서 보여 드려요. <button class="link" type="button" id="fromStart">처음부터 보기</button></div>` : ''}
       <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
       <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
       ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.</p>'}
@@ -230,20 +236,46 @@ Pages['/pkg/video'] = {
       const player = document.getElementById('player')
       // 처음 볼 때는 본 곳까지만 옮길 수 있다. 끝까지 보면 서버에 남기고 퀴즈를 연다
       let seen = s.seen || 0
-      player.ontimeupdate = () => { if (!player.seeking) s.seen = seen = Math.max(seen, player.currentTime) }
+      let saved = seen // 서버가 본 것으로 적은 곳
+      let sent = 0
+      const save = async () => {
+        if (!LIVE || isAdmin() || !player.currentTime) return
+        sent = Date.now()
+        s.position = player.ended ? 0 : player.currentTime
+        saved = (await Api.position(lesson.id, s.watched ? s.position : player.currentTime)).seen
+      }
+      keepPosition = () => { if (player.isConnected) save().catch(() => {}) } // 한 번 못 적어도 다음에 다시 적는다
+      if (s.position > 0) {
+        player.onloadedmetadata = () => { player.currentTime = s.position }
+        document.getElementById('fromStart').onclick = () => { player.currentTime = 0; document.getElementById('resumed').remove() }
+      }
+      player.ontimeupdate = () => {
+        if (player.seeking) return
+        s.seen = seen = Math.max(seen, player.currentTime)
+        if (!player.paused && Date.now() - sent > 5000) keepPosition()
+      }
+      player.onplay = keepPosition
+      player.onpause = () => save().catch(() => {}) // 다른 화면으로 가면 영상이 화면에서 빠지면서 멈춘다
       player.onseeking = () => { if (!s.watched && player.currentTime > seen + 0.5) player.currentTime = seen }
       player.onratechange = () => { if (!s.watched && player.playbackRate > 2) player.playbackRate = 2 }
       const finish = async () => {
         if (s.watched) return
         const error = document.getElementById('watchError')
         error.textContent = ''
-        try { if (LIVE) await Api.watched(lesson.id) } catch (err) {
+        try { if (LIVE) { await save(); await Api.watched(lesson.id) } } catch (err) {
           if (!error.isConnected) return
+          if (err.status === 409) { // 연결이 끊긴 동안 본 것은 서버가 모른다. 적힌 곳부터 다시 본다
+            s.seen = seen = saved
+            player.currentTime = saved
+            error.textContent = `연결이 끊겨 ${clock(saved)}까지만 기록됐어요. 거기서부터 이어서 봐 주세요.`
+            return
+          }
           error.innerHTML = `본 기록을 남기지 못했어요. ${esc(err.message)} <button class="link" type="button">다시 시도</button>`
           error.querySelector('button').onclick = finish
           return
         }
         s.watched = true
+        s.position = 0
         next.disabled = false
         document.getElementById('videoHint')?.remove()
       }

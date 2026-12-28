@@ -7,13 +7,14 @@ const LIVE = location.protocol === 'http:' || location.protocol === 'https:'
 
 const Api = {
   // 공통 요청. 실패하면 서버가 보낸 detail 문구로 Error를 던진다. 401이면 로그인 화면으로 보낸다.
-  async call(path, { method = 'GET', data } = {}) {
+  async call(path, { method = 'GET', data, keepalive } = {}) {
     const json = data !== undefined && !(data instanceof FormData)
     const res = await fetch('/api' + path, {
       method,
       credentials: 'same-origin',
       headers: json ? { 'Content-Type': 'application/json' } : undefined,
       body: json ? JSON.stringify(data) : data,
+      keepalive, // 창을 닫아도 끝까지 보낸다
     })
     const body = await res.json().catch(() => ({}))
     // 로그인 없이 여는 화면(로그인, 가입 등)에서는 로그인 화면으로 보내지 않는다
@@ -105,6 +106,8 @@ const Api = {
   // 퀴즈 점수. 관리자는 모두, 직원은 자기 기록만 온다
   results: () => Api.call('/results'),
   watched: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/watched', { method: 'POST' }), // 영상을 끝까지 봤다
+  // 이어 볼 위치(초). 응답의 seen은 서버가 본 것으로 적은 곳이다
+  position: (id, seconds) => Api.call('/courses/' + encodeURIComponent(id) + '/position', { method: 'POST', data: { seconds }, keepalive: true }),
   packageUrl: (id) => '/api/courses/' + encodeURIComponent(id) + '/package',
   player: (id, kind) => `?course=${encodeURIComponent(id)}#/pkg/${kind}`,
   analysis: (id) => `/api/manuals/${encodeURIComponent(id)}/analysis.json`,

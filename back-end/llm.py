@@ -84,6 +84,11 @@ module = load()
 can_generate = callable(getattr(module, 'make_content', None))
 
 
+def can_make(mode):
+    """승인한 매뉴얼로 영상·퀴즈를 만들 수 있는지. 예시 자료는 LLM 담당의 기능이 없어도 된다."""
+    return can_generate or mode == 'sample'
+
+
 def broken(why, step=None, say=''):
     """LLM 담당의 기능이 준 값이 'LLM 연결 형식'과 다르다. 자세한 까닭은 서버 창에만 남기고 화면에는 할 일을 알려 준다."""
     logging.error('LLM 결과의 형식이 맞지 않아요: %s', why)
