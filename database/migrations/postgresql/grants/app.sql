@@ -34,13 +34,13 @@ BEGIN
         GRANT SELECT, INSERT ON wisync.approved_outlines, wisync.review_logs TO wisync_app_runtime;
         GRANT USAGE ON SEQUENCE wisync.review_logs_review_log_id_seq TO wisync_app_runtime;
     END IF;
-    -- 아래 008·009 두 블록: 010이 두 표를 지우므로 지금 DB에서는 건너뛴다. 010을 되돌려 표가 다시 생긴 DB에서
-    -- 앱 역할을 나중에 만들었을 때 권한을 다시 주려고 남겨 둔다(010 되돌리기 파일 안의 권한과 같은 범위).
     -- 008 영상 시청 기록: 처음 연 때와 누구·어느 영상인지는 바꿀 수 없고, 위치와 끝까지 본 때만 고친다. 지우지 않는다.
     IF to_regclass('wisync.video_watches') IS NOT NULL THEN
         GRANT SELECT, INSERT ON wisync.video_watches TO wisync_app_runtime;
         GRANT UPDATE (position_seconds, seen_seconds, watched_at) ON wisync.video_watches TO wisync_app_runtime;
     END IF;
+    -- 아래 009 블록: 010이 이 표를 지우므로 지금 DB에서는 건너뛴다. 010을 되돌려 표가 다시 생긴 DB에서
+    -- 앱 역할을 나중에 만들었을 때 권한을 다시 주려고 남겨 둔다(010 되돌리기 파일 안의 권한과 같은 범위).
     -- 009 단계 임베딩(AI 검색용): 넣기, 다시 계산한 값으로 덮어쓰기. 매뉴얼·단계 번호는 못 바꾼다.
     -- DELETE는 주지 않는다(AI 코드가 지우지 않음). AI가 지우게 되면 여기에 DELETE를 더한다.
     IF to_regclass('wisync.step_embeddings') IS NOT NULL THEN
