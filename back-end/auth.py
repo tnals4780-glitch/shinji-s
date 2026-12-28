@@ -138,6 +138,15 @@ def note_login(username, place):
     note_try('place', place, '', PLACE_TRIES, text)
 
 
+def wrong_login(text, username, place):
+    """틀렸다는 안내. 곧 막히면 몇 번 남았는지 함께 알린다(없는 번호도 똑같이 세므로 가입한 번호인지는 드러나지 않는다)."""
+    with lock:
+        left = min(LOGIN_TRIES - len(tries.get(('login', place, username.lower()), [])), PLACE_TRIES - len(tries.get(('place', place, ''), [])))
+    if left <= 0:
+        return f'{text} 여러 번 틀려서 10분 동안 이 기기에서 로그인할 수 없어요.'
+    return f'{text} {left}번 더 틀리면 10분 동안 로그인할 수 없어요.' if left <= 3 else text
+
+
 def forget_tries(username, place=None):
     """로그인하면 그 PC에서 센 것만, 관리자가 초기화하면(place 없이) 모든 PC에서 센 것을 지운다."""
     with lock:
@@ -258,7 +267,7 @@ def login(form: Login, request: Request, response: Response):
     note_login(username, place)
     user = find_account(username)
     if not accounts.password_matches(user['digest'] if user else NO_USER_DIGEST, form.password) or not user:
-        raise HTTPException(401, '사원 번호 또는 비밀번호가 맞지 않아요.')
+        raise HTTPException(401, wrong_login('사원 번호 또는 비밀번호가 맞지 않아요.', username, place))
     forget_tries(username, place)
     if not user['usable']:
         return JSONResponse({'detail': '이용이 정지된 계정이에요. 회사 관리자에게 문의해 주세요.', 'code': 'off'}, status_code=403)
@@ -318,8 +327,10 @@ def logout_others(user=Depends(current_user), wisync_session: str = Cookie('')):
 def change_password(form: Password, request: Request, response: Response, user=Depends(current_user)):
     note_login(user['username'], request.client.host)
     if not accounts.password_matches(user['digest'], form.current):
-        raise HTTPException(400, '지금 비밀번호가 맞지 않아요.')
+        raise HTTPException(400, wrong_login('지금 비밀번호가 맞지 않아요.', user['username'], request.client.host))
     forget_tries(user['username'], request.client.host)
+    if form.new == form.current:
+        raise HTTPException(400, '지금과 다른 비밀번호로 정해 주세요.')
     digest = hashed(form.new, user['username'])
     with store.tx() as db:
         set_password(db, user, digest)

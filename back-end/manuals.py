@@ -120,6 +120,8 @@ async def upload(request: Request, admin=Depends(admin_user)):
             revision_date = datetime.date.fromisoformat(str(form.get('revision_date'))).isoformat()
         except ValueError:
             raise HTTPException(400, '개정일을 골라 주세요.') from None
+        if revision_date > (datetime.date.today() + datetime.timedelta(days=366)).isoformat():
+            raise HTTPException(400, '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
         if not hasattr(file, 'read') or not file.size:
             raise HTTPException(400, 'PDF 파일을 골라 주세요.')
         if file.size > MAX_BYTES:

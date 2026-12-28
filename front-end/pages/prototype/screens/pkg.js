@@ -55,6 +55,8 @@ function keepQuiz(qz) {
 }
 function resumeQuiz(result) {
   const s = pkgState
+  s.tries = result?.tries || 0
+  s.finished = Boolean(result?.done)
   if (result) s.firstScore = result.first
   if (result?.last) {
     s.answers = result.last.map((one, i) => courseQuiz[i].opts.indexOf(one.answer))
@@ -102,9 +104,10 @@ async function submitActivity(kind, answers) {
   button.disabled = true
   try {
     const result = await Api.call('/courses/' + encodeURIComponent(lesson.id) + '/results/' + kind,
-      {method:'POST', data:{answers}})
+      {method:'POST', data:{answers, tries: kind === 'quiz' ? state.tries : undefined}})
     return state === pkgState && button.isConnected ? result : null
   } catch (err) {
+    if (kind === 'quiz' && err.status === 409) { state.quiz.sent = true; keepQuiz(null) } // 이미 낸 퀴즈다. 여기 답은 이어 풀지 않는다
     if (button.isConnected) {
       button.disabled = false
       document.getElementById('submit-error').textContent = err.message
@@ -226,7 +229,7 @@ Pages['/pkg/video'] = {
   render() {
     const s = pkgState
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
-      ${s.position > 0 ? `<div class="notice blue small" id="resumed">지난번에 보던 ${clock(s.position)}부터 이어서 보여 드려요. <button class="link" type="button" id="fromStart">처음부터 보기</button></div>` : ''}
+      ${s.position >= 1 ? `<div class="notice blue small" id="resumed">지난번에 보던 ${clock(s.position)}부터 이어서 보여 드려요. <button class="link" type="button" id="fromStart">처음부터 보기</button></div>` : ''}
       <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
       <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
       ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.</p>'}
@@ -278,7 +281,7 @@ Pages['/pkg/video'] = {
         saved = (await Api.position(lesson.id, s.watched ? s.position : player.currentTime)).seen
       }
       keepPosition = () => { if (player.isConnected) save().catch(() => {}) } // 한 번 못 적어도 다음에 다시 적는다
-      if (s.position > 0) {
+      if (s.position >= 1) {
         player.onloadedmetadata = () => { player.currentTime = s.position }
         document.getElementById('fromStart').onclick = () => { player.currentTime = 0; document.getElementById('resumed').remove() }
       }
@@ -403,8 +406,8 @@ Pages['/pkg/quiz'] = {
           <div class="row-between"><strong>${title}</strong>
             <div class="dots">${list.map((_, k) => `<button class="${k === qz.i ? 'now' : qz.ans[k] ? 'done' : ''}" data-k="${k}" aria-label="${k + 1}번 문제"></button>`).join('')}<span class="small">${qz.i + 1} / ${list.length}</span></div>
           </div>
-          <h2 class="q">${qz.i + 1}. ${esc(q.q)}</h2>
-          <div class="options">${(qz.mode === 'retry' ? [...q.opts].reverse() : q.opts).map((o) => `<button class="option ${qz.ans[qz.i] === o ? 'sel' : ''}" data-o="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+          <h2 class="q" tabindex="-1">${qz.i + 1}. ${esc(q.q)}</h2>
+          <div class="options">${(qz.mode === 'retry' ? [...q.opts].reverse() : q.opts).map((o) => `<button class="option ${qz.ans[qz.i] === o ? 'sel' : ''}" data-o="${esc(o)}" aria-pressed="${qz.ans[qz.i] === o}">${esc(o)}</button>`).join('')}</div>
           ${qz.warn ? `<div class="notice orange small">${qz.warn}</div>` : ''}
         </div>
         <div class="bottom-btns">
@@ -419,20 +422,30 @@ Pages['/pkg/quiz'] = {
     const s = pkgState
     const qz = s.quiz
     const list = qz.list || courseQuiz.map((_, i) => i)
+    // 문제가 바뀌면 키보드 초점을 새 문제로 옮긴다
+    const ask = () => { render(); document.querySelector('h2.q').focus({ preventScroll: true }) }
     if (LIVE && lesson && qz.mode !== 'pre' && !qz.sent && qz.ans.some(Boolean)) keepQuiz(qz)
-    document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => { qz.i = Number(b.dataset.k); qz.warn = ''; render() }))
-    document.querySelectorAll('[data-o]').forEach((b) => (b.onclick = () => { qz.ans[qz.i] = b.dataset.o; render() }))
-    document.getElementById('prev').onclick = () => { qz.i -= 1; qz.warn = ''; render() }
-    document.getElementById('next').onclick = async () => {
+    document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => { qz.i = Number(b.dataset.k); qz.warn = ''; ask() }))
+    document.querySelectorAll('[data-o]').forEach((b, k) => (b.onclick = () => {
+      // 다시 그려도 보던 자리와 키보드 초점이 고른 보기에 남게 한다
+      const y = window.scrollY
+      qz.ans[qz.i] = b.dataset.o
+      render()
+      window.scrollTo(0, y)
+      document.querySelectorAll('[data-o]')[k].focus({ preventScroll: true })
+    }))
+    document.getElementById('prev').onclick = () => { qz.i -= 1; qz.warn = ''; ask() }
+    document.getElementById('next').onclick = async (event) => {
+      if (event.detail > 1) return // 빠르게 두 번 눌러도 문제를 건너뛰지 않는다
       const others = emptyElsewhere(qz, list.length)
-      if (qz.filling && others.length) { qz.i = others[0]; qz.warn = ''; return render() }
-      if (!qz.filling && qz.i < list.length - 1) { qz.i += 1; qz.warn = ''; return render() }
+      if (qz.filling && others.length) { qz.i = others[0]; qz.warn = ''; return ask() }
+      if (!qz.filling && qz.i < list.length - 1) { qz.i += 1; qz.warn = ''; return ask() }
       const empty = list.map((_, k) => (qz.ans[k] ? 0 : k + 1)).filter(Boolean)
       if (empty.length) {
         qz.filling = true
         qz.i = empty[0] - 1
         qz.warn = `${empty.join(', ')}번 문제를 아직 풀지 않았어요. 풀고 나면 제출할 수 있어요.`
-        return render()
+        return ask()
       }
       if (qz.mode === 'pre') { s.pre = courseQuiz.filter((q,i) => q.a === qz.ans[i]).length; s.watched = false; return go('/pkg/video') } // 사전 평가는 점수만 기록
       let checked = null // 서버가 채점한 결과. 정답과 해설은 모두 맞혔을 때만 온다
@@ -442,6 +455,7 @@ Pages['/pkg/quiz'] = {
         const result = await submitActivity('quiz', answers)
         if (!result) return
         qz.sent = true
+        s.tries += 1
         keepQuiz(null)
         s.answers = answers
         checked = result.details
@@ -453,6 +467,7 @@ Pages['/pkg/quiz'] = {
       const wrong = list.filter((qi, k) => checked ? !checked[qi].correct : bank[qi].a !== qz.ans[k])
       if (s.firstScore === null) s.firstScore = courseQuiz.length - wrong.length // 점수는 첫 제출 기준
       s.wrong = wrong
+      if (LIVE && !wrong.length && !isAdmin()) s.finished = true
       go(pkgPath('done'))
     }
   },
@@ -477,13 +492,14 @@ Pages['/pkg/done'] = {
     const first = s.firstScore ?? 4
     const game = s.gameScore ?? 2
     const pass = wrong.length === 0
+    const again = !pass && s.finished // 전에 모두 맞힌 퀴즈를 다시 풀다 틀렸다. 완료는 그대로 남는다
     return `
       ${pkgHeader(lesson ? esc(lesson.version) : '부스바 체결')}
       <main class="page worker">
         <div class="done-head">
           <div class="big-icon ${pass ? '' : 'warn'}">${pass ? '✓' : '!'}</div>
-          <div><h1>${pass ? (inLearn() ? '퀴즈를 모두 맞혔어요' : '교육을 마쳤어요') : `틀린 문제 ${wrong.length}개만 다시 풀면 끝나요`}</h1>
-          <p class="sub">${pass ? (inLearn() ? esc(learnState.now.name) : LIVE ? '교육영상 목록으로 돌아갈 수 있어요.' : '결과를 CSV로 저장해 주세요.') : '틀린 문제를 다시 확인해 주세요.'}</p></div>
+          <div><h1>${pass ? (inLearn() ? '퀴즈를 모두 맞혔어요' : '교육을 마쳤어요') : again ? `이번에는 ${wrong.length}개를 틀렸어요` : `틀린 문제 ${wrong.length}개만 다시 풀면 끝나요`}</h1>
+          <p class="sub">${pass ? (inLearn() ? esc(learnState.now.name) : LIVE ? '교육영상 목록으로 돌아갈 수 있어요.' : '결과를 CSV로 저장해 주세요.') : again ? '전에 모두 맞혀서 완료로 남아 있어요. 다시 풀지 않아도 돼요.' : '틀린 문제를 다시 확인해 주세요.'}</p></div>
         </div>
         <div class="result-cards">
           ${SHOW_GAME ? `<div class="card"><span class="muted small">미니게임 (참고)</span><strong class="huge">${game} / ${courseGames.length}</strong><span class="small">게임 맞힘</span></div>` : ''}
@@ -500,6 +516,7 @@ Pages['/pkg/done'] = {
         </div>`}
         <div class="bottom-btns">
           ${pass ? '' : `<button class="btn primary big" id="retry">틀린 문제 다시 풀기 (${wrong.length}개)</button>`}
+          ${!pass && inLearn() ? '<a class="btn big" href="#/learn/video/play">영상 다시 보기</a>' : ''}
           <button class="btn ${pass ? 'primary ' : ''}big" id="nextCourse" ${pass || inLearn() ? '' : 'disabled'}>${inLearn() ? '퀴즈 목록' : pass ? '교육영상 목록 ›' : '🔒 교육영상 목록'}</button>
         </div>
         <div class="export-row"><button class="btn" id="export">학습 결과 내보내기 (CSV)</button><span class="muted small">사번·이름·매뉴얼·판·교육영상·사전/사후 점수·다시 푼 횟수·완료 일시를 파일로 저장해 담당자에게 내요.</span></div>

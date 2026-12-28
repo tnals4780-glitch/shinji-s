@@ -18,6 +18,8 @@ function render() {
   if (learnPlay && (!learnState.now || (learnPlay[2] === 'done' && !pkgState.wrong))) return go('/learn/' + learnPlay[1])
   // 영상을 끝까지 보기 전에는 퀴즈 주소를 바로 열어도 영상으로 보낸다. 서버도 이때 낸 답은 받지 않는다
   if (path === '/learn/quiz/play' && !isAdmin() && !pkgState.watched) return go('/learn/video/play')
+  // 이미 낸 퀴즈는 뒤로 가기로 돌아와 다시 낼 수 없다. 뒤로 가기가 막히지 않게 주소를 바꿔 끼운다
+  if (path === '/learn/quiz/play' && pkgState.quiz.sent) return location.replace('#/learn/quiz')
   if (path === '/pkg/quiz' && LIVE && lesson && Store.company && !isAdmin() && !pkgState.watched) return go('/pkg/video')
   if (path === '/admin') return go('/admin/members')
   if (path === '/admin/jobs') return go('/home') // 변환 작업 현황은 변환 작업에 합쳤다

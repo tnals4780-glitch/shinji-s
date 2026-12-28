@@ -210,8 +210,8 @@ function loadChecks(s) {
   const want = s.course.id + s.course.status
   if (s.checkingFor === want) return
   s.checkingFor = want; s.checks = null
-  Api.checks(s.course.id).then((c) => { if (previewState === s && s.course?.id + s.course?.status === want) { s.checks = { ...c, id: want }; render() } })
-    .catch((err) => { s.checks = { id: want, passed: false, checks: [{ ok: false, label: '자동 점검을 불러오지 못했어요', detail: err.message }] }; render() })
+  Api.checks(s.course.id).then((c) => { if (previewState === s && s.course?.id + s.course?.status === want) { s.checks = { ...c, id: want }; redrawPreview() } })
+    .catch((err) => { s.checks = { id: want, passed: false, checks: [{ ok: false, label: '자동 점검을 불러오지 못했어요', detail: err.message }] }; redrawPreview() })
 }
 
 function bindStudioMedia(course) {
@@ -290,6 +290,9 @@ function bindStudioMedia(course) {
 }
 // 서버에서 이 매뉴얼의 최신 교육영상을 불러온다. 만드는 중이면 3초 뒤 다시.
 let previewTimer = null
+// 불러오는 사이에 다른 화면으로 갔으면 그 화면을 다시 그리지 않는다. 다시 그리면 적던 글과 열린 창이 사라진다
+function redrawPreview() { if (['#/preview', '#/publish'].includes(location.hash)) render() }
+
 async function loadCourse() {
   const s = previewState
   clearTimeout(previewTimer)
@@ -301,11 +304,11 @@ async function loadCourse() {
     const changed = !s.course || s.course.id !== fresh.id || s.course.status !== fresh.status
     s.course = fresh
     s.error = ''
-    if (changed) { s.captions = null; render() }
+    if (changed) { s.captions = null; redrawPreview() }
     else if (document.getElementById('making')) document.getElementById('making').textContent = fresh.progress || ''
     if (fresh.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
   } catch (err) {
     s.error = err.message
-    if (['#/preview', '#/publish'].includes(location.hash)) render()
+    redrawPreview()
   }
 }

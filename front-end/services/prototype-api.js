@@ -15,7 +15,7 @@ const Api = {
       headers: json ? { 'Content-Type': 'application/json' } : undefined,
       body: json ? JSON.stringify(data) : data,
       keepalive, // 창을 닫아도 끝까지 보낸다
-    })
+    }).catch(() => { throw new Error('서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.') }) // 브라우저의 영어 문구 대신
     const body = await res.json().catch(() => ({}))
     // 로그인 없이 여는 화면(로그인, 가입 등)에서는 로그인 화면으로 보내지 않는다
     const open = typeof PUBLIC_ROUTES !== 'undefined' && PUBLIC_ROUTES.includes(location.hash.replace('#', '') || '/')
@@ -44,6 +44,7 @@ const Api = {
   // 직원 관리. action: stop 정지 · open 정지 해제 · reset 비밀번호 초기화(답에 임시 비밀번호) · leave 퇴사 · back 퇴사 취소
   members: () => Api.call('/members'),
   addMember: (data) => Api.call('/members/add', { method: 'POST', data }),
+  editMember: (data) => Api.call('/members/edit', { method: 'POST', data }),
   memberAction: (number, action, reason) => Api.call('/members/action', { method: 'POST', data: { number, action, reason } }),
   // 관리자 추가. 답에 임시 비밀번호가 온다. 넘기기는 memberAction(받을 관리자 ID, 'hand', 사유)
   addAdmin: (admin_id) => Api.call('/members/admins', { method: 'POST', data: { admin_id } }),

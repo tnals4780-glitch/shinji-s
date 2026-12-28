@@ -431,12 +431,13 @@ def watched(key: Key, user=Depends(current_user)):
 
 # ---- 퀴즈 채점과 학습 결과 ----
 def quiz_of(user):
-    """푼 퀴즈마다 첫 점수(first), 모두 맞힌 적이 있는지(done), 아직 틀린 문제 수(left), 이어 풀 때 쓸 마지막 답(last)."""
+    """푼 퀴즈마다 첫 점수(first), 모두 맞힌 적이 있는지(done), 낸 횟수(tries), 아직 틀린 문제 수(left), 이어 풀 때 쓸 마지막 답(last)."""
     found = {}
     for row in store.many('''SELECT c.generation_id AS id, r.score, r.total, r.details FROM wisync.content_results r
                              JOIN wisync.contents c ON c.content_id = r.content_id
                              WHERE r.account_id=%s AND r.content_kind='quiz' ORDER BY r.content_result_id''', (user['id'],)):
-        one = found.setdefault(row['id'], {'first': row['score'], 'total': row['total'], 'done': False})
+        one = found.setdefault(row['id'], {'first': row['score'], 'total': row['total'], 'done': False, 'tries': 0})
+        one['tries'] += 1
         one['done'] = one['done'] or row['score'] == row['total']
         one['left'] = 0 if one['done'] else row['total'] - row['score']
         one['last'] = None if one['done'] else without_answers(row['details'])
@@ -450,6 +451,7 @@ def without_answers(details):
 
 class Answers(BaseModel):
     answers: list[int] = Field(max_length=100)
+    tries: int | None = None  # 화면이 알고 있는, 지금까지 낸 횟수
 
 
 @router.post('/courses/{key}/results/quiz')
@@ -468,7 +470,20 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
                for answer, one in zip(form.answers, questions)]
     score = sum(one['correct'] for one in details)
     with store.tx() as db:
-        result = db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
+        # 창 두 개에서 같은 퀴즈를 내면 한 번만 적는다. 동시에 내도 차례대로 센다
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('wisync quiz'), %s)", (user['id'],))
+        sent = db.execute('''SELECT count(*) AS n FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                             WHERE r.account_id=%s AND r.content_kind='quiz' AND c.generation_id=%s''', (user['id'], key)).fetchone()['n']
+        saved = False
+        if form.tries is not None and form.tries != sent:
+            # 저장한 뒤 연결이 끊겨 결과를 못 받은 직원이 같은 답을 다시 내면, 새로 적지 않고 그 결과를 돌려준다
+            last = db.execute('''SELECT r.details FROM wisync.content_results r JOIN wisync.contents c ON c.content_id = r.content_id
+                                 WHERE r.account_id=%s AND r.content_kind='quiz' AND c.generation_id=%s
+                                 ORDER BY r.content_result_id DESC LIMIT 1''', (user['id'], key)).fetchone()
+            saved = form.tries + 1 == sent and [one['answer'] for one in last['details']] == [one['answer'] for one in details]
+            if not saved:
+                raise HTTPException(409, '이미 낸 퀴즈예요. 퀴즈 목록에서 다시 열어 주세요.')
+        result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
                                SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
                                WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
                             (user['id'], score, len(details), store.as_json(details), key)).fetchone()
