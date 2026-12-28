@@ -58,8 +58,8 @@ def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_us
             raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요.')
         if row['status'] != 'approved':
             raise HTTPException(409, '내용 확인에서 승인한 뒤에 만들 수 있어요.')
-        if not llm.module and row['mode'] != 'sample':
-            raise HTTPException(409, 'AI 연결 대기 중이에요. AI가 연결되면 영상과 퀴즈를 만들 수 있어요. 내용은 저장했어요.')
+        if not llm.can_generate and row['mode'] != 'sample':
+            raise HTTPException(409, '영상과 퀴즈를 만드는 AI는 아직 연결되지 않았어요. 연결되면 만들 수 있어요. 내용은 저장했어요.')
         if is_making(db, key):
             raise HTTPException(409, '이미 만들고 있어요. 끝난 뒤에 다시 해 주세요.')
         course = db.execute('INSERT INTO wisync.generations(manual_id, manual_revision) VALUES (%s, %s) RETURNING generation_id',
@@ -222,8 +222,8 @@ def body_of(row):
 
 @router.get('/llm')
 def llm_state(admin=Depends(admin_user)):
-    """LLM 담당의 기능이 연결됐는지, 예시 자료를 넣을 수 있는지."""
-    return {'connected': bool(llm.module), 'sample': llm.sample_ready()}
+    """LLM 담당의 기능이 연결됐는지(connected 매뉴얼 정리, content 영상·퀴즈), 예시 자료를 넣을 수 있는지."""
+    return {'connected': bool(llm.module), 'content': llm.can_generate, 'sample': llm.sample_ready()}
 
 
 @router.get('/courses')

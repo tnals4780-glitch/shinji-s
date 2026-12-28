@@ -29,6 +29,7 @@ NEEDED = [
     ('wisync_server', 'manual_work', 'deleted_by', 'tables.sql'),
     ('wisync_server', 'generation_work', 'replaced', 'tables.sql'),
     ('wisync_server', 'video_views', 'watched_at', 'tables.sql'),
+    ('wisync_server', 'step_embeddings', 'embedding', 'tables.sql'),
 ]
 # tables.sql이 값을 옮기고 지우는 예전 자리. 남아 있으면 아직 옮기지 않은 것이다
 OLD = [('manual_work', 'revision'), ('approved_outlines', 'outline'), ('review_logs', 'action'),

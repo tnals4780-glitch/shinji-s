@@ -201,8 +201,10 @@ Pages['/home'] = {
       // 화면은 "지울 때까지 남는다"인데 서버는 아직 7일 뒤 지울 수 있어서 숨기지 않고 알린다
       document.getElementById('serverNote').innerHTML = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>올린 지 7일이 지나면 자동으로 지우게 되어 있어요.</b> 계속 두려면 서버 담당자에게 WISYNC_AUTO_DELETE를 0으로 바꿔 달라고 해 주세요.</div>' : ''
       const note = document.getElementById('serverNote')
-      if (llm && !llm.connected && !note.innerHTML) {
-        note.innerHTML = `<div class="notice blue small" id="llmNote"><b>AI 연결 대기 중이에요.</b> 올린 PDF는 저장해 두고, AI가 연결되면 이어서 정리해요.
+      if (llm && !(llm.connected && llm.content) && !note.innerHTML) {
+        note.innerHTML = `<div class="notice blue small" id="llmNote">${llm.connected
+          ? '<b>영상·퀴즈 만들기는 아직 연결되지 않았어요.</b> 매뉴얼 정리와 내용 확인까지 할 수 있고, 연결되면 이어서 만들 수 있어요.'
+          : '<b>AI 연결 대기 중이에요.</b> 올린 PDF는 저장해 두고, AI가 연결되면 이어서 정리해요.'}
           ${llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
         const add = document.getElementById('addSample')
         if (add) add.onclick = async () => {

@@ -56,4 +56,4 @@ def status(admin=Depends(admin_user)):
                                    WHERE w.deleted_at IS NULL AND m.status IN ('waiting', 'converting')) AS manuals,
                                   (SELECT count(*) FROM wisync.generations WHERE status IN ('waiting', 'generating')) AS courses""")
     return {'checked': time.time(), 'disk': {**store.disk(), 'files': files_size(), 'busy': store.BUSY, 'full': store.FULL},
-            'database': database, 'llm': {'connected': bool(llm.module), **waiting}, 'addresses': network_addresses()}
+            'database': database, 'llm': {'connected': bool(llm.module), 'content': llm.can_generate, **waiting}, 'addresses': network_addresses()}
