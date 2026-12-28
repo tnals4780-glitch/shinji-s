@@ -38,7 +38,35 @@ async function openCourse(id, still = () => true) {
   pkgState.watched = isAdmin() || Boolean(c.watched)
   pkgState.position = c.position || 0
   pkgState.seen = c.seen || 0
+  resumeQuiz(c.quiz)
   return true
+}
+
+// 풀던 답은 이 기기에 사람·자료별로 적어 두고, 틀린 문제는 서버가 기억한 마지막 답에서 찾는다
+const quizKey = (id) => `wisync-quiz:${Store.company?.number}:${id}`
+function keptQuiz(id) {
+  try { return JSON.parse(localStorage.getItem(quizKey(id))) } catch (e) { return null }
+}
+function keepQuiz(qz) {
+  try {
+    if (qz) localStorage.setItem(quizKey(lesson.id), JSON.stringify(qz))
+    else localStorage.removeItem(quizKey(lesson.id))
+  } catch (e) {} // 저장소를 막아 둔 브라우저에서는 이어 풀기만 안 된다
+}
+function resumeQuiz(result) {
+  const s = pkgState
+  if (result) s.firstScore = result.first
+  if (result?.last) {
+    s.answers = result.last.map((one, i) => courseQuiz[i].opts.indexOf(one.answer))
+    s.wrong = result.last.flatMap((one, i) => one.correct ? [] : [i])
+    result.last.forEach((one, i) => { courseQuiz[i].step = one.step + '단계' })
+    s.quiz = { mode: 'retry', i: 0, ans: [], list: s.wrong, warn: '' }
+  }
+  // 다른 기기에서 제출해 풀 문제가 달라졌으면 적어 둔 답은 쓰지 않는다
+  const kept = keptQuiz(lesson.id)
+  if (!kept) return
+  if (String(kept.list) === String(s.quiz.list)) s.quiz = kept
+  else keepQuiz(null)
 }
 
 async function listPublished() {
@@ -126,8 +154,13 @@ function learnSteps(now) {
 const AFTER_VIDEO = SHOW_GAME ? '미니게임으로' : '퀴즈로'
 function goAfterVideo() {
   if (SHOW_GAME) return go('/pkg/game')
-  pkgState.quiz = { mode: 'post', i: 0, ans: [], list: null, warn: '' }
+  if (!LIVE || pkgState.quiz.mode === 'pre') pkgState.quiz = { mode: 'post', i: 0, ans: [], list: null, warn: '' } // 서버에서는 풀던 퀴즈를 이어 푼다
   go(pkgPath('quiz'))
+}
+// 지금 문제 말고 아직 안 푼 문제. 지금 문제 뒤의 것부터
+function emptyElsewhere(qz, count) {
+  const empty = Array.from({ length: count }, (_, k) => k).filter((k) => k !== qz.i && !qz.ans[k])
+  return [...empty.filter((k) => k > qz.i), ...empty.filter((k) => k < qz.i)]
 }
 function shuffled(arr) { // 바 순서 섞기 (항상 같은 순서로 섞어 화면이 매번 같게)
   return arr.map((b, i) => [b, i]).sort((a, b) => ((a[1] * 7 + 3) % arr.length) - ((b[1] * 7 + 3) % arr.length))
@@ -359,8 +392,9 @@ Pages['/pkg/quiz'] = {
     const qz = s.quiz
     const list = qz.list || courseQuiz.map((_, i) => i) // 다시 풀기면 틀린 문제만
     const q = (!LIVE && !lesson && qz.mode === 'retry' ? RETRY_QUIZ : courseQuiz)[list[qz.i]]
-    const last = qz.i === list.length - 1
-    const title = qz.mode === 'pre' ? '사전 평가' : qz.mode === 'retry' ? '틀린 문제 다시 풀기 (같은 단계 다른 문제)' : '퀴즈'
+    // 빈 문제가 있어 제출이 막힌 뒤에는(qz.filling) 빈 문제만 차례로 보여 주고, 다 풀면 제출한다
+    const last = qz.filling ? !emptyElsewhere(qz, list.length).length : qz.i === list.length - 1
+    const title = qz.mode === 'pre' ? '사전 평가' : qz.mode === 'retry' ? `틀린 문제 다시 풀기${LIVE || lesson ? '' : ' (같은 단계 다른 문제)'}` : '퀴즈'
     return `
       ${pkgHeader(lesson ? esc(lesson.version) : '부스바 체결')}
       <main class="page worker">
@@ -378,20 +412,28 @@ Pages['/pkg/quiz'] = {
           <button class="btn big" id="prev" ${qz.i === 0 ? 'disabled' : ''}>‹ 이전 문제</button>
           <button class="btn primary big" id="next">${last ? '제출하기' : '다음 문제 ›'}</button>
         </div>
-        <p class="hint center">보기를 누르면 선택만 돼요. 채점과 해설은 제출한 뒤에 봐요.</p>
+        <p class="hint center">보기를 누르면 선택만 돼요. 채점과 해설은 제출한 뒤에 봐요.${LIVE ? ' 나갔다 와도 이 기기에서 이어서 풀 수 있어요.' : ''}</p>
       </main>`
   },
   mount() {
     const s = pkgState
     const qz = s.quiz
     const list = qz.list || courseQuiz.map((_, i) => i)
+    if (LIVE && lesson && qz.mode !== 'pre' && !qz.sent && qz.ans.some(Boolean)) keepQuiz(qz)
     document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => { qz.i = Number(b.dataset.k); qz.warn = ''; render() }))
     document.querySelectorAll('[data-o]').forEach((b) => (b.onclick = () => { qz.ans[qz.i] = b.dataset.o; render() }))
     document.getElementById('prev').onclick = () => { qz.i -= 1; qz.warn = ''; render() }
     document.getElementById('next').onclick = async () => {
-      if (qz.i < list.length - 1) { qz.i += 1; qz.warn = ''; return render() }
+      const others = emptyElsewhere(qz, list.length)
+      if (qz.filling && others.length) { qz.i = others[0]; qz.warn = ''; return render() }
+      if (!qz.filling && qz.i < list.length - 1) { qz.i += 1; qz.warn = ''; return render() }
       const empty = list.map((_, k) => (qz.ans[k] ? 0 : k + 1)).filter(Boolean)
-      if (empty.length) { qz.warn = `${empty.join(', ')}번 문제를 아직 풀지 않았어요.`; return render() }
+      if (empty.length) {
+        qz.filling = true
+        qz.i = empty[0] - 1
+        qz.warn = `${empty.join(', ')}번 문제를 아직 풀지 않았어요. 풀고 나면 제출할 수 있어요.`
+        return render()
+      }
       if (qz.mode === 'pre') { s.pre = courseQuiz.filter((q,i) => q.a === qz.ans[i]).length; s.watched = false; return go('/pkg/video') } // 사전 평가는 점수만 기록
       let checked = null // 서버가 채점한 결과. 정답과 해설은 모두 맞혔을 때만 온다
       if (LIVE) {
@@ -399,6 +441,8 @@ Pages['/pkg/quiz'] = {
         list.forEach((qi,k) => { answers[qi] = courseQuiz[qi].opts.indexOf(qz.ans[k]) })
         const result = await submitActivity('quiz', answers)
         if (!result) return
+        qz.sent = true
+        keepQuiz(null)
         s.answers = answers
         checked = result.details
         checked.forEach((detail,i) => Object.assign(courseQuiz[i],
@@ -455,8 +499,8 @@ Pages['/pkg/done'] = {
           <ol class="small"><li>M10 볼트는 토크 렌치로 40 N·m</li><li>①번 볼트부터 대각선 순서로 조이기</li><li>조인 볼트는 다시 조이지 않고 마킹</li></ol>
         </div>`}
         <div class="bottom-btns">
-          ${pass ? '' : `<button class="btn big" id="retry">틀린 문제 다시 풀기 (${wrong.length}개)</button>`}
-          <button class="btn primary big" id="nextCourse" ${pass || inLearn() ? '' : 'disabled'}>${inLearn() ? '퀴즈 목록' : pass ? '교육영상 목록 ›' : '🔒 교육영상 목록'}</button>
+          ${pass ? '' : `<button class="btn primary big" id="retry">틀린 문제 다시 풀기 (${wrong.length}개)</button>`}
+          <button class="btn ${pass ? 'primary ' : ''}big" id="nextCourse" ${pass || inLearn() ? '' : 'disabled'}>${inLearn() ? '퀴즈 목록' : pass ? '교육영상 목록 ›' : '🔒 교육영상 목록'}</button>
         </div>
         <div class="export-row"><button class="btn" id="export">학습 결과 내보내기 (CSV)</button><span class="muted small">사번·이름·매뉴얼·판·교육영상·사전/사후 점수·다시 푼 횟수·완료 일시를 파일로 저장해 담당자에게 내요.</span></div>
         ${LIVE && inLearn() && Store.company?.role === 'admin' ? '<div class="notice orange small">관리자 계정으로 푼 점수는 저장하지 않아요.</div>' : ''}

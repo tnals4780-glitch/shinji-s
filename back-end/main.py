@@ -95,7 +95,8 @@ def not_yet(path: str):
 
 @app.get('/')
 def home():
-    return RedirectResponse(auth.PAGE + ('#/login' if auth.has_admin() else '#/setup'))
+    # 여기서 #/login을 붙이면 주소에 적힌 화면(/#/results)이 지워진다. 화면이 없으면 router.js가 로그인을 연다
+    return RedirectResponse(auth.PAGE + ('' if auth.has_admin() else '#/setup'))
 
 
 app.mount('/assets', StaticFiles(directory=FRONTEND))

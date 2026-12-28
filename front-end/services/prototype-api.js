@@ -22,8 +22,9 @@ const Api = {
     if (res.status === 401 && path !== '/login' && !open) {
       // 저장하지 않은 내용이 있으면 화면을 지우지 않는다. 새 탭에서 로그인하면 이어서 저장할 수 있다
       if (unsaved) throw Object.assign(new Error('로그인이 끝났어요. 이 창은 그대로 두고 새 탭에서 로그인한 뒤, 여기로 돌아와 다시 저장해 주세요.'), { status: 401 })
-      if (path === '/session') { sessionStorage.clear(); go('/login') } // 화면을 처음 여는 중이라 지울 것이 없다
-      else endSession('로그인이 끝났어요. 다시 로그인해 주세요.')
+      const back = location.hash.slice(1) // 로그인하면 보려던 화면으로 돌아간다
+      if (path === '/session') { sessionStorage.clear(); sessionStorage.setItem('after-login', back); go('/login') } // 화면을 처음 여는 중이라 지울 것이 없다
+      else endSession('로그인이 끝났어요. 다시 로그인해 주세요.', back)
     }
     if (!res.ok) {
       const err = new Error(typeof body.detail === 'string' ? body.detail : '요청을 처리하지 못했어요. 입력값을 확인해 주세요.')

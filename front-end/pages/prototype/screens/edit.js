@@ -2,7 +2,7 @@
 // 내용 확인의 "전체 내용 보기·수정"과 미리보기의 "수정"에서 들어온다.
 // 맨 위 탭은 그대로 두고, 아래 목록·수정 칸만 바꿔 그린다(화면 전체를 다시 열지 않음).
 // 고친 값은 저장 버튼 없이 뒤에서 자동 저장하고, 영상 자막을 고치면 그 장면 음성을 뒤에서 다시 만든다.
-let editState = { tab: 'quiz', sel: 0, dirty: false, saved: '10:20', voice: '' }
+let editState = { from: 'review', tab: 'quiz', sel: 0, dirty: false, saved: '10:20', voice: '' }
 
 function editLower() {
   const s = editState
@@ -224,7 +224,7 @@ if (LIVE) {
               photoFinding?.status === 'unavailable' ? '<p>AI가 사진을 확인하지 못했어요. 직접 확인해 주세요.</p>' : ''}
             ${regions.map((_, index) => `<button type="button" class="btn" data-region="${index}">표시 위치 ${index+1}</button>`).join('')}
           </section>
-        </div><a class="btn" href="#/review">내용 확인으로 돌아가기</a></main>`
+        </div><a class="btn" href="#/${editState.from}">${editState.from === 'preview' ? '미리보기로' : '내용 확인으로'} 돌아가기</a></main>`
     },
     mount() {
       bindLogout()

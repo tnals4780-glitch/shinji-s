@@ -230,8 +230,9 @@ def llm_state(admin=Depends(admin_user)):
 def courses(user=Depends(current_user)):
     rows = store.many(ROW + ' ORDER BY g.generation_id DESC')
     if user['role'] != 'admin':
-        seen = watched_by(user)
-        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': int(row['id']) in seen}
+        seen, quiz = watched_by(user), quiz_of(user)
+        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': int(row['id']) in seen,
+                 'quiz': {name: value for name, value in quiz.get(int(row['id']), {}).items() if name != 'last'} or None}
                 for row in rows if row['status'] == 'published']
     return [{**row, 'progress': progress.get(int(row['id']), '')} for row in rows]
 
@@ -245,7 +246,7 @@ def course(key: Key, user=Depends(current_user)):
         body['quiz'] = [{'prompt': one['prompt'], 'choices': one['choices']} for one in body['quiz']]
         watch = store.one(WATCH + ' WHERE w.account_id=%s AND c.generation_id=%s', (user['id'], key))
         row = {**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')},
-               **(watch or {'watched': False, 'position': 0, 'seen': 0})}
+               **(watch or {'watched': False, 'position': 0, 'seen': 0}), 'quiz': quiz_of(user).get(int(key))}
     return {**row, 'body': body}
 
 
@@ -429,6 +430,24 @@ def watched(key: Key, user=Depends(current_user)):
 
 
 # ---- 퀴즈 채점과 학습 결과 ----
+def quiz_of(user):
+    """푼 퀴즈마다 첫 점수(first), 모두 맞힌 적이 있는지(done), 아직 틀린 문제 수(left), 이어 풀 때 쓸 마지막 답(last)."""
+    found = {}
+    for row in store.many('''SELECT c.generation_id AS id, r.score, r.total, r.details FROM wisync.content_results r
+                             JOIN wisync.contents c ON c.content_id = r.content_id
+                             WHERE r.account_id=%s AND r.content_kind='quiz' ORDER BY r.content_result_id''', (user['id'],)):
+        one = found.setdefault(row['id'], {'first': row['score'], 'total': row['total'], 'done': False})
+        one['done'] = one['done'] or row['score'] == row['total']
+        one['left'] = 0 if one['done'] else row['total'] - row['score']
+        one['last'] = None if one['done'] else without_answers(row['details'])
+    return found
+
+
+def without_answers(details):
+    """모두 맞히기 전에는 정답과 해설을 주지 않는다. 그대로 베껴 다시 낼 수 있기 때문이다."""
+    return [{name: one[name] for name in ('correct', 'answer', 'step', 'locator')} for one in details]
+
+
 class Answers(BaseModel):
     answers: list[int] = Field(max_length=100)
 
@@ -455,8 +474,8 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
                             (user['id'], score, len(details), store.as_json(details), key)).fetchone()
         if not result:  # 푸는 사이에 관리자가 지웠다
             raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
-    if score < len(details):  # 모두 맞히기 전에는 정답과 해설을 주지 않는다. 그대로 베껴 다시 낼 수 있기 때문이다
-        details = [{name: one[name] for name in ('correct', 'answer', 'step', 'locator')} for one in details]
+    if score < len(details):
+        details = without_answers(details)
     return {'score': score, 'total': len(details), 'details': details}
 
 
