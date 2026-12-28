@@ -29,6 +29,7 @@ NEEDED = [
     ('wisync_server', 'manual_work', 'deleted_by', 'tables.sql'),
     ('wisync_server', 'generation_work', 'replaced', 'tables.sql'),
     ('wisync', 'video_watches', 'watched_at', '008'),
+    ('wisync', 'video_scenes', 'caution', '011'),
     ('wisync_server', 'step_embeddings', 'embedding', 'tables.sql'),
 ]
 # 서버가 표마다 실제로 쓰는 권한: (표 전체의 권한, 고치는 칼럼). 쓰는 SQL이 바뀌면 여기도 바꾼다

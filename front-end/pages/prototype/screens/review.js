@@ -94,14 +94,14 @@ function reviewItems() {
       // 토크 문제는 규격 칸이 아니라 정리 내용의 "토크 …" 줄에서 값을 고른다 (공정표 단계)
       // "토크 렌치로 조인다"처럼 값이 아닌 글은 고르지 않는다. 값만 적힌 줄이어야 한다
       const torque = /토크/.test(issue) && (step.detail || '').match(TORQUE_LINE)
-      const field = !automatic && step.spec ? 'spec' : 'detail'
+      const field = !automatic && step.spec ? 'spec' : step.detail ? 'detail' : 'caution' // 주의사항만 있는 단계는 주의사항을 확인한다
       let candidates, apply
       if (torque) {
         candidates = [[torque[2].trim(), '원문 표 토크 칸 그대로']]
         apply = (st, v) => { st.detail = st.detail.replace(TORQUE_LINE, (_, label) => label + v) }
       } else {
-        candidates = [[step[field], field === 'spec' ? '정리한 규격' : '정리한 내용']]
-        if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장'])
+        candidates = [[step[field], { spec: '정리한 규격', detail: '정리한 내용', caution: '정리한 주의사항' }[field]]]
+        if (field !== 'spec' && step.quote !== step[field] && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장'])
         apply = (st, v) => { st[field] = v }
       }
       list.push({

@@ -16,7 +16,7 @@ function previewData() {
   const steps = b.study_steps || []
   const byId = Object.fromEntries(steps.map((st) => [st.id, st]))
   return {
-    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail, start: st.start, end: st.end })),
+    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail, caution: sceneCaution(st), start: st.start, end: st.end })),
     games: b.cards && b.cards.length ? [{ title: '작업 순서 맞추기', bars: (b.order || []).map((id) => byId[id]?.title || id) }] : [],
     quiz: (b.quiz || []).map((q) => ({ q: q.prompt, a: q.choices[q.correct], step: `${q.step}단계` })),
     video: b.items?.video?.status === 'ready' ? Api.videoUrl(c.id) : null,
@@ -84,7 +84,8 @@ Pages['/preview'] = {
             : `<div class="video"><span class="marker">①</span><span class="muted">${LIVE ? '영상이 아직 없어요. 아래 장면별 자막만 먼저 보여 드려요.' : '영상 화면 (매뉴얼 그림 + 번호 표시 + 음성 해설)'}</span></div>`}
           ${!LIVE && s.editing
             ? `<div class="caption-edit"><input id="capInput" value="${esc(s.captions[s.scene])}" /><button class="btn primary" id="capSave">저장 (이 장면 음성만 다시 만들기)</button></div>`
-            : LIVE ? `<p class="caption" id="sceneText">${esc(s.captions[s.scene])}</p>` : `<button class="caption" id="capEdit">${esc(s.captions[s.scene])} ✎</button>`}
+            : LIVE ? `<p class="caption" id="sceneText" ${s.captions[s.scene] ? '' : 'hidden'}>${esc(s.captions[s.scene])}</p>
+              <p class="notice orange small scene-caution" id="sceneCaution" ${VIDEO_STEPS[s.scene]?.caution ? '' : 'hidden'}><strong>주의사항</strong> <span>${esc(VIDEO_STEPS[s.scene]?.caution)}</span></p>` : `<button class="caption" id="capEdit">${esc(s.captions[s.scene])} ✎</button>`}
           <div class="scenes">${VIDEO_STEPS.map((v, i) => `<button class="${i <= s.scene ? 'on' : ''}" data-scene="${i}" title="${esc(v.name)}"></button>`).join('')}</div>
         </div>`
     } else if (s.tab === 'game') {
@@ -176,7 +177,14 @@ Pages['/preview'] = {
     const showScene = (i) => {
       s.scene = i
       document.getElementById('sceneName').textContent = scenes[i].name
-      document.getElementById('sceneText').textContent = scenes[i].caption
+      const text = document.getElementById('sceneText')
+      text.textContent = scenes[i].caption
+      const caution = document.getElementById('sceneCaution')
+      if (caution) {
+        text.hidden = !scenes[i].caption
+        caution.hidden = !scenes[i].caution
+        caution.querySelector('span').textContent = scenes[i].caution
+      }
       document.querySelectorAll('[data-scene]').forEach((b) => b.classList.toggle('on', Number(b.dataset.scene) <= i))
     }
     if (player) player.ontimeupdate = () => {

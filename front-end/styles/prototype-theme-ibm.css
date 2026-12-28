@@ -355,6 +355,10 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .check-btns { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
 .pkg-title .ver { margin: 0; }
 .notice.missing { margin: 8px 0 12px; }
+/* 장면의 주의사항 */
+.scene-caution { margin: 8px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+.cautions ul { margin: 4px 0 0; padding-left: 20px; }
+.cautions p { margin: 0 0 4px; white-space: pre-line; overflow-wrap: anywhere; }
 .track .tick.later { opacity: 0.3; }
 .export-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 16px; }
 .danger-zone { border-color: #ffb3b8; }

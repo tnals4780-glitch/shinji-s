@@ -132,9 +132,9 @@ def save_content(course, path, steps, made):
         video, quiz = add('video'), add('quiz')
         db.execute('INSERT INTO wisync.content_videos(content_id, file_path, duration_seconds) VALUES (%s, %s, %s)',
                    (video, path, made['seconds']))
-        db.cursor().executemany('''INSERT INTO wisync.video_scenes(content_id, scene_no, title, caption, locator, start_seconds, end_seconds)
-                                   VALUES (%s, %s, %s, %s, %s, %s, %s)''',
-                                [(video, step['no'], step['title'], step['detail'], step['locator'], scene['start'], scene['end'])
+        db.cursor().executemany('''INSERT INTO wisync.video_scenes(content_id, scene_no, title, caption, caution, locator, start_seconds, end_seconds)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)''',
+                                [(video, step['no'], step['title'], step['detail'], step['caution'], step['locator'], scene['start'], scene['end'])
                                  for step, scene in zip(steps, made['scenes'])])  # 순서가 같은 것은 llm.py가 확인했다
         for number, one in enumerate(made['quiz'], 1):
             question = db.execute('''INSERT INTO wisync.quiz_questions(content_id, question_no, prompt, step_label, explanation)
@@ -232,7 +232,7 @@ def body_of(row):
         item = {'status': row['status'], 'error': row['error']}
         return {'items': {'video': item, 'quiz': item}} if row['status'] == 'failed' else {}
     with store.tx() as db:
-        found = db.execute('''SELECT s.scene_no AS id, s.title, s.caption AS detail, s.locator, v.duration_seconds::float8 AS seconds,
+        found = db.execute('''SELECT s.scene_no AS id, s.title, s.caption AS detail, s.caution, s.locator, v.duration_seconds::float8 AS seconds,
                                      s.start_seconds::float8 AS start, s.end_seconds::float8 AS end
                               FROM wisync.contents c JOIN wisync.content_videos v ON v.content_id = c.content_id
                               JOIN wisync.video_scenes s ON s.content_id = v.content_id
@@ -313,7 +313,10 @@ def run_checks(row):
     items = body.get('items', {})
     made = [items.get(kind, {}).get('status') == 'ready' for kind in ('video', 'quiz')] + [video_path(row['id']) is not None]
     scenes, questions = body.get('scenes', []), body.get('quiz', [])
-    same = [(one['id'], one['title'], one['detail']) for one in scenes] == [(s['no'], s['title'], s['detail']) for s in steps]
+    # 011 전에 만든 장면은 주의사항이 빈 글이다. 비어 있으면 견주지 않는다
+    same = len(scenes) == len(steps) and all(
+        (one['id'], one['title'], one['detail'], one['caution'] or s['caution']) == (s['no'], s['title'], s['detail'], s['caution'])
+        for one, s in zip(scenes, steps))
     known = {step['no'] for step in steps}
     grounded = bool(questions) and all(one['step'] in known and len(set(one['choices'])) == len(one['choices']) >= 2 for one in questions)
     wrong = wrong_answers(questions, steps) if grounded else []

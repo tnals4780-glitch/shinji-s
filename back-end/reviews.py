@@ -58,8 +58,12 @@ def check_steps(old, new, sections, every):
     result, mismatches, log = [], [], []
     for number, (before, step) in enumerate(zip(pair_steps(old, new), new), 1):
         step = {**step, **{key: step[key].strip() for key in TEXTS}}
-        if not step['title'] or not step['detail'] or not step['quote']:
-            raise HTTPException(400, f'{number}단계의 작업 제목, 작업 설명, 원문 근거를 적어 주세요.')
+        if not step['title'] or not step['quote']:
+            raise HTTPException(400, f'{number}단계의 작업 제목과 원문 근거를 적어 주세요.')
+        if not step['detail'] and before and before['detail'].strip():
+            raise HTTPException(400, f'{number}단계의 작업 설명을 적어 주세요. 있던 설명은 비울 수 없어요.')
+        if not step['detail'] and not step['caution']:
+            raise HTTPException(400, f'{number}단계의 작업 설명이나 주의사항을 적어 주세요.')
         if step['locator'] not in texts:
             raise HTTPException(400, f'{number}단계의 원문 위치를 골라 주세요.')
         if flat(step['quote']) not in texts[step['locator']]:
@@ -85,12 +89,12 @@ def check_steps(old, new, sections, every):
             log.append((action, number, step['title'], item, was, now, reason, step['locator']))
 
         if not before:
-            note('단계 추가', now=step['detail'])
+            note('단계 추가', now=step['detail'] or step['caution'])
         for key in edits:
             note('수정', TEXTS[key], base[key], step[key])
         for issue in base['issues']:
             if issue not in step['issues']:
-                note('확인', issue, now=step['spec'] if 'spec' in edits else step['detail'], reason=kept.get(issue, ''))
+                note('확인', issue, now=step['spec'] if 'spec' in edits else step['detail'] or step['caution'], reason=kept.get(issue, ''))
         for issue, reason in step['holds'].items():
             if base['holds'].get(issue) != reason:
                 note('보류', issue, reason=reason)
