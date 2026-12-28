@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NAME_009 = '009_step_embeddings.sql'
 ROLLBACK_008 = ROLLBACK.with_name('postgresql_008_down.sql')
 ROLLBACK_009 = ROLLBACK.with_name('postgresql_009_down.sql')
+ROLLBACK_010 = ROLLBACK.with_name('postgresql_010_down.sql')
 APP = 'wisync_app_runtime'
 APP_LOGIN = 'wisync_test_app_login'
 OWNER = 'wisync_test_schema_owner'
@@ -88,6 +89,16 @@ def cli_migrate(url):
     return result.returncode == 0 and '처리 완료' in result.stdout
 
 
+def down_to_009(db):
+    """CLI migrate는 있는 파일을 모두 적용한다. 010 이후가 적용됐으면 높은 번호부터 되돌려 009까지만 남긴다.
+    (010은 step_embeddings를 지운다. 이 시험은 009가 만든 표를 보므로 010을 되돌린 상태에서 한다. 010은 check_postgres_010)"""
+    later = [row['name'] for row in db.execute(
+        "SELECT name FROM wisync.schema_migrations WHERE name > %s ORDER BY name DESC", (NAME_009,))]
+    for name in later:
+        db.execute(ROLLBACK.with_name(f'postgresql_{name[:3]}_down.sql').read_text(encoding='utf-8'))
+    return later
+
+
 def seed(owner):
     with owner.transaction():
         dept = owner.execute("INSERT INTO wisync.departments(code, name) VALUES ('001', '가짜 부서') "
@@ -105,10 +116,13 @@ def seed(owner):
 
 def test(admin, owner, base, app, owner_url):
     rng = random.Random(9)
-    print('1. 스키마 소유자로 CLI migrate: 001~009 적용 (앱 역할 없음: 009 안의 권한은 건너뜀)')
+    print('1. 스키마 소유자로 CLI migrate: 있는 번호 모두 적용 → 009 다음 번호는 되돌려 001~009만 남김 (앱 역할 없음)')
     apply_until(base, 8)
     after_008 = catalog(base)
     check('CLI migrate 성공(처리 완료)', cli_migrate(owner_url))
+    after_all = catalog(owner)
+    later = down_to_009(owner)
+    print(f'     되돌린 009 다음 번호: {later}')
     check('009 적용 기록, 001~009 아홉 줄', owner.execute(APPLIED, (NAME_009,)).fetchone() and owner.execute(
         'SELECT count(*) AS n FROM wisync.schema_migrations').fetchone()['n'] == 9)
     check('표 소유자 = 스키마 소유자', owner.execute(
@@ -253,7 +267,9 @@ def test(admin, owner, base, app, owner_url):
     check('009를 되돌린 뒤에는 008 되돌리기 실행됨', not owner.execute(
         APPLIED, ('008_video_watches.sql',)).fetchone())
     check('CLI migrate 재적용 성공', cli_migrate(owner_url))
-    check('재적용(008·009) 구조 = 첫 적용 구조', catalog(owner) == after_009)
+    check('재적용(008·009와 그 다음 번호) 구조 = 첫 적용 구조', catalog(owner) == after_all)
+    down_to_009(owner)
+    check('다시 009까지 되돌린 구조 = 009 구조', catalog(owner) == after_009)
     check('재적용 때 역할이 있으면 009 안에서 같은 권한', privileges(owner) == EXPECTED)
 
 
