@@ -19,8 +19,12 @@ TEXTS = {'title': '제목', 'detail': '작업 설명', 'part': '부품', 'tool':
          'condition': '적용 조건', 'direction': '방향', 'caution': '주의사항', 'quote': '원문 근거', 'locator': '원문 위치'}
 
 
+class Known(Step):
+    id: int = 0  # 이 저장 번호에서 몇 번째 단계였는지. 새로 넣은 단계는 0이다
+
+
 class Review(BaseModel):
-    steps: list[Step] = Field(max_length=5000)
+    steps: list[Known] = Field(max_length=5000)
     revision: int
     approve: bool = False
     without_held: bool = False
@@ -30,6 +34,20 @@ def is_held(step):
     return bool(step['holds'])
 
 
+def pair_steps(old, new):
+    """새 단계마다 고치기 전의 단계를 찾는다. 새로 넣은 단계는 None이다. 원문 근거나 위치를 고쳐도 같은 단계로 알아본다."""
+    left = dict(enumerate(old, 1))
+    pairs = [left.pop(step.pop('id'), None) for step in new]
+    for place, step in enumerate(new):  # id를 모르는 예전 화면에서 보낸 것은 원문이 같은 단계를 찾는다
+        same = pairs[place] is None and next((number for number, one in left.items()
+                                              if (one['locator'], one['quote']) == (step['locator'].strip(), step['quote'].strip())), None)
+        if same:
+            pairs[place] = left.pop(same)
+    if any(one['issues'] or one['holds'] for one in left.values()):
+        raise HTTPException(409, '확인할 항목이 있는 단계를 찾지 못했어요. 화면을 새로 고친 뒤 다시 해 주세요.')
+    return pairs
+
+
 def check_steps(old, new, sections, every):
     """새 단계 목록을 확인하고 (정리한 목록, 원문과 다른 값, 기록할 일)을 돌려준다.
 
@@ -37,9 +55,8 @@ def check_steps(old, new, sections, every):
     확인할 때 함께 알려야, 확정한 단계가 승인할 때 다시 나오지 않는다.
     """
     texts = {section['locator']: flat(section['text']) for section in sections}
-    left = list(old)
     result, mismatches, log = [], [], []
-    for number, step in enumerate(new, 1):
+    for number, (before, step) in enumerate(zip(pair_steps(old, new), new), 1):
         step = {**step, **{key: step[key].strip() for key in TEXTS}}
         if not step['title'] or not step['detail'] or not step['quote']:
             raise HTTPException(400, f'{number}단계의 작업 제목, 작업 설명, 원문 근거를 적어 주세요.')
@@ -47,9 +64,6 @@ def check_steps(old, new, sections, every):
             raise HTTPException(400, f'{number}단계의 원문 위치를 골라 주세요.')
         if flat(step['quote']) not in texts[step['locator']]:
             raise HTTPException(400, f"{number}단계의 원문 근거가 {step['locator']}에 없어요. 원문 글자를 그대로 넣어 주세요.")
-        before = next((one for one in left if (one['locator'], one['quote']) == (step['locator'], step['quote'])), None)
-        if before:
-            left.remove(before)
         base = before or Step(title='', detail='', quote='', locator='').model_dump()
         # 확인할 문구는 LLM이 준 것만 남긴다. 화면은 해결한 문구를 빼고 보낸다
         step['issues'] = [issue for issue in base['issues'] if issue in step['issues']]

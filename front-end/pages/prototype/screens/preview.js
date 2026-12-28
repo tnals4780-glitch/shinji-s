@@ -160,7 +160,7 @@ Pages['/preview'] = {
       if (s.error && !s.course) return // 불러오기 실패 안내를 보여 주는 중
       if (!s.course || s.course.manual !== Store.job.id || s.course.status === 'generating') {
         if (s.course && s.course.manual !== Store.job.id) { Object.assign(s, freshPreview()); render(); return }
-        loadCourse()
+        if (previewLoading !== s && !(s.course && previewTimer)) loadCourse() // 부르는 중이거나 곧 다시 부를 거면 또 부르지 않는다
         if (!s.course) return
       }
       bindStudioMedia(s.course)
@@ -290,12 +290,15 @@ function bindStudioMedia(course) {
 }
 // 서버에서 이 매뉴얼의 최신 교육영상을 불러온다. 만드는 중이면 3초 뒤 다시.
 let previewTimer = null
+let previewLoading = null // 지금 불러오고 있는 상태(previewState)
 // 불러오는 사이에 다른 화면으로 갔으면 그 화면을 다시 그리지 않는다. 다시 그리면 적던 글과 열린 창이 사라진다
 function redrawPreview() { if (['#/preview', '#/publish'].includes(location.hash)) render() }
 
 async function loadCourse() {
   const s = previewState
   clearTimeout(previewTimer)
+  previewTimer = null
+  previewLoading = s
   try {
     const list = await Api.courses()
     const row = list.find((c) => c.manual === Store.job.id)
@@ -306,9 +309,12 @@ async function loadCourse() {
     s.error = ''
     if (changed) { s.captions = null; redrawPreview() }
     else if (document.getElementById('making')) document.getElementById('making').textContent = fresh.progress || ''
-    if (fresh.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
   } catch (err) {
     s.error = err.message
-    redrawPreview()
+    const making = s.course && document.getElementById('making')
+    if (making) making.textContent = '진행 상황을 확인하지 못했어요. 잠시 뒤 다시 확인해요.' // 보던 화면은 그대로 둔다
+    else redrawPreview()
   }
+  if (previewLoading === s) previewLoading = null
+  if (s === previewState && s.course?.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
 }
