@@ -58,7 +58,7 @@ def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_us
             raise HTTPException(404, '매뉴얼을 찾지 못했어요. 이미 지웠을 수 있어요.')
         if row['status'] != 'approved':
             raise HTTPException(409, '내용 확인에서 승인한 뒤에 만들 수 있어요.')
-        if not llm.can_generate and row['mode'] != 'sample':
+        if not llm.can_make(row['mode']):
             raise HTTPException(409, '영상과 퀴즈를 만드는 AI는 아직 연결되지 않았어요. 연결되면 만들 수 있어요. 내용은 저장했어요.')
         if is_making(db, key):
             raise HTTPException(409, '이미 만들고 있어요. 끝난 뒤에 다시 해 주세요.')
@@ -243,7 +243,9 @@ def course(key: Key, user=Depends(current_user)):
     if user['role'] != 'admin':
         # 정답과 해설은 제출한 뒤에만 준다
         body['quiz'] = [{'prompt': one['prompt'], 'choices': one['choices']} for one in body['quiz']]
-        row = {**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': key in watched_by(user)}
+        watch = store.one(WATCH + ' WHERE w.account_id=%s AND c.generation_id=%s', (user['id'], key))
+        row = {**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')},
+               **(watch or {'watched': False, 'position': 0, 'seen': 0})}
     return {**row, 'body': body}
 
 
@@ -254,7 +256,8 @@ def course_video(key: Key, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, '영상 파일이 없어요. 다시 만들어 주세요.')
     if user['role'] != 'admin':  # 처음 연 때를 적어 둔다
-        store.execute('''INSERT INTO wisync_server.video_views(account_id, generation_id) VALUES (%s, %s)
+        store.execute('''INSERT INTO wisync.video_watches(account_id, content_id)
+                         SELECT %s, content_id FROM wisync.contents WHERE generation_id=%s AND content_kind='video'
                          ON CONFLICT DO NOTHING''', (user['id'], key))
     return FileResponse(path, media_type='video/mp4')
 
@@ -359,25 +362,69 @@ def unpublish(key: Key, admin=Depends(admin_user)):
 
 # ---- 영상 시청 ----
 FASTEST = 2  # 브라우저에서 고를 수 있는 가장 빠른 재생 속도
+GAP = 60  # 화면은 보는 동안 몇 초마다 위치를 알린다. 이만큼(초) 소식이 없으면 그 사이에 봤다고 치지 않는다
+WATCH = '''SELECT w.watched_at IS NOT NULL AS watched, w.position_seconds::float8 AS position, w.seen_seconds::float8 AS seen
+           FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id'''
+watching = {}  # (계정, 자료): [보기 시작한 때, 그때까지 본 곳, 마지막으로 알린 때]. 서버를 다시 켜면 저장한 곳부터 다시 잰다
 
 
 def watched_by(user):
-    return {row['id'] for row in store.many('''SELECT generation_id AS id FROM wisync_server.video_views
-                                               WHERE account_id=%s AND watched_at IS NOT NULL''', (user['id'],))}
+    return {row['id'] for row in store.many('''SELECT c.generation_id AS id FROM wisync.video_watches w
+                                               JOIN wisync.contents c ON c.content_id = w.content_id
+                                               WHERE w.account_id=%s AND w.watched_at IS NOT NULL''', (user['id'],))}
+
+
+def reachable(who, seen):
+    """실제로 흐른 시간에 볼 수 있는 가장 먼 곳. 영상을 보지 않고 위치만 보내는 요청을 막는다."""
+    now = time.monotonic()
+    start = watching.get(who)
+    if not start or now - start[2] > GAP:
+        start = watching[who] = [now, seen, now]
+    start[2] = now
+    return start[1] + (now - start[0]) * FASTEST + 2  # 2초는 요청이 늦게 닿는 만큼
+
+
+class Position(BaseModel):
+    seconds: float = Field(ge=0, le=999999, allow_inf_nan=False)
+
+
+@router.post('/courses/{key}/position')
+def position(key: Key, form: Position, user=Depends(current_user)):
+    """이어 볼 위치를 적고, 어디까지 본 것으로 적었는지 알려 준다."""
+    get_course(key, user)
+    if user['role'] == 'admin':
+        return {'seen': 0}  # 관리자의 시청은 기록하지 않는다
+    with store.tx() as db:
+        row = db.execute('''SELECT w.content_id, w.seen_seconds::float8 AS seen, w.watched_at IS NOT NULL AS watched,
+                                   v.duration_seconds::float8 AS total
+                            FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id
+                            JOIN wisync.content_videos v ON v.content_id = w.content_id
+                            WHERE w.account_id=%s AND c.generation_id=%s FOR UPDATE OF w''', (user['id'], key)).fetchone()
+        if not row:
+            raise HTTPException(409, '영상을 연 기록이 없어요. 영상을 다시 열어 주세요.')
+        here = min(form.seconds, row['total'] or form.seconds)
+        if not row['watched']:  # 처음 볼 때는 본 곳까지만 옮길 수 있다
+            here = min(here, max(row['seen'], reachable((user['id'], key), row['seen'])))
+        seen = max(row['seen'], here)
+        db.execute('UPDATE wisync.video_watches SET position_seconds=%s, seen_seconds=%s WHERE account_id=%s AND content_id=%s',
+                   (here, seen, user['id'], row['content_id']))
+    return {'seen': seen}
 
 
 @router.post('/courses/{key}/watched')
 def watched(key: Key, user=Depends(current_user)):
-    """영상을 끝까지 봤다고 화면이 알린다. 영상을 연 지 얼마 안 됐으면 받지 않는다."""
-    row = get_course(key, user)
+    """영상을 끝까지 봤다고 화면이 알린다. 적어 둔 본 곳이 끝에 닿지 않았으면 받지 않는다."""
+    get_course(key, user)
     if user['role'] == 'admin':
         return {'ok': True}  # 관리자의 시청은 기록하지 않는다
-    seconds = body_of(row).get('video_seconds') or 0
-    if not store.execute('''UPDATE wisync_server.video_views SET watched_at=coalesce(watched_at, now())
-                            WHERE account_id=%s AND generation_id=%s
-                              AND (watched_at IS NOT NULL OR opened_at <= now() - make_interval(secs => %s))''',
-                         (user['id'], key, max(0, seconds / FASTEST - 2))):
+    # 적힌 길이와 실제 파일의 길이가 조금 다를 수 있다. 다 본 영상은 다음에 처음부터 연다
+    if not store.execute('''UPDATE wisync.video_watches w SET watched_at=coalesce(w.watched_at, now()), position_seconds=0
+                            FROM wisync.contents c JOIN wisync.content_videos v ON v.content_id = c.content_id
+                            WHERE c.content_id = w.content_id AND w.account_id=%s AND c.generation_id=%s
+                              AND (w.watched_at IS NOT NULL OR w.seen_seconds >= coalesce(v.duration_seconds, 0) * 0.95 - 2)''',
+                         (user['id'], key)):
         raise HTTPException(409, '영상을 끝까지 본 뒤에 퀴즈를 풀 수 있어요.')
+    watching.pop((user['id'], key), None)
     return {'ok': True}
 
 
