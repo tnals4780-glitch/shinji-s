@@ -33,8 +33,11 @@ function render() {
   // 내려받은 묶음에는 Store가 없으므로 웹에서만 확인한다
   if (!window.trainingPackage && !PUBLIC_ROUTES.includes(path) && !path.startsWith('/pkg')) {
     if (!Store.company) { sessionStorage.setItem('after-login', path); return go('/login') }
-    // 작업자는 학습 메뉴와 내 정보만 연다
-    if (!isAdmin() && !/^\/(learn|me)/.test(path)) return go(homePath())
+    // 작업자는 학습 메뉴와 내 정보만 연다. 관리자가 직원 화면을 보다가 관리 화면을 열면 관리 메뉴로 돌아온다
+    if (!/^\/(learn|me)/.test(path)) {
+      if (!isAdmin()) return go(homePath())
+      sessionStorage.removeItem(STAFF_VIEW)
+    }
   }
 
   document.title = `${page.title} · WI-Sync`
