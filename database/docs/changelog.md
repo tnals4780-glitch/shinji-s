@@ -1,5 +1,28 @@
 # 변경 기록 (database/)
 
+## 2026-12-29 — 앱이 직접 지우지 않는 콘텐츠 표 여섯의 삭제 권한 회수
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner "문서 반영 후 커밋하고 푸시", 앞 항목의 "고치지 않은 것" 후속). 시작 때 로컬 DB = origin/DB `1ca2877`. 근거는 `git grep origin/develop`(`f0d9420`). `drafts/`는 건드리지 않음. 마이그레이션 파일은 바꾸지 않음.
+
+### 변경
+
+- `migrations/postgresql/grants/app.sql`: `generations`만 SELECT·INSERT·UPDATE·DELETE. `contents`, `content_videos`, `video_scenes`, `content_games`, `quiz_questions`, `quiz_choices`는 SELECT·INSERT·UPDATE만 주고 `REVOKE DELETE ON …`(여섯 표)를 넣음. 주석의 매뉴얼 참조를 3.1의 4번으로 바로잡음.
+- 표별 결정:
+  - 뺌(여섯 표): 백엔드·AI 코드에 직접 DELETE·TRUNCATE가 없고 `check_db.py` `USES`에도 없음. 생성 삭제 때는 FK CASCADE(표 소유자 권한)로 함께 지워지므로 앱의 DELETE가 필요 없음. UPDATE는 남김(검토 5차 B2 제안이 `contents`·`content_videos` UPDATE를 씀).
+  - 둠 `generations`: `courses.py:167` DELETE, `check_db.py:39` `USES`가 DELETE 요구.
+  - 둠 `account_sessions`: `auth.py:269·281·320·342`, `db/directory/accounts.py:70·80·95`.
+- `tests/check_postgres_app_manuals.py`(15 → 26개): 예전 권한 7개 재현, 없어진 권한 = 7개 DELETE, 앱이 DELETE할 수 있는 표 = `account_sessions`·`generations`, 여섯 표 SELECT·INSERT·UPDATE 그대로, 표마다 앱 DELETE 42501, `content_videos` UPDATE, `auth.py`와 같은 세션 넣기·지우기, 생성 삭제 CASCADE.
+- `docs/manual/README.md`: 3.1의 4번(011 칼럼 권한 문구, 콘텐츠 표 회수 단락: 생성 삭제 CASCADE, 남긴 두 표와 이유, 앞으로 "지우고 다시 넣는" 방식이면 DELETE를 다시 줘야 함, `tables.sql:104`), 3.3(예상 개수 26개, 시험 설명), 5장 CASCADE, 9.6, 9.7 표 "앱 권한" 줄, 12장 42501 줄.
+
+### 검증
+
+임시 PostgreSQL 19(저장소 밖, trust, 127.0.0.1), 저장소 `.venv`와 저장소 밖 최소 `psycopg_pool` 대체 모듈, `-B`. 방안 시험과 문서 반영 뒤 다시 실행(같은 날, 둘 다 같은 결과): `app_manuals` 26개, `004` 111개, `008` 44개, `009` 50개, `010` 49개, `011` 50개, `012` 52개, `remove_employee` 26개 모두 통과. 백엔드 사본 `f0d9420` `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+
+### 고치지 않은 것(보고만)
+
+- 백엔드 `back-end/tables.sql:104`가 `wisync_server` 모든 표에 앱 역할 DELETE를 줌. 실제로 지우는 표에만 주도록 바꿀지는 다른 팀원 담당, 확인 필요.
+- 백엔드가 장면·문항을 지우고 다시 넣는 방식으로 바뀌면 그 표의 DELETE를 `app.sql`에 다시 넣어야 함(다른 팀원 담당과 함께 확인).
+
 ## 2026-12-29 — 앱 역할의 작업지침서(manuals) 삭제 권한 회수, 011 시험 문구
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner 요청 "오류 쪽에 db문제 해결", 전체 검토 5차 결과 중 DB 담당 몫, 오래 기다리던 item 36). 시작 때 로컬 DB = origin/DB `0c50a1c`. 근거는 `git show origin/develop`(`f0d9420`)으로 읽은 파일·줄. `drafts/`는 건드리지 않음. 마이그레이션 파일은 바꾸지 않음.

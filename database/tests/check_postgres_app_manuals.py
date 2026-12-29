@@ -1,4 +1,4 @@
-"""앱 역할의 작업지침서(wisync.manuals) 삭제 권한 회수(grants/app.sql) 시험.
+"""앱 역할의 작업지침서(wisync.manuals)와 콘텐츠 표 여섯(contents~quiz_choices) 삭제 권한 회수(grants/app.sql) 시험.
 테스트용 PostgreSQL 전용, 가짜 데이터.
 
 실행(저장소 루트):
@@ -30,6 +30,8 @@ from database.db.directory.postgres import MIGRATIONS, migrate
 from database.tests.check_postgres_004 import PASSED, check, signup
 from database.tests import check_postgres_011 as t011
 
+CONTENT_TABLES = ('contents', 'content_videos', 'video_scenes', 'content_games', 'quiz_questions', 'quiz_choices')
+OLD_DELETE = ('manuals', *CONTENT_TABLES)  # 예전 app.sql이 앱 역할에 DELETE를 줬지만 지금은 회수하는 표
 APP = 'wisync_app_runtime'   # 권한을 받는 역할(NOLOGIN)
 LOGIN = 'wisync_app'         # 앱 서버가 접속하는 계정(LOGIN, APP의 구성원)
 OPERATOR = 'wisync_directory_operator'
@@ -111,8 +113,8 @@ def test(db, app, owner_url, app_url):
         owner = signup(db, '00101')['account_id']
     check('앱 계정 wisync_app으로 직접 접속', app.execute('SELECT current_user AS u').fetchone()['u'] == LOGIN)
 
-    print('2. 바꾸기 전 재현: 예전 app.sql처럼 DELETE ON wisync.manuals를 줌 → 앱이 지우면 딸린 기록도 사라짐')
-    db.execute(f'GRANT DELETE ON wisync.manuals TO {APP}')
+    print('2. 바꾸기 전 재현: 예전 app.sql처럼 manuals와 콘텐츠 표 여섯에 DELETE를 줌 → 앱이 지우면 딸린 기록도 사라짐')
+    db.execute(f"GRANT DELETE ON {', '.join('wisync.' + t for t in OLD_DELETE)} TO {APP}")
     before = privileges(db)
     manual, _ = seed(db, app, owner, '가짜 매뉴얼(예전 권한)')
     print(f'     지우기 전 딸린 행: {linked(db, manual)}')
@@ -125,13 +127,18 @@ def test(db, app, owner_url, app_url):
         db.execute((GRANTS / 'app.sql').read_text(encoding='utf-8'))
     after = privileges(db)
     print(f'     없어진 권한: {sorted(before - after)}, 새로 생긴 권한: {sorted(after - before)}')
-    check('없어진 권한은 manuals DELETE 하나, 새로 생긴 권한 없음',
-          before - after == {('manuals', 'DELETE')} and after - before == set())
+    check('없어진 권한은 manuals와 콘텐츠 표 여섯의 DELETE, 새로 생긴 권한 없음',
+          before - after == {(table, 'DELETE') for table in OLD_DELETE} and after - before == set())
     check('앱 계정(wisync_app) 자체와 앱 역할 모두 manuals DELETE 없음', not any(
         db.execute("SELECT has_table_privilege(%s, 'wisync.manuals', 'DELETE') AS d", (role,)).fetchone()['d']
         for role in (APP, LOGIN)))
     deletable = [row['relname'] for row in db.execute(DELETABLE, (APP,))]
     print(f'     지금 앱 역할이 DELETE할 수 있는 wisync 표: {deletable}')
+    check('앱 역할이 DELETE할 수 있는 wisync 표 = account_sessions, generations(백엔드가 지우는 두 표)',
+          deletable == ['account_sessions', 'generations'])
+    check('콘텐츠 표 여섯의 SELECT·INSERT·UPDATE는 그대로', all(
+        db.execute('SELECT has_table_privilege(%s, %s, %s) AS p', (APP, f'wisync.{table}', kind)).fetchone()['p']
+        for table in CONTENT_TABLES for kind in ('SELECT', 'INSERT', 'UPDATE')))
     check('앱 역할의 manuals SELECT·INSERT·UPDATE는 그대로', all(
         db.execute("SELECT has_table_privilege(%s, 'wisync.manuals', %s) AS p", (APP, kind)).fetchone()['p']
         for kind in ('SELECT', 'INSERT', 'UPDATE')))
@@ -147,7 +154,23 @@ def test(db, app, owner_url, app_url):
               isinstance(exc, errors.InsufficientPrivilege) and exc.sqlstate == '42501' and linked(db, manual) == count
               and db.execute('SELECT 1 FROM wisync.manuals WHERE manual_id=%s', (manual,)).fetchone())
 
+    for table in CONTENT_TABLES:
+        rows, exc = as_app(app, f'DELETE FROM wisync.{table}')
+        check(f'앱 계정의 {table} DELETE 거부(42501), 딸린 행 그대로',
+              isinstance(exc, errors.InsufficientPrivilege) and linked(db, manual) == count)
+
     print('5. 백엔드가 쓰는 일은 그대로')
+    rows, exc = as_app(app, '''UPDATE wisync.content_videos SET duration_seconds = 10 WHERE content_id IN (
+                               SELECT content_id FROM wisync.contents WHERE generation_id=%s)''', (generation,))
+    check('앱 계정의 영상 정보 고치기(UPDATE 그대로)', exc is None and rows == 1)
+    with app.transaction():  # auth.py와 같은 세션 넣기·지우기
+        app.execute('INSERT INTO wisync.account_sessions(digest, account_id, expires_at) '
+                    "VALUES (%s, %s, now() + interval '1 hour'), (%s, %s, now() - interval '1 hour')",
+                    (b'\x01' * 32, owner, b'\x02' * 32, owner))
+    rows, exc = as_app(app, 'DELETE FROM wisync.account_sessions WHERE expires_at < now()')
+    check('앱 계정의 지난 세션 지우기(auth.py:269와 같은 DELETE)', exc is None and rows == 1)
+    rows, exc = as_app(app, 'DELETE FROM wisync.account_sessions WHERE account_id=%s', (owner,))
+    check('앱 계정의 계정별 세션 지우기(auth.py:281와 같은 DELETE)', exc is None and rows == 1)
     rows, exc = as_app(app, '''UPDATE wisync.manuals SET outline='[]', status='draft', revision=revision+1
                                WHERE manual_id=%s RETURNING revision''', (manual,))
     check('앱 계정의 매뉴얼 내용·상태·저장 번호 고치기', exc is None and rows == [{'revision': 1}])
@@ -155,14 +178,14 @@ def test(db, app, owner_url, app_url):
     check('앱 계정의 생성 삭제(courses.py와 같은 DELETE) → 콘텐츠·결과·시청 기록 함께 삭제, 승인본·검토 기록 그대로',
           exc is None and rows == 1 and linked(db, manual) == 2)
 
-    print('6. 스키마 소유자는 백업 뒤 직접 지울 수 있음(매뉴얼 9.6)')
+    print('6. 스키마 소유자는 백업 뒤 직접 지울 수 있음(매뉴얼 3.1의 4번)')
     with db.transaction():
         db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
     check('스키마 소유자의 매뉴얼 삭제 → 승인본·검토 기록 함께 삭제(CASCADE)', linked(db, manual) == 0)
 
     print('7. origin/develop 백엔드 사본: store.prepare 두 번(바뀐 권한 파일 실행), check_db.py after')
     if t011.backend(owner_url, app_url):
-        check('백엔드가 켠 뒤에도 앱 역할의 wisync 권한 = 3단계 결과(manuals DELETE 없음)', privileges(db) == after)
+        check('백엔드가 켠 뒤에도 앱 역할의 wisync 권한 = 3단계 결과(manuals·콘텐츠 표 DELETE 없음)', privileges(db) == after)
 
 
 def main():
