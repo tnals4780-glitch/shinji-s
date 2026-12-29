@@ -13,9 +13,19 @@ GRANT UPDATE (password_hash, must_change_password, last_login_at, status) ON wis
 GRANT SELECT, INSERT, DELETE ON wisync.account_sessions TO wisync_app_runtime;
 GRANT SELECT, INSERT ON wisync.account_admin_logs TO wisync_app_runtime;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON wisync.manuals, wisync.generations, wisync.contents,
-    wisync.content_videos, wisync.video_scenes, wisync.content_games,
+-- manuals(작업지침서)는 지우지 않는다(DELETE 없음). 지우면 FK CASCADE로 생성 콘텐츠·학습 결과·시청 기록·승인본·
+-- 검토 기록이 함께 사라진다. 백엔드의 작업 삭제는 wisync_server.manual_work.deleted_at 표시이고, 실제로 지울 때는
+-- 스키마 소유자가 백업 뒤 지운다(매뉴얼 3.1의 4번). 예전 파일이 준 DELETE는 이 파일을 다시 실행할 때 REVOKE로 회수한다.
+GRANT SELECT, INSERT, UPDATE ON wisync.manuals TO wisync_app_runtime;
+REVOKE DELETE ON wisync.manuals FROM wisync_app_runtime;
+-- generations만 DELETE를 준다(백엔드가 게시 안 한 예전 생성을 지움, check_db USES도 요구).
+-- 콘텐츠·영상·장면·게임·퀴즈 표는 앱이 직접 지우지 않는다. 생성을 지우면 FK CASCADE(표 소유자 권한으로 동작)로
+-- 함께 지워지므로 이 표들의 DELETE는 필요 없다. 지우면 학습 결과·시청 기록까지 사라지므로 회수한다.
+GRANT SELECT, INSERT, UPDATE, DELETE ON wisync.generations TO wisync_app_runtime;
+GRANT SELECT, INSERT, UPDATE ON wisync.contents, wisync.content_videos, wisync.video_scenes, wisync.content_games,
     wisync.quiz_questions, wisync.quiz_choices TO wisync_app_runtime;
+REVOKE DELETE ON wisync.contents, wisync.content_videos, wisync.video_scenes, wisync.content_games,
+    wisync.quiz_questions, wisync.quiz_choices FROM wisync_app_runtime;
 GRANT SELECT, INSERT ON wisync.content_results TO wisync_app_runtime;
 
 GRANT USAGE ON SEQUENCE wisync.user_accounts_id_seq, wisync.account_admin_logs_admin_log_id_seq,

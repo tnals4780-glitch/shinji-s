@@ -251,10 +251,17 @@ def test(admin, owner, base, app, owner_url):
     print(f'     표 크기(1만 5줄): {size}')
     check('측정 뒤 1만 줄 모두 읽음', len(rows) == 10000)
 
-    print('8. 매뉴얼 삭제 → 함께 삭제(CASCADE)')
-    with app.transaction():
-        app.execute('DELETE FROM wisync.manuals WHERE manual_id = %s', (manuals[1],))
-    check('앱 역할이 매뉴얼을 지우면 그 임베딩도 함께 삭제', owner.execute(
+    print('8. 매뉴얼 삭제 → 함께 삭제(CASCADE). 앱 역할은 매뉴얼을 못 지움(grants/app.sql)')
+    try:
+        with app.transaction():
+            app.execute('DELETE FROM wisync.manuals WHERE manual_id = %s', (manuals[1],))
+    except errors.InsufficientPrivilege:
+        check('앱 역할의 매뉴얼 삭제 차단(42501)', True)
+    else:
+        raise AssertionError('앱 역할이 매뉴얼을 지움')
+    with owner.transaction():
+        owner.execute('DELETE FROM wisync.manuals WHERE manual_id = %s', (manuals[1],))
+    check('스키마 소유자가 매뉴얼을 지우면 그 임베딩도 함께 삭제', owner.execute(
         'SELECT count(*) AS n FROM wisync.step_embeddings WHERE manual_id = %s', (manuals[1],)).fetchone()['n'] == 0)
     with owner.transaction():
         owner.execute('DELETE FROM wisync.step_embeddings')

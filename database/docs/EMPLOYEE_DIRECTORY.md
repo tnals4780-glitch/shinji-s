@@ -1,8 +1,8 @@
-# 사원 디렉터리와 기업별 사원 파일 반입 (004~006 기준)
+# 사원 디렉터리와 기업별 사원 파일 반입 (001~012 기준, 2026-12-29)
 
 PostgreSQL(스키마 `wisync`)에 부서와 사원을 두고, 기업마다 다른 인사 시스템 파일(CSV·JSON)을 하나의 표준 형식으로 바꿔 반입합니다. 계정 관리(가입, 비밀번호 초기화, 이용 정지, 퇴사 처리, 관리자 ID)는 [매뉴얼](manual/README.md)을 보세요.
 
-> 004 이후 달라진 점: 로그인 ID는 사원 번호입니다. `login_id` 열, 활성화 코드, `issue`·`activate`·`grant` 명령, `grants/directory.sql`은 004 이전 DB에만 해당합니다. `sync_training`은 004 이후 실행할 수 없어 2026-12-28에 파일을 지웠습니다.
+> 004 이후 달라진 점: 로그인 ID는 사원 번호입니다. `login_id` 열, 활성화 코드, `issue`·`activate`·`grant` 명령, `grants/directory.sql`은 004 이전 DB에만 해당합니다. `sync_training`은 004 이후 실행할 수 없어 2026-12-28에 파일을 지웠습니다. 012(2026-12-28)는 사원 번호를 넣거나 바꿀 때 같은 값의 관리자 ID와 겹치지 않도록 잠금을 더했습니다(매뉴얼 3.8절). 명단 담당 역할 `wisync_directory_operator`는 2026-12-29부터 잘못 등록한 미가입 사원을 지울 수 있습니다(`grants/directory_004.sql`, 매뉴얼 4.2절).
 
 ## 범위와 제한
 
@@ -17,7 +17,7 @@ PostgreSQL(스키마 `wisync`)에 부서와 사원을 두고, 기업마다 다�
 | `database/db/directory/roster.py` | 표준 CSV 미리보기 → 승인 → 반영 |
 | `database/db/directory/exchange.py` | 기업별(A·B) CSV·JSON 변환과 반입, 재반입 차단 |
 | `database/db/directory/cli.py` | 운영 명령 |
-| `database/migrations/postgresql/` | `001`~`006`, `grants/` |
+| `database/migrations/postgresql/` | `001`~`012`, `grants/` |
 
 ## 관련 테이블
 
@@ -64,4 +64,4 @@ PostgreSQL(스키마 `wisync`)에 부서와 사원을 두고, 기업마다 다�
 
 ## 검증
 
-PostgreSQL 시험은 `database/tests/check_postgres_004.py`(004~006)를 씁니다. 실행 방법은 매뉴얼 3.3절입니다. 반입 기능만 따로 시험하는 스크립트는 이 저장소에 없습니다(확인 필요).
+PostgreSQL 시험은 `database/tests/check_postgres_004.py`(004~007), `check_postgres_012.py`(사원 번호·관리자 ID 동시 등록), `check_postgres_remove_employee.py`(미가입 사원 지우기 권한)를 씁니다. 실행 방법은 매뉴얼 3.3절입니다. 반입 기능만 따로 시험하는 스크립트는 이 저장소에 없습니다(확인 필요).

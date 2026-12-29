@@ -253,7 +253,7 @@ def test(db, base, admin, app_url, owner_url):
     check('다시 적용한 뒤 grants/app.sql 오류 없음, caution 권한 그대로', privileges(db) == {'s': True, 'i': True, 'u': True})
 
     print('10. origin/develop 백엔드 사본: 010 상태 DB를 store.prepare(켤 때 준비)가 마지막 번호까지 올림, check_db.py after '
-          '(백엔드는 아직 caution을 쓰지 않음)')
+          '(백엔드는 PR #76부터 caution을 저장·전달)')
     db.execute(ROLLBACK_011.read_text(encoding='utf-8'))
     check('백엔드를 켜기 전 010 상태(열 줄)', db.execute(COUNT).fetchone()['n'] == 10)
     if backend(owner_url, app_url):
