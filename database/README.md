@@ -8,6 +8,7 @@
 - 백업은 `wisync_server`를 포함한 **DB 전체**(`pg_dump`, `-n` 없이)와 역할 정보(`pg_dumpall --roles-only --no-role-passwords`), 콘텐츠 폴더를 함께 하고, 복구는 **새 DB**에 합니다. 스키마 이름을 바꾸지 않습니다(매뉴얼 11장, 2026-12-24 고침).
 - 변경 기록: [changelog](docs/changelog.md) / 설계 근거: [design-draft](docs/design-draft.md) / 사원 파일 반입: [EMPLOYEE_DIRECTORY](docs/EMPLOYEE_DIRECTORY.md)
 - 상태: 004는 커밋(`883c2ca`), 005·006은 커밋(`d3b4437`)되어 develop에 병합(PR #31)되었습니다. 007은 커밋(`1c715a3`)되어 develop에 병합(PR #37)되었습니다. 008·009는 커밋(`d62269f`)되어 develop에 병합(PR #57)되었습니다. 010(009의 임베딩 표 지우기)은 커밋(`c66f592`)되어 2026-12-28 develop에 병합(PR #61)되었고, QA에도 들어갔습니다(PR #67). 모든 팀원이 develop을 받아야 합니다(010이 없는 코드로는 010을 적용한 DB를 켤 수 없음, 매뉴얼 3.6절). 011(장면 주의사항 칸 `video_scenes.caution`, 2026-12-28)은 커밋(`21a1cae`)되어 develop에 병합(PR #74)되었습니다. 012(사원 번호·관리자 ID 동시 등록 막기, 2026-12-28)는 커밋(`0d352e7`)되고, 명단 담당 역할의 미가입 사원 지우기 권한(`grants/directory_004.sql`, 커밋 `00742ae`)과 함께 2026-12-29 develop에 병합(PR #78, `f0d9420`)되었습니다. 모든 팀원이 같은 날 develop을 받아야 합니다(012가 없는 코드로는 012를 적용한 DB를 켤 수 없음, 매뉴얼 3.8절). QA 브랜치(`cbd3d2d`)에는 011·012가 아직 없습니다(2026-12-29 `git fetch`로 확인).
+- **PostgreSQL 16 이상이 필요하고, 시험은 19에서 했습니다**(16 이상인 이유: 앱 계정에 명단 담당 역할을 주는 `GRANT … WITH INHERIT FALSE, SET TRUE` 문법, 매뉴얼 2.1·2.2절).
 - 테스트용 PostgreSQL에서만 확인했습니다. 시험 결과가 기록으로 남은 것은 PostgreSQL 19입니다(004 무렵 17.12에서도 했다고 적혀 있으나, 지금 이 PC에는 17 실행 파일이 없어 다시 확인하지 못함). 004는 기존 데이터를 지우므로 **운영 DB에 적용하기 전에 백업과 별도 승인**이 필요합니다.
 
 > **백엔드와의 관계 (2026-12-28 origin/develop `9ccbbaa` 기준, 백엔드는 다른 팀원 담당)**
