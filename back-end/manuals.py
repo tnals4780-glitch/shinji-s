@@ -60,7 +60,8 @@ def detail(key):
     row = get_manual(key)
     outline = row['outline']
     sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
-    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [], 'outline': outline,
+    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [],
+            'outline': [{**step, 'id': number} for number, step in enumerate(outline, 1)],
             'analysis_available': row['status'] == 'approved'}
 
 
