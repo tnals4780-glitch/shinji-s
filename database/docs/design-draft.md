@@ -29,6 +29,7 @@
 | 16 | AI 단계 임베딩 저장 (2026-12-24 owner "real[]로 다시 짜기") | pgvector 대신 기본 자료형 `real[]`. 009 `step_embeddings`: 주된 부모 `manuals`(CASCADE), PK (manual_id, step_no), `text_hash`(소문자 16진수 64자), `model_digest`(16진수 64자, `sha256:` 붙어도 받음. Ollama는 소문자 16진수 64자를 줌, 2026-12-28 확인), `embedding real[]`(1차원, 1~4096개, NULL·NaN·무한대·모두 0 금지). 인덱스는 PK만. 앱 역할 SELECT·INSERT·UPDATE(text_hash, model_digest, embedding), 009 안과 `grants/app.sql`. DELETE는 주지 않음(2026-12-28 owner 결정: AI 코드가 지우지 않음. 필요해지면 `grants/app.sql`로 다시 줌). 값은 복사하지 않음(AI가 첫 검색 때 다시 계산). 이유: 설계 원칙 2, MSVC 보류, AI가 DB를 캐시로만 쓰고 검색은 Python에서 함. 나중에 pgvector로 바꾸려면 새 마이그레이션이 필요. 14번의 "pgvector 초안은 나중에 009로"는 이 결정으로 바뀜(초안은 `drafts/`에 보존만) → **2026-12-28 010에서 지움(17번)** |
 | 17 | 같은 뜻의 표 정리 (2026-12-28 owner "푸시된 010을 어떻게 고칠까요? → 임베딩 표만 지우게 고치기") | 010은 009의 `wisync.step_embeddings`만 지움(AI·백엔드는 `wisync_server.step_embeddings`를 쓰고 이 표는 늘 비어 있음). 행이 있으면 아무것도 바꾸지 않고 멈춤. `video_watches`(008)는 PR #60부터 백엔드가 쓰므로 유지. 같은 날 DB 브랜치에 푸시된 옛 010(`d31f5b7`, 두 표 모두 지움)은 새 커밋(`c66f592`)으로 고치고 파일 이름을 `010_drop_step_embeddings.sql`로 바꿈(develop 전이라 예외로 고침). 두 커밋은 함께 PR #61로 develop에 들어가, 옛 010 커밋은 develop 커밋 기록에는 있지만 병합 결과(`b2ddc38`)와 그 뒤 develop에는 옛 010 파일이 없고 새 010만 있음. 010부터 새 표 권한은 `grants/app.sql`에만 둠 |
 | 18 | 장면 주의사항 칸 (2026-12-28 owner "주의사항 칸 추가") | 011이 `video_scenes`에 `caution text NOT NULL DEFAULT ''`을 더함. 이유: AI가 정리한 단계는 주의사항(`caution`)을 작업 내용(`detail`)과 따로 두는데(`back-end/llm.py:34`), 장면에는 자리가 없어 학습 화면으로 넘어가며 사라짐. 예전 장면은 빈 글. CHECK 없음(같은 표의 `caption`도 NOT NULL만, 길이는 백엔드·화면이 4000자로 막음). 권한은 표 단위라 `grants/app.sql` 변경 없음. 되돌리기는 빈 글이 아닌 주의사항이 있으면 멈춤. 백엔드 저장·화면 표시는 다른 팀원 담당(확인 필요). 같은 날 멈춘 '사원 번호·관리자 ID 동시 등록 막기' 초안은 012로 미룸 |
+| 19 | 사원 번호·관리자 ID 동시 등록 막기 (2026-12-28 owner item 43 "표를 늘리지 않는 잠금 방식", 레드팀 4차 ③로 다시 요청) | 012가 004의 트리거 함수 `user_accounts_guard`(관리자 ID가 있을 때)와 `employees_admin_id_guard`(사원 번호를 넣거나 고칠 때)의 본문만 `CREATE OR REPLACE`로 바꿔, 검사 전에 `pg_advisory_xact_lock(824178411, hashtext(lower(값)))`을 잡음. 이유: 두 트리거가 다른 표의 커밋된 행만 보아 동시에 넣으면 같은 로그인 값(`Admin7`/`admin7`)이 둘 생겼음(임시 DB에서 재현). 표·칼럼·권한·오류 문구·SQLSTATE 그대로, 대소문자 정책 그대로(관리자 ID 소문자 저장, 사원 번호 입력 그대로, 비교는 `lower(사원 번호)`). 이미 겹친 값이 있으면 아무것도 바꾸지 않고 멈춤. 되돌리기는 004 본문으로. 쓰기 트랜잭션은 READ COMMITTED 전제(매뉴얼 3.8절) |
 
 2026-12-23 이후 확인한 점:
 - (2026-12-23) 백엔드가 SQLite와 이메일 가입을 쓰고 있었습니다. → (2026-12-24, PR #36 `310c6a9`) 백엔드가 PostgreSQL `wisync`, 사원 번호 가입, 관리자 ID로 바뀌어 9번과 1번 결정에 맞게 됐습니다. 백엔드는 wisync에 자리가 없는 값을 `wisync_server` 스키마(`back-end/tables.sql`)에 둡니다.
@@ -143,6 +144,7 @@ schema_migrations                                      [기존, postgres.py가 �
   - 미등록 번호 → FK로 차단(가입 처리는 사번으로 employees를 찾아 employee_id를 넣음).
   - 이미 가입 → `UQ(employee_id)`로 차단.
   - 퇴사자 → `BEFORE INSERT` 트리거가 `employees.employment_status = 'employed'`가 아니면 거부(PL/pgSQL, 기본 포함).
+  - 관리자 ID와 사원 번호 겹침 → 004 트리거 두 개가 `lower(사원 번호) = 관리자 ID`면 거부. 동시에 넣어도 한쪽만 들어가도록 012가 같은 로그인 값의 잠금을 먼저 잡음(0장 19번).
   - 관리자 권한 획득 불가 → 앱 실행용 역할에 `INSERT (employee_id, password_hash)` 열 권한만 주어 role_code는 항상 기본값 `member`. 트리거에서도 `employee_id IS NOT NULL AND role_code <> 'member'`인 INSERT를 거부.
 - 삭제: `login_id` 칼럼과 CHECK(별도 아이디 금지 규칙), `status='pending'` 값(활성화 대기 없음).
 
