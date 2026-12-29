@@ -97,8 +97,8 @@ const Api = {
   // 확인 중인 작업만 받기 전에 한 번 7일 연장. 응답은 GET /manuals/{id}와 같은 모양(expires·days_left·can_extend 포함).
   extend: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/extend', { method: 'POST' }),
   // withoutHeld: 보류한 단계는 빼고 승인. 원문과 다른 값이 있으면 code가 source_mismatch인 오류와 mismatches 목록이 온다.
-  review: (id, steps, revision, approve = false, withoutHeld = false) =>
-    Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld } }),
+  review: (id, steps, revision, approve = false, withoutHeld = false, together = false) =>
+    Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld, together } }),
   generate: (id, data) => Api.call(`/manuals/${encodeURIComponent(id)}/generate`, { method: 'POST', data }),
   courses: () => Api.call('/courses'),
   course: (id) => Api.call('/courses/' + encodeURIComponent(id)),

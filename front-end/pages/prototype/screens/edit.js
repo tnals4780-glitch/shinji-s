@@ -141,6 +141,10 @@ if (LIVE) {
   let draft = null
   let selected = 0
   let message = ''
+  let failed = false // message가 오류인지
+  const messageLine = () => `<p id="edit-message" class="${message ? `notice small ${failed ? 'orange' : 'green'}` : ''}" role="${failed ? 'alert' : 'status'}">${esc(message)}</p>`
+  // 다시 그려도 보던 자리를 지킨다
+  const redraw = () => { const y = window.scrollY; render(); window.scrollTo(0, y) }
   let leftover = null // 고친 단계에 확인할 항목이 남았을 때 묻는 중: { steps, run }
   let mismatch = null // 원문과 다른 값 확정을 기다리는 중: { list, run }
   // 고친 단계의 확인할 항목을 해결했는지 저장하기 전에 묻는다. 묻지 않으면 내용 확인에 같은 항목이 다시 나온다
@@ -203,6 +207,7 @@ if (LIVE) {
                 <label><input name="resolved" type="checkbox" ${draft.solved.includes(step) ? 'checked' : ''}> 원문과 비교해 확인할 항목을 해결했어요</label>` : ''}
               ${Object.entries(step.confirmed || {}).map(([value, why]) => `<p class="notice blue small">원문과 다르지만 확정한 값: <b>${esc(value)}</b> · 사유: ${esc(why)}</p>`).join('')}
               <button class="btn primary" type="submit">저장</button>
+              ${messageLine()}
               <button class="btn" type="button" id="rebuild">승인하고 ${MADE_ITEMS} 다시 만들기</button>
               <p class="muted small">${MADE_ITEMS}는 승인한 작업 단계와 똑같이 만들어요. 내용을 바꾸려면 여기서 단계를 고친 뒤 다시 만들어 주세요.</p>
               ${held.length ? `<p class="notice orange small">보류한 단계 ${held.length}개는 빼고 만들어요: ${held.map(({ step: st, no }) => `${no}단계 ${esc(st.title)}`).join(', ')}${numericHeld(draft.outline) ? '<br>수치 항목이 있어서, 확인하기 전에는 게시할 수 없어요.' : ''}</p>` : ''}
@@ -210,7 +215,7 @@ if (LIVE) {
             ${mismatch ? confirmBox(mismatch.list) : ''}
             ${leftover ? leftoverBox(leftover.steps) : ''}
             <p class="muted small" id="unsavedNote" ${unsaved ? '' : 'hidden'}>저장하지 않은 내용이 있어요.</p>
-            <p id="edit-message" role="status">${esc(message)}</p>
+            ${step ? '' : messageLine()}
           </section>
           <section class="card"><h2>원문</h2>
             <pre id="step-source">${esc(doc.sections.find(section => section.locator === step?.locator)?.text)}</pre>
@@ -265,6 +270,9 @@ if (LIVE) {
         unsaved = { save: async (leave) => { await save(leave); return !unsaved }, drop: () => { draft = null } }
         const note = document.getElementById('unsavedNote')
         if (note) note.hidden = false
+        message = '' // 고치기 시작하면 '저장했어요'를 지운다
+        document.getElementById('edit-message')?.replaceChildren()
+        document.getElementById('edit-message')?.removeAttribute('class')
       }
       // 해결했다고 표시한 단계는 확인할 문구를 지워서 보낸다
       const toSend = () => draft.outline.map((step) => draft.solved.includes(step) ? { ...step, issues: [], holds: {} } : step)
@@ -293,7 +301,7 @@ if (LIVE) {
         form.elements.detail.required = needed
         document.getElementById('detail-note').hidden = needed
       }
-      form.elements.image.onchange = () => { updateDraft(); render() }
+      form.elements.image.onchange = () => { updateDraft(); redraw() }
       document.querySelectorAll('[data-region]').forEach(button => {
         button.onclick = () => {
           updateDraft()
@@ -302,7 +310,8 @@ if (LIVE) {
           step.roi = asset?.vision?.regions?.[Number(button.dataset.region)] || null
           mark()
           message = step.roi ? '위치를 골랐어요. 원문을 확인한 뒤 저장을 눌러 주세요.' : ''
-          render()
+          failed = false
+          redraw()
         }
       })
       form.elements.locator.onchange = () => {
@@ -319,10 +328,12 @@ if (LIVE) {
       const fail = (err, run) => {
         mismatch = isMismatch(err) ? { list: err.mismatches, run } : null
         message = mismatch ? '' : friendlyError(err.message)
+        failed = true
       }
       const show = () => {
         if (location.hash !== '#/edit') return
-        render()
+        redraw()
+        if (message) document.getElementById('edit-message')?.scrollIntoView({ block: 'nearest' })
         if (mismatch) document.getElementById('confirmTitle')?.focus()
         if (leftover) document.getElementById('leftoverTitle')?.focus()
       }
@@ -338,7 +349,7 @@ if (LIVE) {
         try {
           keep(await Api.review(doc.id, toSend(), draft.revision))
           keep(await Api.review(doc.id, draft.outline, draft.revision, true, heldSteps(draft.outline).length > 0))
-          if (!reviewState.doc.can_make) { message = '승인했어요. 영상·퀴즈를 만드는 AI가 아직 연결되지 않아서, 연결되면 만들 수 있어요.'; return show() }
+          if (!reviewState.doc.can_make) { failed = false; message = '승인했어요. 영상·퀴즈를 만드는 AI가 아직 연결되지 않아서, 연결되면 만들 수 있어요.'; return show() }
           await Api.generate(doc.id)
           previewState = freshPreview()
           return go('/preview')
@@ -365,6 +376,7 @@ if (LIVE) {
         try {
           keep(await Api.review(doc.id, toSend(), draft.revision))
           message = leave ? '' : '저장했어요.'
+          failed = false
           if (leave) return
         } catch (err) { fail(err, again) }
         show()
@@ -378,7 +390,7 @@ if (LIVE) {
       if (mismatch) {
         const run = mismatch.run
         bindConfirm(mismatch.list, draft.outline, (steps) => { updateDraft(); steps.forEach((st, i) => { draft.outline[i].confirmed = st.confirmed }); mark(); run() },
-          () => { mismatch = null; render() })
+          () => { mismatch = null; redraw() })
       }
     },
   }
