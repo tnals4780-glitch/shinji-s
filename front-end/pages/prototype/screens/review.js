@@ -161,7 +161,9 @@ function reviewItems() {
       const candidates = order ? [['순서가 맞아요', '원문과 같은 순서', (st) => { st.ordered = true }, '원문과 비교해 작업 순서가 맞는 것을 확인함']]
         : field === 'title' ? [[step.title, '제목이 맞아요', null, '원문과 비교해 작업 제목이 맞는 것을 확인함']]
         : [[fieldValue(step, field), `지금 ${fieldName(field)} 그대로`]]
-      if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장으로 바꾸기', (st) => { st.detail = step.quote }])
+      // 앞 번호나 띄어쓰기만 다르면 같은 글이라 고를 것이 없다
+      const bare = (text) => plainText(String(text).replace(/^\s*\d+[.)]\s*/, ''))
+      if (field === 'detail' && bare(step.quote) !== bare(step.detail) && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장으로 바꾸기', (st) => { st.detail = step.quote }])
       list.push({
         type: issueType(issue), title: `${stepIndex + 1}단계 · ${step.title}`, page, locator: step.locator,
         diff: issue, problem: issue, source: step.quote, candidates, stepIndex, issue, field, order, automatic,

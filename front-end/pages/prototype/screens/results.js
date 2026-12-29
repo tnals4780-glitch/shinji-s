@@ -223,8 +223,7 @@ if (LIVE) {
       copy.onclick = async () => {
         // 엑셀이 수식으로 읽지 않게 =+-@로 시작하는 칸 앞에 '를 붙인다. 비어 있다는 뜻의 -는 그대로 둔다
         const safe = (v) => (v !== '-' && /^\s*[=+@-]/.test(v) ? "'" + v : v)
-        const text = [HEAD, ...shown().map((r) => cells(r).map(safe))].map((r) => r.join('\t')).join('\n')
-        live.copied = await copyText(text)
+        live.copied = await copyTable([HEAD, ...shown().map((r) => cells(r).map(safe))])
         redraw()
       }
     },

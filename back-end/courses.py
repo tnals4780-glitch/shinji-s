@@ -25,7 +25,9 @@ ROW = '''SELECT g.generation_id::text AS id, g.manual_id::text AS manual, g.manu
                 CASE WHEN g.status IN ('waiting', 'generating') THEN 'generating' WHEN g.status = 'failed' THEN 'failed'
                      WHEN g.published_at IS NOT NULL THEN 'published' WHEN w.replaced THEN 'replaced' ELSE 'review' END AS status,
                 extract(epoch FROM g.created_at)::float8 AS created, extract(epoch FROM g.published_at)::float8 AS published,
-                m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date
+                m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date,
+                (SELECT v.duration_seconds::float8 FROM wisync.contents c JOIN wisync.content_videos v ON v.content_id = c.content_id
+                 WHERE c.generation_id = g.generation_id LIMIT 1) AS seconds
          FROM wisync.generations g JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
          JOIN wisync.manuals m ON m.manual_id = g.manual_id
          JOIN wisync_server.manual_work k ON k.manual_id = m.manual_id AND k.deleted_at IS NULL'''
@@ -271,7 +273,7 @@ def courses(user=Depends(current_user)):
     rows = store.many(ROW + ' ORDER BY g.generation_id DESC')
     if user['role'] != 'admin':
         seen, quiz = watched_by(user), quiz_of(user)
-        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': int(row['id']) in seen,
+        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published', 'seconds')}, 'watched': int(row['id']) in seen,
                  'quiz': {name: value for name, value in quiz.get(int(row['id']), {}).items() if name != 'last'} or None}
                 for row in rows if row['status'] == 'published']
     return [{**row, 'progress': progress.get(int(row['id']), '')} for row in rows]
