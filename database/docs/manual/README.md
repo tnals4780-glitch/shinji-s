@@ -46,7 +46,7 @@
 
 ### 2.1 준비물 (인터넷이 되는 PC에서)
 
-1. PostgreSQL 설치 파일을 받습니다. Windows 서버는 PostgreSQL 공식 사이트에서 안내하는 Windows 설치 파일(16 이상 필요. 2.2의 마지막 `GRANT … WITH INHERIT FALSE, SET TRUE` 문법)을 받습니다. 시험 기록이 남은 것은 PostgreSQL 19입니다(004 무렵 17.12에서도 했다고 적혀 있으나 지금은 17 실행 파일이 없어 다시 확인하지 못함).
+1. PostgreSQL 설치 파일을 받습니다. Windows 서버는 PostgreSQL 공식 사이트에서 안내하는 Windows 설치 파일을 받습니다. **PostgreSQL 16 이상이 필요하고, 시험은 19에서 했습니다.** 16 이상이어야 하는 이유는 2.2의 마지막 `GRANT … WITH INHERIT FALSE, SET TRUE` 문법입니다. 이 문서의 모든 시험 기록은 PostgreSQL 19입니다(004 무렵 17.12에서도 했다고 적혀 있으나 지금은 17 실행 파일이 없어 다시 확인하지 못함). 다른 팀원 문서(`front-end/README.md`, `back-end/local_db.py`, `ai/README.md`)의 버전 안내가 이와 다르면 이 문서를 기준으로 하고 담당자에게 알려 주세요.
 2. Python 설치 파일을 받습니다. 이 문서의 DB 도구는 3.12 이상, 백엔드 `back-end/start.py`는 3.10 이상, AI 안내(`ai/README.md`)는 3.11~3.14를 적고 있으므로 **3.12~3.14** 중 하나를 고르세요. 서버에 설치할 것과 **같은 버전(예: 3.12.x면 3.12)** 이어야 합니다(3번).
 3. Python 패키지를 내려받아 둡니다. **패키지(package)** 는 프로그램이 쓰는 추가 Python 부품이고, **wheel(`.whl`)** 은 바로 설치할 수 있게 묶인 패키지 파일입니다. 서버는 처음 켤 때 백엔드와 AI 패키지도 설치하므로 **세 목록을 모두** 받습니다.
 
@@ -198,9 +198,10 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
    **콘텐츠 표 여섯도 앱이 직접 지울 수 없습니다(2026-12-29부터).** `contents`, `content_videos`, `video_scenes`, `content_games`, `quiz_questions`, `quiz_choices`는 SELECT·INSERT·UPDATE만 받고, `app.sql`의 `REVOKE DELETE ON …`이 예전 DELETE를 회수합니다. 백엔드·AI 코드가 이 표들을 직접 지우지 않고(`git grep origin/develop` `f0d9420`), `check_db`도 DELETE를 요구하지 않기 때문입니다. 이 표들을 지우면 학습 결과(`content_results`)와 시청 기록(`video_watches`)도 CASCADE로 함께 사라집니다.
    - **생성 삭제는 그대로 됩니다.** 앱이 `generations` 행을 지우면 그 생성의 콘텐츠·영상·장면·게임·문항·보기·결과·시청 기록이 FK CASCADE로 함께 지워집니다. CASCADE는 표 소유자 권한으로 동작하므로 자식 표의 DELETE 권한이 없어도 됩니다(`check_postgres_app_manuals`로 확인).
-   - **DELETE를 남긴 표**: `generations`(백엔드 `courses.py:167`이 게시하지 않은 예전 생성을 지우고, `check_db.py:39` `USES`가 DELETE를 요구), `account_sessions`(백엔드 `auth.py:269·281·320·342`와 사원 디렉터리 CLI `accounts.py`가 로그아웃·만료 세션을 지움). 앱 역할이 DELETE할 수 있는 `wisync` 표는 이 둘뿐입니다.
+   - **DELETE를 남긴 표**: `generations`(백엔드 `courses.py:171`(origin/develop `010fe42`)이 게시하지 않은 예전 생성을 지우고, `check_db.py:39` `USES`가 DELETE를 요구), `account_sessions`(백엔드 `auth.py:269·281·320·342`와 사원 디렉터리 CLI `accounts.py`가 로그아웃·만료 세션을 지움). 앱 역할이 DELETE할 수 있는 `wisync` 표는 이 둘뿐입니다.
    - **앞으로 주의**: 백엔드가 장면·문항 등을 "지우고 다시 넣는" 방식으로 바뀌면 42501로 실패합니다. 그때는 그 표의 DELETE를 `app.sql`에 다시 넣어야 합니다(다른 팀원 담당 코드와 함께 확인).
-   - 백엔드 `back-end/tables.sql:104`는 `wisync_server` 모든 표에 앱 역할 DELETE를 줍니다. 실제로 지우는 표에만 주도록 바꿀지는 다른 팀원 담당, 확인 필요입니다.
+   - **`contents`·`content_videos`의 UPDATE는 남겨야 합니다.** 백엔드는 이 두 표의 값을 고치지 않지만, 예전 자료를 치우는 `clean_old`(`back-end/courses.py:158-171`, origin/develop `010fe42`, 다른 팀원 담당)가 지우기 전에 `SELECT … FROM wisync.contents … FOR UPDATE`와 `SELECT … FROM wisync.content_videos … FOR UPDATE`(165~167줄)로 잠급니다. 같은 때 저장 중인 시청 기록·퀴즈 결과가 함께 지워지지 않게 하려는 잠금이고, PostgreSQL에서 `FOR UPDATE`는 그 표의 UPDATE 권한이 있어야 합니다. 그런데 켤 때 점검(`check_db.py`의 `USES`, 9.6절)은 이 두 표를 보지 않으므로, UPDATE를 빼도 점검은 통과하고 `clean_old`만 `42501 permission denied for table contents`로 실패합니다(2026-12-29 임시 PostgreSQL 19에서 확인). 앞으로 앱 권한을 줄일 때 이 두 표의 UPDATE는 빼지 마세요. `check_db`에 이 확인을 더할지는 다른 팀원 담당, 확인 필요입니다.
+   - **`wisync_server` 표도 앱이 지울 수 없습니다.** 백엔드 `back-end/tables.sql:103-107`(origin/develop `010fe42`, PR #83 `47aaa28`, 다른 팀원 담당)이 `manual_work`, `generation_work`, `step_embeddings`에 앱 역할 SELECT·INSERT·UPDATE만 주고 `REVOKE DELETE ON ALL TABLES IN SCHEMA wisync_server FROM wisync_app_runtime;`으로 예전 DELETE를 회수합니다. 이 표들의 행은 매뉴얼·생성을 지울 때 FK CASCADE로 함께 지워집니다. 예전 DELETE를 받은 DB도 `tables.sql`을 다시 실행하면(백엔드를 켤 때 포함) 회수됩니다(2026-12-29 임시 DB에서 DELETE 권한 3개 → 0개 확인).
 
    마이그레이션을 적용한 뒤 앱 역할을 만들었다면 `grants/app.sql`을 다시 실행하면 됩니다(2026-12-24부터. 그 전에는 007 권한을 SQL로 따로 줘야 했음). 아직 적용하지 않은 번호의 표는 건너뛰므로 004 이후 어느 DB에서 실행해도 됩니다.
 
@@ -669,14 +670,17 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 
 예상 결과: 재직 상태를 되돌린 뒤라면 `처리 완료`. 아직 `terminated`이면 `퇴사한 사원의 계정은 다시 사용할 수 없습니다.`와 결과 코드 `2`.
 
-### 4.2 잘못 등록한 미가입 사원 지우기 (2026-12-28 owner 결정, 권한만 준비)
+### 4.2 잘못 등록한 미가입 사원 지우기 (2026-12-28 owner 결정)
 
 **미가입 사원**은 명단에는 있지만 아직 가입(계정 만들기)을 하지 않은 사원입니다. 번호를 잘못 넣은 사원처럼 남길 기록이 없는 경우에만 행을 지웁니다. 그만둔 사원은 지우지 말고 퇴사 처리(4.1절)를 하세요.
 
 - **권한**: `grants/directory_004.sql`이 명단 담당 역할 `wisync_directory_operator`에 `DELETE ON wisync.employees` 하나만 줍니다. 앱 역할 `wisync_app_runtime`과 다른 표(부서, 계정, 반입 기록 등)의 DELETE는 주지 않습니다. 이 파일은 백엔드가 켤 때(`store.prepare`) 다시 실행하므로, 소유자 접속 주소가 있는 서버는 다음에 켤 때 권한이 생깁니다. 소유자 접속 주소를 비워 둔 운영 DB는 3.1의 4번처럼 스키마 소유자가 이 파일을 한 번 실행합니다.
 - **DB가 막는 것**(권한이 있어도): 가입한 사원은 `user_accounts`의 FK(**외래 키**, 다른 표의 행을 가리키는 칸, `ON DELETE RESTRICT`)가 SQLSTATE `23001`로 막습니다. 기업 파일(`exchange`)로 반입한 사원은 `exchange_identity`의 FK(`NO ACTION`)가 `23503`으로 막습니다. 이때 아무것도 지워지지 않습니다.
-- **지금 화면의 상태**: 백엔드(`back-end/members.py`의 `remove_person`, 다른 팀원 담당)는 아직 **스키마 소유자 접속**(`WISYNC_MIGRATION_DATABASE_URL`)으로 지웁니다. 운영 서버는 이 주소를 비워 두므로 **백엔드가 바뀌기 전까지 운영에서는 여전히 화면의 "지우기"가 503(`이 서버에서는 화면에서 지울 수 없어요.`)** 입니다(develop `f0d9420`의 `members.py:244-259`에서 확인. 이때 화면에 안내를 보여 주는 `can_remove` 값을 보냄, `members.py:97`). 권한 파일만 바꾼 것이라 백엔드 동작은 그대로입니다. 레드팀의 백엔드 통합 빌드(`2ae8de7`, develop에 들어가지 않음)도 이 부분은 소유자 접속 그대로입니다.
-- **백엔드에 제안한 바꿈**(다른 팀원 담당, 확인 필요): 소유자 접속 대신 다른 명단 작업과 같은 `store.directory()`(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`) 안에서 같은 DELETE를 실행하고, `OWNER_URL` 검사와 503, `can_remove`의 조건을 없앱니다. SQL은 아래 2번과 같습니다.
+- **지금 화면의 상태**: 백엔드(`back-end/members.py`의 `remove_person`, 245~260줄, origin/develop `010fe42`, 2026-12-29 PR #83 `47aaa28`부터, 다른 팀원 담당)는 다른 명단 작업과 같은 `store.directory()`(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`, `store.py:77-81`) 안에서 아래 2번과 같은 DELETE를 실행합니다. 스키마 소유자 접속은 쓰지 않으므로 소유자 접속 주소를 비워 둔 운영 서버에서도 화면의 "지우기"가 됩니다.
+  - 이 DB에 2026-12-28 이후 `grants/directory_004.sql`을 실행하지 않아 운영자 역할에 `DELETE ON wisync.employees`가 없으면, 백엔드가 42501을 받아 503 `이 서버에서는 화면에서 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를, 번호나 이름이 틀렸다면 "고치기"를 눌러 주세요.`로 안내합니다(`members.py:252-253`). 해결은 스키마 소유자가 `grants/directory_004.sql`을 한 번 실행하는 것입니다(3.1의 4번).
+  - 직원 목록을 보낼 때 같은 묶음 안에서 `has_table_privilege('wisync.employees', 'DELETE')`로 지울 수 있는지 보고 `can_remove` 값으로 보냅니다(`members.py:90`. 화면 `admin.js:149`는 false면 미리 안내). 역할을 바꾼 뒤 보므로 운영자 역할 기준입니다.
+  - 가입한 사원(23001, `user_accounts`)이나 그사이 가입·퇴사한 사원은 409 `그사이 직원의 상태가 바뀌었어요.`, 기업 파일로 반입한 사원(23503, `exchange_identity`)은 409 반입 사원 안내입니다.
+  - 2026-12-29 임시 PostgreSQL 19에서 백엔드 SQL을 앱 계정으로 그대로 실행해 확인했습니다(소유자 접속 없이): 미가입 사원 지워짐, 가입한 사원·반입 사원 막힘, 가입과 겹치면 23001로 막힘, 운영자 DELETE를 회수하면 `can_remove` false와 503 안내.
 
 운영자 로그인으로 직접 지우는 순서(예: `wisync_operator`, 2.2절):
 
@@ -1013,7 +1017,7 @@ VALUES (1, 4, 2, '수정', 2, '가짜 단계', '설명', '옛 값', '새 값'),
 | `result_details` | `wisync.content_results.details` (예전 표는 지움) |
 | `video_views` (2026-12-28 PR #60부터) | `wisync.video_watches` (008. 예전 표는 지움, 9.4절) |
 
-지금 `wisync_server`에 남는 표(앱 역할은 SELECT·INSERT·UPDATE·DELETE, `tables.sql`이 줌):
+지금 `wisync_server`에 남는 표(앱 역할은 SELECT·INSERT·UPDATE, `tables.sql`이 줌. DELETE는 2026-12-29 PR #83 `47aaa28`부터 `tables.sql:106`이 회수, 3.1의 4번):
 
 | 표 | 칼럼 | 쓰는 곳 |
 | --- | --- | --- |
@@ -1111,6 +1115,7 @@ WHERE w.account_id=%s AND w.watched_at IS NOT NULL;
 - **권한을 보는 방법**: `USES`에 표마다 "표 전체에 필요한 권한"과 "UPDATE로 고치는 칼럼"을 적어 둡니다. 예: `generations`는 SELECT·INSERT·DELETE와 `status`·`finished_at`·`error_message`·`published_at`의 UPDATE, `video_watches`는 SELECT·INSERT와 `position_seconds`·`seen_seconds`·`watched_at`의 UPDATE, `video_scenes`·`content_results`·`approved_outlines`·`review_logs`는 SELECT·INSERT만. 표 권한은 `has_table_privilege`, 칼럼 UPDATE는 `has_column_privilege`로 **칼럼마다** 봅니다. 그래서 고치는 칼럼 하나의 UPDATE만 빠져도 `- wisync.video_watches 표를 쓸 권한이 없어요. (UPDATE position_seconds, UPDATE seen_seconds)`처럼 알리고 서버가 켜지지 않습니다(2026-12-29 임시 PostgreSQL 19에서 두 칼럼 UPDATE를 회수해 확인).
 - **보지 않는 것**: `USES`에 없는 표(`user_accounts`, `employees`, `account_sessions`, `contents`, `content_videos`, 퀴즈 표 등)의 권한, CHECK·FK·인덱스 모양. 그래서 이 점검이 통과해도 다른 표의 권한이 모자라면 그 기능을 쓸 때 오류가 납니다. 권한은 3.1의 4번 권한 파일로 줍니다. 운영자 역할의 권한(4.2절 사원 DELETE 포함)도 보지 않습니다. 권한을 늘리는 바꿈이라 점검 결과에는 영향이 없습니다(2026-12-29 develop `df89cb0` 사본 `check_db.py after` 통과).
 - **매뉴얼·콘텐츠 표 DELETE 회수(2026-12-29)와의 관계**: 콘텐츠 표 여섯(`contents`~`quiz_choices`)은 `USES`에 없고, `generations`만 DELETE를 요구합니다(그래서 남김). `USES`의 `manuals`는 SELECT·INSERT와 `outline`·`status`·`error_message`·`revision`의 UPDATE만 요구하고 DELETE는 요구하지 않습니다(`f0d9420` `check_db.py:38`). 백엔드·AI 코드에도 `wisync.manuals`를 지우는 SQL이 없습니다(`git grep origin/develop`, AI 시험 파일이 스키마 소유자 `wisync_owner`로 지우는 것만 있음). 그래서 `grants/app.sql`에서 DELETE를 회수해도 서버는 켜집니다(임시 PostgreSQL 19에서 `f0d9420` 사본 `store.prepare` 두 번 `[]`, `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 확인). 예전 점검(모든 표에 SELECT·INSERT·UPDATE·DELETE 요구)이었다면 서버가 켜지지 않았을 것입니다.
+- **점검이 놓치는 권한: `contents`·`content_videos`의 UPDATE(2026-12-29 확인)**: 백엔드 `clean_old`(`courses.py:158-171`, origin/develop `010fe42`)는 예전 자료를 지우기 전에 이 두 표를 `FOR UPDATE`로 잠그고(165~167줄), PostgreSQL에서 `FOR UPDATE`는 UPDATE 권한이 필요합니다. 그러나 두 표는 `USES`(`check_db.py:37-48`)에 없습니다. 임시 PostgreSQL 19에서 `REVOKE UPDATE ON wisync.contents FROM wisync_app_runtime` 뒤 `check_db.py after`는 `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`(결과 코드 0)였고, 같은 앱 계정의 `SELECT 1 FROM wisync.contents … FOR UPDATE`는 `ERROR:  permission denied for table contents`였습니다. 지금은 `grants/app.sql`이 UPDATE를 주므로 문제가 생기지 않습니다. 앞으로 앱 권한을 줄일 때 이 두 표의 UPDATE는 남겨야 합니다(3.1의 4번). `USES`에 두 표의 UPDATE 확인을 더할지는 다른 팀원 담당, 확인 필요입니다.
 
 ### 9.7 장면 주의사항 (`video_scenes.caution`, 011)
 
@@ -1375,7 +1380,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 | 증상 | 원인 | 해결 |
 | --- | --- | --- |
 | `DATABASE_URL 환경변수를 설정하세요.` | 접속 변수 없음 | 2.3장대로 설정 |
-| 직원 관리 화면의 "지우기"가 `이 서버에서는 화면에서 지울 수 없어요.`(503) | 백엔드가 아직 스키마 소유자 접속으로 지우는데 운영 서버는 그 주소를 비워 둠(4.2절) | 백엔드가 바뀌기 전까지는 퇴사 처리나 고치기, 또는 4.2절 순서로 운영자 로그인에서 지움 |
+| 직원 관리 화면의 "지우기"가 `이 서버에서는 화면에서 지울 수 없어요.`(503) | 이 DB에 2026-12-28 이후 `grants/directory_004.sql`을 실행하지 않아 명단 담당 역할 `wisync_directory_operator`에 `DELETE ON wisync.employees`가 없음(4.2절) | 스키마 소유자가 `grants/directory_004.sql` 실행(3.1의 4번). 그 전까지는 퇴사 처리나 고치기 |
 | SQLSTATE 42501 `permission denied for table employees`(사원 지우기) | 운영자 역할로 바꾸지 않았거나, 이 DB에 2026-12-28 이후 `grants/directory_004.sql`을 실행하지 않음 | `SET LOCAL ROLE wisync_directory_operator` 확인. 스키마 소유자가 `grants/directory_004.sql` 실행(3.1의 4번) |
 | SQLSTATE 23001 `user_accounts_employee_id_fkey`(사원 지우기) | 가입한 사원 | 지우지 않음. 그만둔 사원이면 퇴사 처리(4.1절) |
 | SQLSTATE 23503 `exchange_identity_employee_id_fkey`(사원 지우기) | 기업 파일로 반입한 사원(다음 반입 때 같은 사람을 찾는 연결) | 지우지 않음. 그만둔 사원이면 퇴사 처리 |
