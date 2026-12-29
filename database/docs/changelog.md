@@ -1,5 +1,34 @@
 # 변경 기록 (database/)
 
+## 2026-12-29 — 백엔드 47aaa28 반영 문서 정리(직원 지우기, wisync_server 삭제 권한, clean_old 잠금 권한), PostgreSQL 버전 안내
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 6차 결과 중 DB 담당 몫). 시작 때 로컬 DB = origin/DB `5c9d84f`(`git merge --ff-only`). 근거는 `git show origin/develop`(`010fe42`)으로 읽은 파일·줄과 6차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·권한·시험 파일과 `drafts/`는 그대로).
+
+### 변경
+
+- `docs/manual/README.md`
+  - 2.1의 1번: "PostgreSQL 16 이상 필요, 시험은 19"로 정리하고, 다른 팀원 문서의 버전 안내가 다르면 이 문서를 기준으로 한다고 적음.
+  - 3.1의 4번: `generations` 삭제 줄 번호를 `courses.py:171`(`010fe42`)로. 옛 문구 "`tables.sql:104`가 `wisync_server` 모든 표에 앱 DELETE를 줌"을 지우고, `tables.sql:103-107`(PR #83 `47aaa28`)이 SELECT·INSERT·UPDATE만 주고 DELETE를 회수한다고 고침. `clean_old`의 `FOR UPDATE`(`courses.py:165-167`)에 `contents`·`content_videos` UPDATE가 필요하고 `check_db`가 보지 않으므로 이 UPDATE는 남겨야 한다는 단락을 더함(`check_db` 수정은 다른 팀원 담당, 확인 필요).
+  - 4.2: 제목의 "권한만 준비"를 뺌. "백엔드는 아직 스키마 소유자 접속으로 지워 운영에서 503", "백엔드에 제안한 바꿈"을 지금 상태로 바꿈: `remove_person`(`members.py:245-260`)이 `store.directory()`로 지움, 권한 파일을 실행하지 않은 DB에서는 503 안내(`members.py:252-253`), `can_remove`(`members.py:90`)는 운영자 역할 기준, 409 두 가지, 시험 결과.
+  - 9.3: `wisync_server` 표의 앱 권한을 "SELECT·INSERT·UPDATE·DELETE" → "SELECT·INSERT·UPDATE(DELETE는 `tables.sql:106`이 회수)".
+  - 9.6: "점검이 놓치는 권한: `contents`·`content_videos`의 UPDATE" 항목과 시험 결과를 더함.
+  - 12장: "지우기" 503 줄의 원인을 "백엔드가 소유자 접속으로 지움" → "`directory_004.sql` 미실행으로 운영자 DELETE 없음", 해결을 소유자가 그 파일을 실행하는 것으로.
+- `README.md`: "PostgreSQL 16 이상 필요, 시험은 19" 한 줄을 더함.
+
+### 검증(6차 검토, 2026-12-29, 임시 PostgreSQL 19, 저장소 밖, trust, 127.0.0.1)
+
+- origin/develop `010fe42` 사본: 시험 8개(`004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26) 모두 통과, `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+- `tables.sql`: 예전처럼 `wisync_server`에 앱 DELETE를 준 DB(3개)를 다시 켜면 0개.
+- 직원 지우기(앱 계정 + `SET LOCAL ROLE`, 소유자 접속 없음): 미가입 사원 지워짐, 가입한 사원 23001·반입 사원 23503으로 막힘, 운영자 DELETE 회수 시 `can_remove` false와 503 안내.
+- `clean_old`와 시청·퀴즈 저장이 겹쳐도 커밋된 기록은 지워지지 않음. `contents` UPDATE를 회수하면 `check_db.py after`는 통과하고 `FOR UPDATE`는 `permission denied for table contents`.
+- 이번 커밋은 문서만 바꿔 시험을 다시 돌리지 않음.
+
+### 고치지 않은 것(보고만, 다른 팀원 담당, 확인 필요)
+
+- `back-end/check_db.py:37-48` `USES`에 `contents`·`content_videos` UPDATE 확인이 없음.
+- `clean_old`가 먼저 잠근 뒤 학습자의 첫 시청·퀴즈 제출이 오면 기록은 남지 않고(지워질 자료) 응답이 500(`courses.py:297`, `:526`의 `ForeignKeyViolation`을 잡지 않음). 드묾.
+- PostgreSQL 버전 안내: `front-end/README.md:67`, `back-end/local_db.py:25`("PostgreSQL 17 윈도우용 zip"), `ai/README.md:26`("PostgreSQL 17~19")를 "PostgreSQL 16 이상(시험은 19)"으로 맞추기 제안.
+
 ## 2026-12-29 — 앱이 직접 지우지 않는 콘텐츠 표 여섯의 삭제 권한 회수
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner "문서 반영 후 커밋하고 푸시", 앞 항목의 "고치지 않은 것" 후속). 시작 때 로컬 DB = origin/DB `1ca2877`. 근거는 `git grep origin/develop`(`f0d9420`). `drafts/`는 건드리지 않음. 마이그레이션 파일은 바꾸지 않음.
