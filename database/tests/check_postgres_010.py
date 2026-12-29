@@ -253,8 +253,10 @@ def test(db, base, admin):
         check('지운 표 step_embeddings를 찾으면 "없는 표" 오류', True)
     else:
         raise AssertionError('step_embeddings가 남아 있음')
-    as_app(db, 'DELETE FROM wisync.manuals')
-    check('앱 역할이 매뉴얼을 지우면 생성·콘텐츠·문항·결과·검토 기록·시청 기록이 함께 삭제(CASCADE)', db.execute('''SELECT
+    denied('앱 역할의 매뉴얼 삭제 차단(grants/app.sql이 DELETE 회수)', db, 'DELETE FROM wisync.manuals')
+    with db.transaction():
+        db.execute('DELETE FROM wisync.manuals')
+    check('스키마 소유자가 매뉴얼을 지우면 생성·콘텐츠·문항·결과·검토 기록·시청 기록이 함께 삭제(CASCADE)', db.execute('''SELECT
         (SELECT count(*) FROM wisync.generations) + (SELECT count(*) FROM wisync.contents)
         + (SELECT count(*) FROM wisync.quiz_choices) + (SELECT count(*) FROM wisync.content_results)
         + (SELECT count(*) FROM wisync.review_logs) + (SELECT count(*) FROM wisync.video_watches) AS n''').fetchone()['n'] == 0)
@@ -297,7 +299,8 @@ def test(db, base, admin):
     message = migrate_fails(db, errors.RaiseException)
     check('되돌린 뒤 행이 생기면 다시 적용 때도 멈춤', '아무것도 바꾸지 않았습니다' in message
           and catalog(db) == after_009)
-    as_app(db, 'DELETE FROM wisync.manuals WHERE manual_id = %s', (manual,))
+    with db.transaction():  # 스키마 소유자로 지움(앱 역할은 매뉴얼 DELETE 없음)
+        db.execute('DELETE FROM wisync.manuals WHERE manual_id = %s', (manual,))
     check('매뉴얼 삭제 CASCADE로 임베딩 행도 삭제', db.execute(
         'SELECT count(*) AS n FROM wisync.step_embeddings').fetchone()['n'] == 0)
     migrate_to_010(db)

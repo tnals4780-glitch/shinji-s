@@ -1,5 +1,27 @@
 # 변경 기록 (database/)
 
+## 2026-12-29 — 앱 역할의 작업지침서(manuals) 삭제 권한 회수, 011 시험 문구
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 요청 "오류 쪽에 db문제 해결", 전체 검토 5차 결과 중 DB 담당 몫, 오래 기다리던 item 36). 시작 때 로컬 DB = origin/DB `0c50a1c`. 근거는 `git show origin/develop`(`f0d9420`)으로 읽은 파일·줄. `drafts/`는 건드리지 않음. 마이그레이션 파일은 바꾸지 않음.
+
+### 변경
+
+- `migrations/postgresql/grants/app.sql`: `wisync.manuals`를 `SELECT, INSERT, UPDATE, DELETE` 묶음에서 빼고 `GRANT SELECT, INSERT, UPDATE ON wisync.manuals`와 `REVOKE DELETE ON wisync.manuals FROM wisync_app_runtime`을 넣음. 이유: 매뉴얼 행을 지우면 FK CASCADE로 생성·콘텐츠·학습 결과·시청 기록·승인 내용·검토 기록이 함께 사라짐. 백엔드는 매뉴얼 행을 지우지 않음(`manuals.py:171` `deleted_at` 표시). `store.prepare`가 켤 때마다 이 파일을 다시 실행하므로 마이그레이션이 아니라 이 파일에 넣음(예전 DB도 다시 실행하면 회수).
+- 확인: `check_db.py`(PR #72 `dbac949` 이후 `USES` 방식)의 `manuals`는 SELECT·INSERT와 칼럼 UPDATE만 요구(`check_db.py:38`). `git grep origin/develop`에서 백엔드·AI 코드의 `wisync.manuals` DELETE 없음(AI 시험 `test_manuals.py:96,407`·`test_rag.py`는 스키마 소유자 `wisync_owner`로 지움).
+- `tests/check_postgres_app_manuals.py`(새 파일, 15개): 예전 권한 재현(앱이 지우면 딸린 7줄이 함께 사라짐) → `app.sql` 두 번 → 없어진 권한은 `manuals` DELETE 하나, 새 권한 없음 → 앱 계정의 DELETE·TRUNCATE 42501, 딸린 행 그대로 → 매뉴얼 수정·생성 삭제 그대로 → 소유자 삭제 CASCADE → `f0d9420` 백엔드 사본 `store.prepare` 두 번·`check_db.py after` 통과.
+- 앱이 매뉴얼을 지운다고 가정하던 기존 시험을 "앱은 42501, 소유자가 지우면 CASCADE"로 바꿈: `check_postgres_004`(14번, 110 → 111개), `check_postgres_008`(7번, 42 → 44개), `check_postgres_009`(8번, 49 → 50개), `check_postgres_010`(5번·8번, 48 → 49개).
+- `tests/check_postgres_011.py:256` 출력 문구 "(백엔드는 아직 caution을 쓰지 않음)" → "(백엔드는 PR #76부터 caution을 저장·전달)". 시험 동작은 그대로(50개).
+- `docs/manual/README.md`: 3.1의 4번(앱 권한 설명, `manuals` DELETE 회수 단락), 3.3(실행 목록·예상 개수·새 시험 설명, 004·008·009·010 설명), 5장 CASCADE 설명, 9.2(연쇄 삭제 "확인 필요" → 회수함), 9.6(check_db와의 관계), 12장(42501 `manuals` 줄).
+
+### 검증
+
+임시 PostgreSQL 19(저장소 밖, `initdb -A trust`, 127.0.0.1:55471), 저장소 `.venv`(Python 3.14.11, psycopg 3.3.10)와 저장소 밖 최소 `psycopg_pool` 대체 모듈, `-B`·`PYTHONDONTWRITEBYTECODE=1`. `check_postgres_004` 111개, `008` 44개, `009` 50개, `010` 49개, `011` 50개, `012` 52개, `remove_employee` 26개, `app_manuals` 15개 모두 통과. 백엔드 사본(`f0d9420`)은 `store.prepare OK wisync_app 12 012_login_id_lock.sql []` 두 번, `check_db.py after: 표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 끝난 뒤 서버를 끄고 임시 폴더를 지움.
+
+### 고치지 않은 것(보고만)
+
+- 앱 역할에 아직 DELETE가 있는 `wisync` 표: `generations`(백엔드 `courses.py:167`이 씀, check_db `USES`에 있음), `contents`, `content_videos`, `video_scenes`, `content_games`, `quiz_questions`, `quiz_choices`, `account_sessions`(백엔드 `auth.py`가 씀). `generations`를 지우면 콘텐츠·학습 결과·시청 기록이 함께 지워짐(백엔드가 일부러 쓰는 동작, 다른 팀원 담당, 확인 필요). `contents`·`content_videos`를 지워도 결과·시청 기록이 함께 지워짐. 이 여섯 표(`contents`~`quiz_choices`)는 백엔드·AI 코드가 직접 DELETE하지 않음(`git grep origin/develop` 확인, CASCADE로만 지워짐). 이번에는 `manuals`만 고침.
+- 백엔드 `tables.sql:104`가 `wisync_server` 모든 표에 앱 역할 DELETE를 줌(다른 팀원 담당).
+
 ## 2026-12-29 — 문서의 옛 상태 문구 정리(012 병합, 장면 주의사항 사용, check_db 점검 방식)
 
 상태: **DB 브랜치 커밋·푸시**(owner 승인 "고치고 커밋·푸시", 전체 검토 5차 결과 3번과 개선 (다)). 시작 때 로컬 DB `00742ae` → `git merge --ff-only origin/DB`로 `43672d0`(PR #79). 문서만 고쳤고 마이그레이션·권한·SQL·시험 파일은 바꾸지 않음. `drafts/`는 건드리지 않음. 근거는 `git show origin/develop`(`f0d9420`)으로 읽은 파일·줄.
