@@ -211,8 +211,10 @@ def check_outline(outline, sections):
     """단계마다 원문 근거가 그 위치의 글에 그대로 있어야 한다. 내용 확인에서 원문과 대조하기 때문이다."""
     texts = {section['locator']: flat(section['text']) for section in sections}
     for number, step in enumerate(outline, 1):
-        if not all(step[name].strip() for name in ('title', 'detail', 'quote')):
-            raise llm.broken(f'{number}단계의 title, detail, quote가 비어 있어요.', number)
+        if not step['title'].strip() or not step['quote'].strip():
+            raise llm.broken(f'{number}단계의 title이나 quote가 비어 있어요.', number)
+        if not step['detail'].strip() and not step['caution'].strip():  # 주의사항만 있는 단계도 있다
+            raise llm.broken(f'{number}단계의 detail과 caution이 모두 비어 있어요.', number)
         if flat(step['quote']) not in texts.get(step['locator'], ''):
             raise llm.broken(f"{number}단계의 quote가 {step['locator']}의 글에 없어요.", number)
         step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={})
