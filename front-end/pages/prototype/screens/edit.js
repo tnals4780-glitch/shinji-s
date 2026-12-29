@@ -142,6 +142,9 @@ if (LIVE) {
   let selected = 0
   let message = ''
   let failed = false // message가 오류인지
+  let note = '' // 단계 단추 아래에 보일 안내
+  let removing = false // 지우는 이유를 묻는 중
+  let reason = ''
   const messageLine = () => `<p id="edit-message" class="${message ? `notice small ${failed ? 'orange' : 'green'}` : ''}" role="${failed ? 'alert' : 'status'}">${esc(message)}</p>`
   // 다시 그려도 보던 자리를 지킨다
   const redraw = () => { const y = window.scrollY; render(); window.scrollTo(0, y) }
@@ -154,6 +157,25 @@ if (LIVE) {
     <span class="muted small">아직 저장하지 않았어요. 남겨 두면 내용 확인에 계속 보여요.</span>
     <button class="btn" type="button" id="leftoverDone">해결했어요. 저장하기</button>
     <button class="link" type="button" id="leftoverKeep">남겨 두고 저장하기</button></div>`
+  // 단계 옮기기와 지우기. 저장을 눌러야 서버에 남는다
+  const stepTools = () => {
+    const last = draft.outline.length - 1
+    const undo = draft.removed.at(-1)
+    return `<div class="step-nav"><button class="btn" type="button" data-go="-1" ${selected > 0 ? '' : 'disabled'}>← 이전 단계</button>
+        <span class="muted small">${selected + 1} / ${last + 1}</span>
+        <button class="btn" type="button" data-go="1" ${selected < last ? '' : 'disabled'}>다음 단계 →</button></div>
+      <div class="step-tools"><button class="btn" type="button" data-move="-1" ${selected > 0 ? '' : 'disabled'}>위로 옮기기</button>
+        <button class="btn" type="button" data-move="1" ${selected < last ? '' : 'disabled'}>아래로 옮기기</button>
+        <button class="btn danger-line" type="button" id="remove-step" ${last > 0 ? '' : 'disabled'}>단계 지우기</button></div>
+      ${removing ? `<div class="hold-box" role="group" aria-labelledby="removeTitle"><strong id="removeTitle">${selected + 1}단계를 지울까요?</strong>
+        <span class="small">교육 영상과 퀴즈에서 이 단계가 빠져요. 지운 내용과 이유는 확인 기록에 남아요.</span>
+        <label class="small">지우는 이유 (필수)<input class="choice-input" id="removeWhy" maxlength="500" value="${esc(reason)}" placeholder="예: 변경 이력 표라서 작업 단계가 아님"></label>
+        <button class="btn danger-line" type="button" id="removeOk" ${reason.trim() ? '' : 'disabled'}>지우기</button>
+        <button class="link" type="button" id="removeNo">그만두기</button></div>` : ''}
+      <div id="step-note" class="${note ? `notice small ${unsaved ? 'orange' : 'green'}` : ''}" role="status">${esc(note)}</div>
+      ${note && unsaved ? `<div class="step-tools">${undo ? `<button class="btn" type="button" id="undo-remove">지운 단계 되돌리기</button>` : ''}
+        <button class="btn primary" type="submit" form="step-editor" id="save-top">저장</button></div>` : ''}`
+  }
   const openIssues = (step) => step.issues.filter((issue) => !step.holds?.[issue])
   // 있던 작업 설명은 비울 수 없다. 처음부터 비어 있던 단계는 작업 설명이나 주의사항 중 하나만 있으면 된다
   const needsDetail = (doc, step) => Boolean(doc.outline.find((one) => one.id === step.id)?.detail) || !step.caution.trim()
@@ -165,9 +187,10 @@ if (LIVE) {
       const doc = reviewState.doc
       if (!doc || doc.id !== Store.job?.id) return loadingReview()
       if (!draft || draft.id !== doc.id || draft.revision !== doc.revision) {
-        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline), solved: [], edited: [] }
+        draft = { id: doc.id, revision: doc.revision, outline: structuredClone(doc.outline), solved: [], edited: [], removed: [] }
         selected = 0
-        message = ''
+        message = note = reason = ''
+        removing = false
         mismatch = null
         leftover = null
       }
@@ -186,6 +209,7 @@ if (LIVE) {
           <section class="card form"><label>작업 단계<select id="step-select">
             ${draft.outline.map((entry,i)=>`<option value="${i}" ${i===selected?'selected':''}>${i+1}. ${esc(entry.title || '새 단계')}</option>`).join('')}
           </select></label><button class="btn" type="button" id="append-step">단계 추가</button>
+            ${step ? stepTools() : ''}
             ${step ? `<form id="step-editor" class="form">
               <label>작업 제목<input name="title" maxlength="180" value="${esc(step.title)}" required></label>
               <label>작업 설명<textarea name="detail" maxlength="1600" ${needsDetail(doc, step) ? 'required' : ''}>${esc(step.detail)}</textarea></label>
@@ -208,6 +232,8 @@ if (LIVE) {
               ${Object.entries(step.confirmed || {}).map(([value, why]) => `<p class="notice blue small">원문과 다르지만 확정한 값: <b>${esc(value)}</b> · 사유: ${esc(why)}</p>`).join('')}
               <button class="btn primary" type="submit">저장</button>
               ${messageLine()}
+              <div class="step-nav"><button class="btn" type="button" data-go="-1" ${selected > 0 ? '' : 'disabled'}>← 이전 단계</button>
+                <button class="btn" type="button" data-go="1" ${selected < draft.outline.length - 1 ? '' : 'disabled'}>다음 단계 →</button></div>
               <button class="btn" type="button" id="rebuild">승인하고 ${MADE_ITEMS} 다시 만들기</button>
               <p class="muted small">${MADE_ITEMS}는 승인한 작업 단계와 똑같이 만들어요. 내용을 바꾸려면 여기서 단계를 고친 뒤 다시 만들어 주세요.</p>
               ${held.length ? `<p class="notice orange small">보류한 단계 ${held.length}개는 빼고 만들어요: ${held.map(({ step: st, no }) => `${no}단계 ${esc(st.title)}`).join(', ')}${numericHeld(draft.outline) ? '<br>수치 항목이 있어서, 확인하기 전에는 게시할 수 없어요.' : ''}</p>` : ''}
@@ -268,20 +294,80 @@ if (LIVE) {
       }
       const mark = () => {
         unsaved = { save: async (leave) => { await save(leave); return !unsaved }, drop: () => { draft = null } }
-        const note = document.getElementById('unsavedNote')
-        if (note) note.hidden = false
+        const line = document.getElementById('unsavedNote')
+        if (line) line.hidden = false
+        if (note === '저장했어요.') { note = ''; document.getElementById('step-note').replaceChildren(); document.getElementById('step-note').removeAttribute('class') }
         message = '' // 고치기 시작하면 '저장했어요'를 지운다
         document.getElementById('edit-message')?.replaceChildren()
         document.getElementById('edit-message')?.removeAttribute('class')
       }
       // 해결했다고 표시한 단계는 확인할 문구를 지워서 보낸다
       const toSend = () => draft.outline.map((step) => draft.solved.includes(step) ? { ...step, issues: [], holds: {} } : step)
-      document.getElementById('step-select').onchange = event => {
+      // 저장한 적 없는 새 단계를 지운 것은 서버에 알릴 것이 없다
+      const sendDraft = () => Api.review(doc.id, toSend(), draft.revision, false, false, false,
+        draft.removed.filter(({ step }) => step.id).map(({ step, reason: why }) => ({ id: step.id, reason: why })))
+      const open = (place) => {
         updateDraft()
-        mismatch = null
-        leftover = null
-        selected = Number(event.target.value)
+        mismatch = leftover = null
+        removing = false
+        reason = message = ''
+        if (!unsaved) note = ''
+        selected = place
         render()
+      }
+      document.getElementById('step-select').onchange = event => open(Number(event.target.value))
+      document.querySelectorAll('[data-go]').forEach((button) => (button.onclick = () => { open(selected + Number(button.dataset.go)); document.getElementById('step-select').focus({ preventScroll: true }) }))
+      // 옮기거나 지운 뒤: 초안에만 담고, 저장해야 한다고 알린다
+      const changed = (text, focus) => {
+        mismatch = leftover = null
+        removing = false
+        reason = ''
+        mark()
+        note = `${text} 저장을 눌러야 적용돼요.`
+        redraw()
+        document.querySelector(focus)?.focus({ preventScroll: true })
+      }
+      document.querySelectorAll('[data-move]').forEach((button) => {
+        button.onclick = () => {
+          updateDraft()
+          const to = selected + Number(button.dataset.move)
+          const [step] = draft.outline.splice(selected, 1)
+          draft.outline.splice(to, 0, step)
+          const from = selected
+          selected = to
+          const same = `[data-move="${button.dataset.move}"]`
+          changed(`${from + 1}단계를 ${to + 1}단계로 옮겼어요.`, to > 0 && to < draft.outline.length - 1 ? same : '#save-top')
+        }
+      })
+      const takeOut = (why) => {
+        const [step] = draft.outline.splice(selected, 1)
+        draft.removed.push({ step, place: selected, reason: why })
+        const no = selected + 1
+        selected = Math.min(selected, draft.outline.length - 1)
+        changed(`${no}단계(${step.title || '새 단계'})를 지웠어요.`, '#undo-remove')
+      }
+      const removeButton = document.getElementById('remove-step')
+      if (removeButton) removeButton.onclick = () => {
+        updateDraft()
+        if (!draft.outline[selected].id) return takeOut('') // 아직 저장하지 않은 새 단계는 묻지 않는다
+        removing = true
+        redraw()
+        document.getElementById('removeWhy').focus()
+      }
+      if (removing) {
+        const why = document.getElementById('removeWhy'), ok = document.getElementById('removeOk')
+        why.oninput = () => { reason = why.value; ok.disabled = !reason.trim() }
+        why.onkeydown = (event) => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); ok.click() } }
+        ok.onclick = () => { updateDraft(); takeOut(reason.trim()) }
+        document.getElementById('removeNo').onclick = () => { updateDraft(); removing = false; reason = ''; redraw(); document.getElementById('remove-step').focus({ preventScroll: true }) }
+      }
+      const undo = document.getElementById('undo-remove')
+      if (undo) undo.onclick = () => {
+        updateDraft()
+        const { step, place } = draft.removed.pop()
+        selected = Math.min(place, draft.outline.length)
+        draft.outline.splice(selected, 0, step)
+        changed(`${selected + 1}단계를 되돌렸어요.`, '#save-top')
       }
       document.getElementById('append-step').onclick = () => {
         updateDraft()
@@ -289,6 +375,8 @@ if (LIVE) {
         leftover = null
         selected = draft.outline.length ? selected + 1 : 0
         draft.outline.splice(selected, 0, blank())
+        removing = false
+        reason = note = ''
         mark()
         render()
       }
@@ -321,8 +409,10 @@ if (LIVE) {
       // 저장하고 화면의 초안을 서버 값으로 맞춘다 (보던 단계는 그대로)
       const keep = (saved) => {
         reviewState = { ...freshReview(), doc: saved }
-        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline), solved: [], edited: [] }
+        draft = { id: doc.id, revision: saved.revision, outline: structuredClone(saved.outline), solved: [], edited: [], removed: [] }
         unsaved = null
+        note = reason = ''
+        removing = false
         selected = Math.min(selected, draft.outline.length - 1)
       }
       const fail = (err, run) => {
@@ -347,7 +437,7 @@ if (LIVE) {
         mismatch = null
         if (askLeftover(rebuild)) return
         try {
-          keep(await Api.review(doc.id, toSend(), draft.revision))
+          keep(await sendDraft())
           keep(await Api.review(doc.id, draft.outline, draft.revision, true, heldSteps(draft.outline).length > 0))
           if (!reviewState.doc.can_make) { failed = false; message = '승인했어요. 영상·퀴즈를 만드는 AI가 아직 연결되지 않아서, 연결되면 만들 수 있어요.'; return show() }
           await Api.generate(doc.id)
@@ -357,7 +447,7 @@ if (LIVE) {
         show()
       }
       function askLeftover(run) {
-        const steps = draft.edited.filter((step) => !draft.solved.includes(step) && openIssues(step).length)
+        const steps = draft.edited.filter((step) => draft.outline.includes(step) && !draft.solved.includes(step) && openIssues(step).length)
         leftover = steps.length ? { steps, run } : null
         if (leftover) { message = ''; show() }
         return Boolean(leftover)
@@ -366,16 +456,18 @@ if (LIVE) {
         event.preventDefault()
         updateDraft()
         event.submitter.disabled = true
-        await save()
+        await save(null, event.submitter.id === 'save-top')
       }
       // leave: 나가면서 저장할 때 할 일. 저장 전에 물은 것에 답하면 저장하고 이어서 나간다
-      async function save(leave) {
+      // atTop: 위쪽 저장 버튼을 눌렀으면 안내도 그 자리에 보인다
+      async function save(leave, atTop = false) {
         mismatch = null
-        const again = async () => { await save(leave); if (leave && !unsaved) leave() }
+        const again = async () => { await save(leave, atTop); if (leave && !unsaved) leave() }
         if (askLeftover(again)) return
         try {
-          keep(await Api.review(doc.id, toSend(), draft.revision))
-          message = leave ? '' : '저장했어요.'
+          keep(await sendDraft())
+          if (atTop) note = '저장했어요.'
+          message = leave || atTop ? '' : '저장했어요.'
           failed = false
           if (leave) return
         } catch (err) { fail(err, again) }

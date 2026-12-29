@@ -379,6 +379,13 @@ h2.q:focus { outline: 0; }
 .summary .card { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .summary select { font: inherit; padding: 8px; margin-top: 4px; width: 100%; }
 .table-wrap { overflow-x: auto; }
+.result-pick { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+.result-pick label { min-width: 0; margin: 0; }
+.result-pick select, .result-pick input { width: 100%; min-width: 0; }
+/* 전체 내용 수정: 단계 옮겨 다니기, 옮기기, 지우기 */
+.step-nav, .step-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.step-nav { justify-content: space-between; }
+@media (max-width: 1199px) { .result-pick { grid-template-columns: 1fr 1fr; } #resultBody td { align-items: center; } #resultBody td.blank { display: none; } }
 @media (max-width: 1199px) { .summary { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 767px) { .topbar .menu a { padding: 0 6px; font-size: 13px; } }
 @media (max-width: 767px) { .topbar a.me, .topbar .logout { line-height: 44px; } .topbar .logout { margin-left: 8px; } }
