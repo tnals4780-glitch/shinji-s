@@ -140,6 +140,7 @@ if (LIVE) {
         manual: label(r, r.deleted ? ' (지운 매뉴얼)' : open.has(r.course) ? '' : ' (내린 자료)'), last: r.created, best: 0, tries: 0 }
       Object.assign(row, { first: r.score, total: r.total, best: Math.max(row.best, r.score), tries: row.tries + 1 })
       row.status = row.best === row.total ? 'done' : 'wrong'
+      row.closed = !open.has(r.course) || who.get(r.number)?.state !== 'on' // 더는 풀 수 없다. 안 끝낸 것으로 세지 않는다
       rows.set(key, row)
     }
     const seen = new Map(watches.map((w) => [w.number + '|' + w.course, w.done ? 'seen' : 'open']))
@@ -158,7 +159,8 @@ if (LIVE) {
   // 카드의 숫자는 매뉴얼, 부서, 이름으로 고른 것을 세고, 표는 거기서 보기까지 고른다
   const picked = () => live.rows.filter((r) => (live.manual === 'all' || r.manual === live.manual) && (live.team === 'all' || r.team === live.team) &&
     (!live.q.trim() || key(r.name + ' ' + r.number).includes(key(live.q))))
-  const shown = () => picked().filter((r) => live.view === 'all' || (r.status === 'done') === (live.view === 'done'))
+  const isTodo = (r) => r.status !== 'done' && !r.closed
+  const shown = () => picked().filter((r) => live.view === 'all' || (live.view === 'done' ? r.status === 'done' : isTodo(r)))
   const options = (list, now, all) => `<option value="all">${all}</option>${list.map((v) => `<option value="${esc(v)}" ${now === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}`
   const body = () => {
     const base = picked(), rows = shown()
@@ -167,7 +169,7 @@ if (LIVE) {
     return `<div class="summary">
         <div class="card"><span class="muted small">직원</span><strong class="huge">${new Set(base.map((r) => r.number)).size}명</strong></div>
         <div class="card"><span class="muted small">완료 (퀴즈 모두 맞힘)</span><strong class="huge">${done}건</strong></div>
-        <div class="card"><span class="muted small">아직 안 끝냄</span><strong class="huge">${base.length - done}건</strong></div>
+        <div class="card"><span class="muted small">아직 안 끝냄</span><strong class="huge">${base.filter(isTodo).length}건</strong></div>
         <div class="card"><span class="muted small">첫 점수 평균 (푼 직원만)</span><strong class="huge">${average}</strong></div>
       </div>
       <div class="table-wrap"><table class="table">
@@ -197,7 +199,7 @@ if (LIVE) {
           <label>직원 찾기<input id="q" type="search" placeholder="이름, 사원 번호" value="${esc(s.q)}" autocomplete="off"></label>
         </div>
         <div id="resultBody">${body()}</div>
-        <p class="muted small merge-note">이용을 정지했거나 퇴사한 직원은 퀴즈를 푼 기록만 보여요. 매뉴얼을 지우거나 게시를 내려도 그 학습 결과는 여기에 남아요.</p></main>`
+        <p class="muted small merge-note">이용을 정지했거나 퇴사한 직원은 퀴즈를 푼 기록만 보여요. 매뉴얼을 지우거나 게시를 내려도 그 학습 결과는 여기에 남아요. 이런 기록은 더 풀 수 없어서 "아직 안 끝냄"에 세지 않아요.</p></main>`
     },
     async mount() {
       bindLogout()
