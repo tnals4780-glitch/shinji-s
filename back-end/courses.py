@@ -499,7 +499,7 @@ def without_answers(details):
 
 class Answers(BaseModel):
     answers: list[int] = Field(max_length=100)
-    tries: int | None = None  # 화면이 알고 있는, 지금까지 낸 횟수
+    tries: int | None = Field(None, ge=0)  # 화면이 알고 있는, 지금까지 낸 횟수
 
 
 @router.post('/courses/{key}/results/quiz')
@@ -560,6 +560,7 @@ def learners(admin=Depends(admin_user)):
                                    bool_or(w.watched_at IS NOT NULL) AS done
                             FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id
                             JOIN wisync.generations g ON g.generation_id = c.generation_id AND g.published_at IS NOT NULL
+                            JOIN wisync_server.manual_work k ON k.manual_id = g.manual_id AND k.deleted_at IS NULL
                             JOIN wisync.user_accounts a ON a.account_id = w.account_id
                             JOIN wisync.employees e ON e.employee_id = a.employee_id
                             GROUP BY e.employee_number, c.generation_id''')

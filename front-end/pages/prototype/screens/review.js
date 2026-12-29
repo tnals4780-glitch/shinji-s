@@ -7,7 +7,7 @@
 //   남은 항목을 모두 보류했으면 보류한 단계만 빼고(without_held) 승인해 만들 수 있다.
 //   고른 값이 원문과 다르면 서버가 source_mismatch로 거절한다 → 사유를 적고 "이 값으로 확정"하면 단계의 confirmed에 넣어 다시 저장한다.
 function freshReview() {
-  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', saved: '', bulk: '' }
+  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', typedFor: '', saved: '', bulk: '' }
 }
 let reviewState = freshReview()
 
@@ -429,7 +429,12 @@ Pages['/review'] = {
     document.querySelectorAll('.choice').forEach((el) => {
       el.onclick = () => {
         s.choice = el.dataset.v; s.mismatch = null
-        if (LIVE && s.choice === 'change') { s.field = ITEMS[s.index].field; s.typed = fieldValue(s.doc.outline[ITEMS[s.index].stepIndex], s.field) }
+        if (LIVE && s.choice === 'change') {
+          const { stepIndex, issue, field } = ITEMS[s.index]
+          const now = `${s.doc.id}|${s.doc.revision}|${stepIndex}|${issue}`
+          // 같은 항목에서 다시 누르면 적던 글을 그대로 둔다
+          if (s.typedFor !== now) Object.assign(s, { typedFor: now, field, typed: fieldValue(s.doc.outline[stepIndex], field) })
+        }
         rerender()
         if (LIVE && s.choice === 'change') document.getElementById('typed').focus()
       }
