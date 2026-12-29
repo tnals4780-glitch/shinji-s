@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 import store
 from auth import Key, admin_user
 from llm import Step
-from manuals import detail, issue_count
+from manuals import detail, issue_count, together
 from values import differences, flat
 
 router = APIRouter(prefix='/manuals')
@@ -28,6 +28,7 @@ class Review(BaseModel):
     revision: int
     approve: bool = False
     without_held: bool = False
+    together: bool = False  # 여러 단계를 목록으로 보고 한꺼번에 확인했다
 
 
 def is_held(step):
@@ -119,6 +120,12 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
     stale = HTTPException(409, '다른 창에서 먼저 고쳤어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if row['revision'] != form.revision:
         raise stale
+    if form.together:
+        known = dict(enumerate(row['outline'], 1))
+        for step in form.steps:
+            base = known.get(step.id)
+            if base and not set(base['issues']) - set(step.issues) <= set(together(base)):
+                raise HTTPException(409, f'{step.id}단계는 수치가 있거나 원문과 다른 곳이 있어요. 하나씩 확인해 주세요.')
     outline, mismatches, log = check_steps(row['outline'], store.clean([step.model_dump() for step in form.steps]),
                                            row['sections'], form.approve)
     if mismatches:
