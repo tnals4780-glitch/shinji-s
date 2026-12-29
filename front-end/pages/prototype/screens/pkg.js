@@ -329,6 +329,12 @@ Pages['/pkg/video'] = {
         document.getElementById('videoHint')?.remove()
       }
       player.onended = finish
+      if (s.autoplay) {
+        player.play().catch(() => {}) // 브라우저가 막으면 재생 버튼을 누르면 된다
+        player.inert = true // 목록에서 두 번 누르면 두 번째가 영상에 닿아 멈춘다. 잠깐 받지 않는다
+        setTimeout(() => { player.inert = false }, 500)
+      }
+      s.autoplay = false
       next.onclick = goAfterVideo
       return
     }

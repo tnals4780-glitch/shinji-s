@@ -161,6 +161,10 @@ def clean_old(manual, course):
         with store.tx() as db:
             # 그사이 게시했을 수 있다. 아무도 못 바꾸게 잠근 뒤 한 번 더 본다
             db.execute('SELECT 1 FROM wisync.generations WHERE generation_id=%s FOR UPDATE', (row['id'],))
+            # 퀴즈 결과는 contents, 시청 기록은 content_videos를 가리킨다. 저장하는 중인 기록이 있으면 끝날 때까지 기다린다
+            db.execute('SELECT 1 FROM wisync.contents WHERE generation_id=%s FOR UPDATE', (row['id'],))
+            db.execute('''SELECT 1 FROM wisync.content_videos WHERE content_id IN
+                          (SELECT content_id FROM wisync.contents WHERE generation_id=%s) FOR UPDATE''', (row['id'],))
             if not db.execute(UNUSED + ' AND g.generation_id=%s', (row['id'],)).fetchone():
                 continue
             videos = video_paths(db, 'g.generation_id=%s', row['id'])

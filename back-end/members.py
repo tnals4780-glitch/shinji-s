@@ -87,6 +87,7 @@ def members(admin=Depends(admin_user)):
                    extract(epoch FROM a.created_at)::float8, extract(epoch FROM a.last_login_at)::float8, a.must_change_password
             FROM wisync.user_accounts a WHERE a.employee_id IS NULL
             ORDER BY role, number''').fetchall()
+        can_remove = db.execute("SELECT has_table_privilege('wisync.employees', 'DELETE') AS yes").fetchone()['yes']
     logs = store.many('''SELECT extract(epoch FROM l.created_at)::float8 AS at, coalesce(w.admin_login_id, '') AS who, l.action AS what,
                                 coalesce(e.name, t.admin_login_id) AS target, l.reason AS why
                          FROM wisync.account_admin_logs l
@@ -94,7 +95,7 @@ def members(admin=Depends(admin_user)):
                          JOIN wisync.user_accounts t ON t.account_id = l.target_account_id
                          LEFT JOIN wisync.employees e ON e.employee_id = t.employee_id
                          ORDER BY l.admin_log_id DESC LIMIT 100''')
-    return {'members': people, 'can_remove': bool(os.environ.get(store.OWNER_URL)), 'logs': [{**row, **done_name(row['what'], row['why'])} for row in logs]}
+    return {'members': people, 'can_remove': can_remove, 'logs': [{**row, **done_name(row['what'], row['why'])} for row in logs]}
 
 
 # ---- 사원 명단 등록 ----
@@ -242,14 +243,14 @@ def edit_person(form: Edit, admin=Depends(admin_user)):
 
 
 def remove_person(number):
-    """잘못 등록한 사람을 지운다. 가입한 적이 없어 남길 기록이 없을 때만 된다. 지우기는 표를 만드는 계정만 할 수 있어 그 접속을 쓴다."""
-    if not os.environ.get(store.OWNER_URL):
-        raise HTTPException(503, '이 서버에서는 화면에서 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를, 번호나 이름이 틀렸다면 "고치기"를 눌러 주세요.')
-    with connect(store.OWNER_URL) as db:
+    """잘못 등록한 사람을 지운다. 가입한 적이 없어 남길 기록이 없을 때만 된다."""
+    with store.directory() as db:
         try:
             gone = db.execute('''DELETE FROM wisync.employees e WHERE employee_number=%s AND employment_status='employed'
                                  AND NOT EXISTS (SELECT 1 FROM wisync.user_accounts a WHERE a.employee_id = e.employee_id)
                                  RETURNING name''', (number,)).fetchone()
+        except psycopg.errors.InsufficientPrivilege:  # 데이터베이스에 새 권한 파일(directory_004.sql)을 아직 실행하지 않았다
+            raise HTTPException(503, '이 서버에서는 화면에서 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를, 번호나 이름이 틀렸다면 "고치기"를 눌러 주세요.') from None
         except (psycopg.errors.ForeignKeyViolation, psycopg.errors.RestrictViolation) as err:
             if err.diag.table_name != 'user_accounts':
                 raise HTTPException(409, '회사 인사 시스템의 사원 파일로 들어온 직원이라 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를 눌러 주세요.') from None
