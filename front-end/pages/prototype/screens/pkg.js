@@ -236,6 +236,10 @@ Pages['/pkg'] = {
 }
 
 // PKG_VIDEO_01 교육영상
+// 휴대폰을 옆으로 눕히면 영상이 화면에 꽉 차니, 영상이 보이는 자리로 옮긴다
+const PHONE_WIDE = matchMedia('(orientation: landscape) and (max-height: 500px)')
+const showPlayer = () => { if (PHONE_WIDE.matches) document.getElementById('player')?.scrollIntoView({ block: 'center' }) }
+PHONE_WIDE.addEventListener?.('change', () => requestAnimationFrame(showPlayer))
 const VIDEO_HINT = '영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.'
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 let keepPosition = () => {} // 보던 곳을 서버에 적는다. 영상 화면이 열려 있을 때만 한다
@@ -311,7 +315,7 @@ Pages['/pkg/video'] = {
         if (!player.paused && Date.now() - sent > 5000) keepPosition()
       }
       const end = document.getElementById('playerEnd')
-      player.onplay = () => { end.hidden = true; keepPosition() }
+      player.onplay = () => { end.hidden = true; showPlayer(); keepPosition() }
       player.onpause = () => save().catch(() => {}) // 다른 화면으로 가면 영상이 화면에서 빠지면서 멈춘다
       let hintTimer = null
       player.onseeking = () => {
