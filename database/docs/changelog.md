@@ -1,5 +1,48 @@
 # 변경 기록 (database/)
 
+## 2026-12-29 — 미가입 사원 지우기 권한(grants/directory_004.sql), sync_training.py 삭제
+
+상태: **DB 브랜치 커밋·푸시**(owner 결정 item 43, 2026-12-28: "방안 만들기(시험 후 보고)", "지우기(관련 문서도 정리, 커밋 없음)". 시험 보고 뒤 2026-12-29 owner가 커밋·푸시 승인). `0d352e7`(= origin/DB) 위의 커밋, PR·병합은 하지 않음. origin/develop `df89cb0` 기준으로 읽음. `drafts/`는 건드리지 않음. 2026-12-28 시작, 세션이 끊겨 2026-12-29 이어서 함.
+
+### 변경
+
+- `migrations/postgresql/grants/directory_004.sql`: 운영자 역할 `wisync_directory_operator`에 `GRANT DELETE ON wisync.employees`(설명 주석 두 줄 포함), 머리 주석의 하는 일에 "미가입 사원 지우기". 역할에 권한을 주는 004 이후 운영자 권한 파일이고 `store.prepare`가 켤 때마다 다시 실행하므로 이 파일에 둠. `app.sql`(앱 역할)과 `exchange.sql`은 바꾸지 않음. 마이그레이션 번호는 새로 만들지 않음(표 구조 변경 없음).
+- `tests/check_postgres_remove_employee.py`(새 파일): 아래 시험.
+- `db/directory/sync_training.py` 삭제(파일만 지움, 스테이징 안 함). `git grep`(origin/develop과 모든 origin 브랜치)에서 참조는 `database/` 안 문서뿐. 실행할 수 없던 이유: 004가 지운 `wisync.account_roles`를 읽고, 저장소에 없는 `Back_end.app.api.auth`를 불러옴. 같이 쓰이던 `db/training.py`와 `migrations/sqlite/`·`rollback/sqlite_012_down.sql`은 이번 결정 밖이라 그대로 둠.
+- `README.md`: `sync_training` 안내·파일 구조·이전 기록 줄, 시험 파일 목록, 권한 규칙에 운영자 DELETE. `docs/EMPLOYEE_DIRECTORY.md` 머리말. `docs/manual/README.md`: 2.2(운영자 권한 파일), 3.3(시험 명령·개수), 4장(`sync_training` 지움), **4.2 잘못 등록한 미가입 사원 지우기(새 절)**, 9.6(check_db는 운영자 권한을 보지 않음), 12장(503·42501·23001·23503 네 줄, `sync_training` 줄을 "모듈 없음"으로).
+- 이 파일의 예전 기록에 있는 `sync_training` 언급은 그때의 기록이라 고치지 않음.
+
+### 방안 요점 (백엔드 담당에게 제안, 다른 팀원 담당, 확인 필요)
+
+- 지금 `back-end/members.py` `remove_person`(develop `df89cb0` 244~260줄)은 `WISYNC_MIGRATION_DATABASE_URL`(스키마 소유자)로 DELETE. 운영은 이 값을 비워 두므로 늘 503. **백엔드가 바뀌기 전까지 운영에서는 여전히 503**(권한만 준비됨).
+- 제안: `with store.directory() as db:`(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`, 직원 고치기와 같은 방법) 안에서 지금과 같은 SQL을 실행.
+
+  ```sql
+  DELETE FROM wisync.employees e WHERE employee_number=%s AND employment_status='employed'
+    AND NOT EXISTS (SELECT 1 FROM wisync.user_accounts a WHERE a.employee_id = e.employee_id)
+  RETURNING name
+  ```
+
+  `OWNER_URL` 검사와 503, `members()`의 `can_remove`(97줄) 조건을 없앰. 지금의 오류 처리(23001·23503을 `diag.table_name`으로 나눔)는 그대로 맞음(시험에서 `table_name`이 각각 `user_accounts`, `exchange_identity`). 동시 가입 대비로 `edit_person`처럼 먼저 `SELECT … FOR UPDATE`를 하면 가입과 겹칠 때 FK 오류 대신 0행이 됨(선택).
+- 백엔드 `check_db`: 운영자 역할 권한은 보지 않고, 앱 계정 표 권한(`USES`)도 바뀌지 않음 → 영향 없음(사본 `check_db.py after` 통과). `grants/app.sql`은 바꾸지 않음.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55481, trust, 저장소 밖 `%TEMP%\wisyncrm`, 끝난 뒤 끄고 지움)
+
+- `check_postgres_remove_employee` `모두 통과: 26개`. 핵심 줄: employees를 참조하는 FK는 `exchange_identity_employee_id_fkey ON DELETE a`, `user_accounts_employee_id_fkey ON DELETE r` 두 개. 바꾸기 전(DELETE 한 줄 회수): `InsufficientPrivilege sqlstate=42501 "permission denied for table employees"`, 운영자 DELETE 표 `['account_sessions']`. 바꾼 뒤(두 번 실행): `['account_sessions', 'employees']`. 앱 계정 + `SET LOCAL ROLE wisync_directory_operator`: 미가입 사원 `[{'name': '가짜 사원'}]`, 가입한 사원은 백엔드 조건으로 0행·조건 없이 `RestrictViolation sqlstate=23001 table=user_accounts`, 반입 연결 사원 `ForeignKeyViolation sqlstate=23503 table=exchange_identity`, 퇴사 사원 0행. 역할을 바꾸지 않은 앱 계정과 `wisync_app_runtime`은 `42501`, 운영자 역할의 다른 표 DELETE 아홉 개 모두 `42501`. origin/develop `df89cb0` 백엔드 사본(저장소 `.venv` + 저장소 밖 최소 `psycopg_pool` 대체 모듈): `store.prepare OK wisync_app 12 012_login_id_lock.sql []` 두 번, `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`
+- 운영자 로그인(`IN ROLE wisync_directory_operator`, 상속)으로 매뉴얼 4.2의 DELETE 직접 실행 → `[('가짜 사원',)]`.
+- 기존 시험: `check_postgres_004` 110개, `008` 42개, `009` 49개, `010` 48개, `011` 50개, `012` 52개 모두 통과(고치지 않음).
+- 삭제 뒤: `python -m database.db.directory.cli --help` 정상(명령 아홉 개), `accounts`·`roster`·`exchange`·`postgres`·`training` 불러오기 정상.
+
+### 검토와 반영 (1회)
+
+1. 설계 원칙(표·PK·FK 변경 없음, 권한은 꼭 필요한 한 줄), 회원가입 규칙(가입한 사원은 지울 수 없음, 012 시험 통과), 문서와 SQL·시험 결과 일치(매뉴얼 4.2의 SQL을 운영자 로그인으로 실행), 비밀 정보·실제 사원 정보 없음(가짜 `00123` 등), 001~012 마이그레이션 파일 바뀌지 않음, 저장소 안 캐시 없음 → 고칠 것 없음, 종료.
+
+### 확인 필요
+
+- 백엔드 `remove_person`을 `store.directory()`로 바꾸는 일과 `can_remove` 정리(다른 팀원 담당, 확인 필요). 바뀌기 전까지 운영 503.
+- 소유자 접속 주소를 비워 둔 운영 DB는 스키마 소유자가 `grants/directory_004.sql`을 한 번 실행해야 권한이 생김(백엔드가 바뀌어도 이 실행이 없으면 42501).
+- `db/training.py`, `migrations/sqlite/001~012`, `rollback/sqlite_012_down.sql`(SQLite 관련, 쓰는 곳 없음)의 정리 여부는 정하지 않음.
+
 ## 2026-12-28 — 012: 사원 번호·관리자 ID 동시 등록 막기, 옛 010 복구 운영 분기 다시 확인
 
 상태: **DB 브랜치 로컬 커밋**(푸시·PR·병합 안 함). owner 요청(레드팀 봇 handoff, 4차 상위 5건 중 ③ 사번·관리자 ID 교차 동시 등록, ⑤ 운영 옛 010 복구 분기), 리더 판단으로 이 작업 폴더에서 로컬 커밋까지만. 시작 때 `git fetch` → 로컬 `21a1cae`를 origin/DB `72a9b25`(PR #75, develop → DB)로 ff. origin/DB와 origin/develop(`096cb79`)의 `database/` 차이 없음. 미추적 `drafts/`는 건드리지 않음. 출발점: 저장소 밖에 백업해 둔 옛 011 초안(`%LOCALAPPDATA%\shinji-s-backup\login-lock-draft-20261228-154004`, 읽기만 함).

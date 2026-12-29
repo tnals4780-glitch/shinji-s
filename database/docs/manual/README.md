@@ -121,7 +121,7 @@
 
    예상 결과: `CREATE ROLE`, `CREATE DATABASE` 등이 차례로 출력됩니다.
 
-   마지막 줄은 현재 백엔드(`back-end/store.py`의 `directory()`)가 요구합니다(`front-end/README.md`). `INHERIT FALSE`라서 평소 앱 계정에는 운영자 권한이 없고, 백엔드가 직원 관리 작업 한 묶음 안에서만 운영자 권한으로 바꿉니다.
+   마지막 줄은 현재 백엔드(`back-end/store.py`의 `directory()`)가 요구합니다(`front-end/README.md`). `INHERIT FALSE`라서 평소 앱 계정에는 운영자 권한이 없고, 백엔드가 직원 관리 작업 한 묶음 안에서만 운영자 권한으로 바꿉니다. 운영자 역할의 표 권한은 `grants/directory_004.sql`이 줍니다. 2026-12-28부터 여기에 **잘못 등록한 미가입 사원 지우기**(`DELETE ON wisync.employees`)가 들어 있습니다(4.2절).
 
    서버를 한 PC에서만 쓸 때는 백엔드가 자료 폴더의 PostgreSQL 프로그램으로 같은 역할과 DB를 직접 만들고 `127.0.0.1`에서만 켭니다(`back-end/local_db.py`, 다른 팀원 담당). 이때는 이 단계를 하지 않습니다.
 
@@ -402,9 +402,10 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
    .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_010
    .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_011
    .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_012
+   .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_remove_employee
    ```
 
-   예상 결과: 항목마다 `[통과]`가 나오고 마지막 줄에 각각 `모두 통과: 110개`, `모두 통과: 42개`, `모두 통과: 49개`, `모두 통과: 48개`, `모두 통과: 50개`, `모두 통과: 52개`가 나옵니다(2026-12-28 PostgreSQL 19). `check_postgres_011`·`check_postgres_012`는 `WISYNC_TEST_BACKEND_PYTHON`(아래)이 없으면 백엔드 사본 시험을 `[미검증]`으로 건너뛰어 각각 45개·47개입니다. `check_postgres_012`는 012 전 상태에서 동시 등록 문제를 재현할 때 잠금 대기를 10초 동안 지켜보므로 그만큼 더 걸립니다. `check_postgres_008`, `check_postgres_009`, `check_postgres_010`, `check_postgres_011`, `check_postgres_012`는 "앱 역할을 나중에 만들기"(012는 앱·운영자 역할로 등록)를 시험하므로 `wisync_app_runtime` 역할이 없는 시험 클러스터에서 실행합니다(있으면 시작 전에 멈춤). `check_postgres_004`는 007까지, `check_postgres_008`은 008까지 적용해 시험하고, `check_postgres_009`는 시험용 스키마 소유자 역할로 CLI `migrate`를 실행해 있는 번호를 모두 적용한 뒤, 009 다음 번호(지금은 010·011·012)를 높은 번호부터 되돌려 001~009 상태에서 시험합니다. `check_postgres_010`은 001~009를 적용한 DB(팀원 DB와 같은 상태)에서 서버가 켤 때 쓰는 `postgres.migrate`로 010을 적용하고, 010 다음 번호(지금은 011·012)는 높은 번호부터 되돌려 010 상태에서 시험합니다. `check_postgres_011`은 001~010을 적용한 DB에서 `postgres.migrate`로 011을 적용하고(011 다음 번호, 지금은 012는 높은 번호부터 되돌려 011 상태에서 시험), 앱 계정 `wisync_app`(LOGIN, `wisync_app_runtime`의 구성원)으로 **직접 접속**해 시험합니다. 그래서 `wisync_app_runtime`, `wisync_app`, `wisync_directory_operator` 역할이 없는 클러스터여야 하고(있으면 시작 전에 멈춤), 접속은 `127.0.0.1` trust여야 합니다. `check_postgres_012`도 같은 세 역할이 없는 클러스터에서 실행합니다.
+   예상 결과: 항목마다 `[통과]`가 나오고 마지막 줄에 각각 `모두 통과: 110개`, `모두 통과: 42개`, `모두 통과: 49개`, `모두 통과: 48개`, `모두 통과: 50개`, `모두 통과: 52개`, `모두 통과: 26개`가 나옵니다(2026-12-29 PostgreSQL 19). `check_postgres_remove_employee`(4.2절 미가입 사원 지우기 권한)는 001~012를 모두 적용하고 권한 파일 세 개를 실행한 뒤, 앱 계정 `wisync_app`(운영자 역할을 `WITH INHERIT FALSE, SET TRUE`로 받음)으로 직접 접속해 DELETE 권한 한 줄을 회수한 상태(바꾸기 전, `42501`)와 다시 준 상태(미가입 사원 지우기 성공, 가입한 사원 `23001`, 반입한 사원 `23503`, 역할을 바꾸지 않은 앱 계정 `42501`, 다른 표 DELETE 없음)를 봅니다. 같은 세 역할이 없는 클러스터여야 하고, 백엔드 사본 시험이 없으면 21개입니다. `check_postgres_011`·`check_postgres_012`는 `WISYNC_TEST_BACKEND_PYTHON`(아래)이 없으면 백엔드 사본 시험을 `[미검증]`으로 건너뛰어 각각 45개·47개입니다. `check_postgres_012`는 012 전 상태에서 동시 등록 문제를 재현할 때 잠금 대기를 10초 동안 지켜보므로 그만큼 더 걸립니다. `check_postgres_008`, `check_postgres_009`, `check_postgres_010`, `check_postgres_011`, `check_postgres_012`는 "앱 역할을 나중에 만들기"(012는 앱·운영자 역할로 등록)를 시험하므로 `wisync_app_runtime` 역할이 없는 시험 클러스터에서 실행합니다(있으면 시작 전에 멈춤). `check_postgres_004`는 007까지, `check_postgres_008`은 008까지 적용해 시험하고, `check_postgres_009`는 시험용 스키마 소유자 역할로 CLI `migrate`를 실행해 있는 번호를 모두 적용한 뒤, 009 다음 번호(지금은 010·011·012)를 높은 번호부터 되돌려 001~009 상태에서 시험합니다. `check_postgres_010`은 001~009를 적용한 DB(팀원 DB와 같은 상태)에서 서버가 켤 때 쓰는 `postgres.migrate`로 010을 적용하고, 010 다음 번호(지금은 011·012)는 높은 번호부터 되돌려 010 상태에서 시험합니다. `check_postgres_011`은 001~010을 적용한 DB에서 `postgres.migrate`로 011을 적용하고(011 다음 번호, 지금은 012는 높은 번호부터 되돌려 011 상태에서 시험), 앱 계정 `wisync_app`(LOGIN, `wisync_app_runtime`의 구성원)으로 **직접 접속**해 시험합니다. 그래서 `wisync_app_runtime`, `wisync_app`, `wisync_directory_operator` 역할이 없는 클러스터여야 하고(있으면 시작 전에 멈춤), 접속은 `127.0.0.1` trust여야 합니다. `check_postgres_012`도 같은 세 역할이 없는 클러스터에서 실행합니다.
 
    `check_postgres_011`·`check_postgres_012`의 백엔드 사본 시험(선택): `$env:WISYNC_TEST_BACKEND_PYTHON`에 `psycopg`와 `psycopg_pool`이 있는 파이썬 경로를 넣으면, origin/develop의 `back-end/`를 운영체제 임시 폴더에 꺼내고(`git archive`, 작업 폴더의 백엔드는 켜지 않음) 이 저장소의 `database/`를 옆에 복사한 뒤 010 상태 DB(012 시험은 011 상태 DB)로 `store.prepare`(켤 때 준비)를 두 번, `check_db.py after`를 한 번 실행합니다. 자료 폴더(`WISYNC_DATA_DIR`)도 임시 폴더로 바꾸고 끝나면 지웁니다. 먼저 `git fetch`로 origin/develop을 최신으로 받습니다.
 
@@ -637,7 +638,7 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 004에서 바뀐 점:
 - `issue`, `issue-admin`, `activate`, `grant` 명령을 없앴습니다(활성화 코드, 별도 아이디, 다중 역할을 쓰지 않음).
 - 사원 CSV의 `login_id` 열과 기업 양식의 `LOGIN_ID`·`로그인ID` 열은 더 이상 받지 않습니다. 이 열이 있으면 머리글 오류가 납니다.
-- `database/db/directory/sync_training.py`(PostgreSQL → SQLite 교육 계정 동기화)는 004 이후 실행할 수 없습니다. 삭제된 `account_roles`를 읽고, 이 저장소에 없는 `Back_end` 모듈을 불러옵니다. 파일 정리 여부는 정하지 않았습니다.
+- `database/db/directory/sync_training.py`(PostgreSQL → SQLite 교육 계정 동기화)는 004 이후 실행할 수 없습니다. 삭제된 `account_roles`를 읽고, 이 저장소에 없는 `Back_end` 모듈을 불러옵니다. owner 결정(2026-12-28)으로 파일을 지웠습니다(옛 내용: `git show 0d352e7:database/db/directory/sync_training.py`).
 
 005·006에서 바뀐 점:
 - 퇴사한 사원의 계정에 `enable`을 실행하면 `퇴사한 사원의 계정은 다시 사용할 수 없습니다.`라는 오류와 함께 결과 코드 `2`로 끝나고, 계정은 정지 상태 그대로입니다. 재직 상태를 먼저 되돌린 뒤에만 정지 해제할 수 있습니다(아래 4.1절).
@@ -658,6 +659,42 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 ```
 
 예상 결과: 재직 상태를 되돌린 뒤라면 `처리 완료`. 아직 `terminated`이면 `퇴사한 사원의 계정은 다시 사용할 수 없습니다.`와 결과 코드 `2`.
+
+### 4.2 잘못 등록한 미가입 사원 지우기 (2026-12-28 owner 결정, 권한만 준비)
+
+**미가입 사원**은 명단에는 있지만 아직 가입(계정 만들기)을 하지 않은 사원입니다. 번호를 잘못 넣은 사원처럼 남길 기록이 없는 경우에만 행을 지웁니다. 그만둔 사원은 지우지 말고 퇴사 처리(4.1절)를 하세요.
+
+- **권한**: `grants/directory_004.sql`이 명단 담당 역할 `wisync_directory_operator`에 `DELETE ON wisync.employees` 하나만 줍니다. 앱 역할 `wisync_app_runtime`과 다른 표(부서, 계정, 반입 기록 등)의 DELETE는 주지 않습니다. 이 파일은 백엔드가 켤 때(`store.prepare`) 다시 실행하므로, 소유자 접속 주소가 있는 서버는 다음에 켤 때 권한이 생깁니다. 소유자 접속 주소를 비워 둔 운영 DB는 3.1의 4번처럼 스키마 소유자가 이 파일을 한 번 실행합니다.
+- **DB가 막는 것**(권한이 있어도): 가입한 사원은 `user_accounts`의 FK(**외래 키**, 다른 표의 행을 가리키는 칸, `ON DELETE RESTRICT`)가 SQLSTATE `23001`로 막습니다. 기업 파일(`exchange`)로 반입한 사원은 `exchange_identity`의 FK(`NO ACTION`)가 `23503`으로 막습니다. 이때 아무것도 지워지지 않습니다.
+- **지금 화면의 상태**: 백엔드(`back-end/members.py`의 `remove_person`, 다른 팀원 담당)는 아직 **스키마 소유자 접속**(`WISYNC_MIGRATION_DATABASE_URL`)으로 지웁니다. 운영 서버는 이 주소를 비워 두므로 **백엔드가 바뀌기 전까지 운영에서는 여전히 화면의 "지우기"가 503(`이 서버에서는 화면에서 지울 수 없어요.`)** 입니다(develop `df89cb0`은 이때 화면에 안내를 보여 주는 `can_remove` 값을 보냄). 권한 파일만 바꾼 것이라 백엔드 동작은 그대로입니다.
+- **백엔드에 제안한 바꿈**(다른 팀원 담당, 확인 필요): 소유자 접속 대신 다른 명단 작업과 같은 `store.directory()`(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`) 안에서 같은 DELETE를 실행하고, `OWNER_URL` 검사와 503, `can_remove`의 조건을 없앱니다. SQL은 아래 2번과 같습니다.
+
+운영자 로그인으로 직접 지우는 순서(예: `wisync_operator`, 2.2절):
+
+1. 지울 사원이 미가입인지 봅니다(가짜 사원 번호 `00123`).
+
+   ```sql
+   SELECT e.employee_number, e.name, e.employment_status, a.account_id
+   FROM wisync.employees e LEFT JOIN wisync.user_accounts a ON a.employee_id = e.employee_id
+   WHERE e.employee_number = '00123';
+   ```
+
+   예상 결과: 한 줄, `employment_status`가 `employed`, `account_id`가 비어 있음.
+
+2. 지웁니다. 조건은 백엔드 `remove_person`과 같습니다(재직 중이고 계정이 없을 때만).
+
+   ```sql
+   DELETE FROM wisync.employees e
+   WHERE e.employee_number = '00123' AND e.employment_status = 'employed'
+     AND NOT EXISTS (SELECT 1 FROM wisync.user_accounts a WHERE a.employee_id = e.employee_id)
+   RETURNING e.name;
+   ```
+
+   예상 결과: 지운 사원의 이름 한 줄과 `DELETE 1`. 그사이 가입했거나 퇴사 처리했으면 `DELETE 0`(지우지 않음). 반입한 사원이면 `23503` 오류(12장).
+
+백엔드처럼 앱 계정을 쓸 때는 한 묶음 안에서 `BEGIN; SET LOCAL ROLE wisync_directory_operator;` 뒤에 2번을 실행하고 `COMMIT;` 합니다. 앱 계정이 역할을 바꾸지 않고 실행하면 `42501`(`permission denied for table employees`)입니다.
+
+시험: `check_postgres_remove_employee`(3.3절)와 운영자 로그인(`IN ROLE wisync_directory_operator`)으로 2번 직접 실행(임시 PostgreSQL 19, 2026-12-29, `[('가짜 사원',)]`).
 
 ## 5. 테이블 트리와 식별키
 
@@ -1063,7 +1100,7 @@ WHERE w.account_id=%s AND w.watched_at IS NOT NULL;
 
 - **보는 것**: `NEEDED`에 적힌 표·칼럼 12개(007의 다섯 자리, `manuals.revision`, `wisync_server`의 `manual_work`·`generation_work`·`step_embeddings`, 008의 `video_watches.watched_at`)가 있는지(011의 `video_scenes.caution`은 `a567e57` 기준 `NEEDED`에 없음, 9.7절), `OLD`에 적힌 예전 자리(`video_views` 등)가 남아 있지 않은지, 그 표들이 있는 스키마의 USAGE와 표 권한이 있는지. `after`일 때는 마이그레이션 파일이 모두 적용됐는지도 봅니다.
 - **권한을 보는 방법**: `content_results`·`approved_outlines`·`review_logs`는 SELECT·INSERT, `video_watches`는 SELECT·INSERT·UPDATE, 나머지 `NEEDED` 표는 SELECT·INSERT·UPDATE·DELETE를 봅니다. UPDATE는 `has_any_column_privilege`로 보므로 **칼럼 하나라도** 고칠 수 있으면 통과합니다(칼럼 권한을 무시하지는 않음). 다른 권한은 `has_table_privilege`로 봅니다.
-- **보지 않는 것**: `NEEDED`에 없는 표(`user_accounts`, `employees`, `sessions`, `contents`, `content_videos`, 퀴즈 표 등)의 권한, UPDATE가 필요한 **모든** 칼럼에 있는지, CHECK·FK·인덱스 모양. 그래서 이 점검이 통과해도 다른 표의 권한이 모자라면 그 기능을 쓸 때 오류가 납니다. 권한은 3.1의 4번 권한 파일로 줍니다.
+- **보지 않는 것**: `NEEDED`에 없는 표(`user_accounts`, `employees`, `sessions`, `contents`, `content_videos`, 퀴즈 표 등)의 권한, UPDATE가 필요한 **모든** 칼럼에 있는지, CHECK·FK·인덱스 모양. 그래서 이 점검이 통과해도 다른 표의 권한이 모자라면 그 기능을 쓸 때 오류가 납니다. 권한은 3.1의 4번 권한 파일로 줍니다. 운영자 역할의 권한(4.2절 사원 DELETE 포함)도 보지 않습니다. 권한을 늘리는 바꿈이라 점검 결과에는 영향이 없습니다(2026-12-29 develop `df89cb0` 사본 `check_db.py after` 통과).
 
 ### 9.7 장면 주의사항 (`video_scenes.caution`, 011)
 
@@ -1327,6 +1364,10 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 | 증상 | 원인 | 해결 |
 | --- | --- | --- |
 | `DATABASE_URL 환경변수를 설정하세요.` | 접속 변수 없음 | 2.3장대로 설정 |
+| 직원 관리 화면의 "지우기"가 `이 서버에서는 화면에서 지울 수 없어요.`(503) | 백엔드가 아직 스키마 소유자 접속으로 지우는데 운영 서버는 그 주소를 비워 둠(4.2절) | 백엔드가 바뀌기 전까지는 퇴사 처리나 고치기, 또는 4.2절 순서로 운영자 로그인에서 지움 |
+| SQLSTATE 42501 `permission denied for table employees`(사원 지우기) | 운영자 역할로 바꾸지 않았거나, 이 DB에 2026-12-28 이후 `grants/directory_004.sql`을 실행하지 않음 | `SET LOCAL ROLE wisync_directory_operator` 확인. 스키마 소유자가 `grants/directory_004.sql` 실행(3.1의 4번) |
+| SQLSTATE 23001 `user_accounts_employee_id_fkey`(사원 지우기) | 가입한 사원 | 지우지 않음. 그만둔 사원이면 퇴사 처리(4.1절) |
+| SQLSTATE 23503 `exchange_identity_employee_id_fkey`(사원 지우기) | 기업 파일로 반입한 사원(다음 반입 때 같은 사람을 찾는 연결) | 지우지 않음. 그만둔 사원이면 퇴사 처리 |
 | `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.` | 적용한 SQL 파일이 바뀜(줄바꿈 변환 포함), DB보다 오래된 코드로 켬(예: 010·011·012를 적용한 DB를 그 파일이 없는 브랜치로 켬, 3.6·3.8절), 또는 옛 010(`010_drop_watches_and_embeddings.sql`, `d31f5b7`)이 적용된 DB | 파일을 저장소 원본으로 되돌림(`database/.gitattributes`가 SQL 줄바꿈 변환을 막음). 오래된 코드면 develop을 받아 켬. **옛 010이 적용된 DB면 3.6절의 복구 순서**(`SELECT name FROM wisync.schema_migrations WHERE name LIKE '010%'`로 확인) |
 | 서버를 켤 때 `데이터베이스에 서버가 쓸 표나 권한이 없어요.` 아래 `- wisync.video_watches의 watched_at 칼럼이 없어요. (008)` | 소유자 접속 주소를 비워 둔 DB에 `video_watches`가 없음. 옛 010이 적용됐거나 008을 아직 적용하지 않음 | `SELECT name FROM wisync.schema_migrations WHERE name >= '008'`로 확인. 옛 010이면 3.6절 복구(3-나), 008 전이면 3.7절 순서로 반영 |
 | psql `-f`에서 `ERROR:  invalid byte sequence for encoding "UTF8": 0xff` | Windows PowerShell 5.1의 `>`(예: `git show … > 파일`)로 저장해 SQL 파일이 UTF-16이 됨 | `cmd /c "git show <커밋>:<경로> > <파일>"`로 다시 저장(3.6절). 아무것도 바뀌지 않았으므로 그대로 다시 실행 |
@@ -1352,7 +1393,7 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 | SQLSTATE 23P01 `generations_one_published` (커밋할 때) | 트랜잭션이 끝났을 때 한 매뉴얼에 게시본이 둘 | 같은 트랜잭션에서 이전 게시본 `published_at`을 `NULL`로 |
 | 되돌리기 중 `승인 내용 또는 검토 기록이 남아 있어 되돌리지 않았습니다.` | 007 되돌리기 전 검사. 아무것도 지우지 않음 | 기록을 남길지 먼저 결정. 지우려면 백업과 별도 승인 |
 | SQLSTATE 23514 `review_logs_action_check` | 정해지지 않은 검토 동작 낱말 | 9.2절의 여섯 낱말 사용 |
-| `sync_training` 실행 실패(`account_roles` 없음, `Back_end` 없음) | 004 이후 실행할 수 없는 도구 | 실행하지 않음. 정리 여부 미정 |
+| `No module named 'database.db.directory.sync_training'` | 004 이후 실행할 수 없던 도구라 2026-12-28에 지움 | 쓰지 않음. 옛 내용은 `git show 0d352e7:database/db/directory/sync_training.py` |
 | 파일 경로 CHECK 위반 | 절대 경로나 `..` | 기준 폴더부터의 상대 경로로 저장 |
 | 004 되돌리기 중 `다른 스키마의 표가 wisync 표를 참조하고 있어 되돌리지 않았습니다(아무것도 바뀌지 않음): wisync_server.manual_work → wisync.manuals, …` | 백엔드의 `wisync_server` 표(또는 다른 스키마의 표)가 wisync 표를 FK로 참조 | 아무것도 바뀌지 않음. 11장대로 백업하고, 백엔드 담당과 정리 방법을 정해 별도 승인 뒤 정리하고 다시 실행(3.2절) |
 | 003 되돌리기 중 `003 다음 마이그레이션이 적용되어 있습니다. …` | 004 이후가 남아 있음 | 3.2절대로 높은 번호부터 되돌린 뒤 실행 |

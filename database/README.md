@@ -17,7 +17,7 @@
 > - 009는 AI 검색용 단계 임베딩 `step_embeddings`를 wisync에 `real[]`로 만들었지만, AI 코드(`ai/ai/hybrid.py:55,73`)와 백엔드는 `wisync_server.step_embeddings`(PR #52)를 계속 써서 이 표는 늘 비어 있었습니다. owner 결정(2026-12-28 "임베딩 표만 지우게 고치기")으로 **010이 wisync의 이 표만 지웁니다.** `video_watches`는 그대로 둡니다. 백엔드·AI 코드는 바꿀 것이 없습니다(매뉴얼 9.5절).
 > - 2026-12-28 DB 브랜치에 잠시 있던 옛 010(`d31f5b7`, `video_watches`도 지움)은 같은 날 새 커밋(`c66f592`)으로 고쳤습니다. 두 커밋이 함께 PR #61로 develop에 들어가서 옛 010 커밋은 develop의 커밋 기록에는 있지만, 병합 결과(`b2ddc38`)와 그 뒤의 develop에는 옛 010 파일이 없고 새 010만 있습니다. 옛 010을 적용한 DB의 복구는 매뉴얼 3.6절에 있습니다.
 > - SQLite(`migrations/sqlite/001`~`012`, `db/training.py`)는 이제 백엔드가 쓰지 않습니다. 고치거나 지우지 않고 보존만 합니다.
-> - `db/directory/sync_training.py`(PostgreSQL → SQLite 계정 동기화)는 004 이후 실행할 수 없습니다. 정리 여부는 정하지 않았습니다.
+> - `db/directory/sync_training.py`(PostgreSQL → SQLite 계정 동기화)는 004 이후 실행할 수 없어(지운 `account_roles` 표, 저장소에 없는 `Back_end` 모듈) owner 결정(2026-12-28)으로 지웠습니다. 옛 내용은 git 기록(`git show 0d352e7:database/db/directory/sync_training.py`)에서 볼 수 있습니다.
 
 ## 파일 구조
 
@@ -30,8 +30,7 @@ database/
 │     ├─ postgres.py           PostgreSQL 접속, 마이그레이션 적용(SHA-256 고정)
 │     ├─ cli.py                운영 명령 (migrate, import, exchange, create-admin, reset-password, disable, enable, terminate)
 │     ├─ accounts.py           관리자 ID 생성, 비밀번호 초기화, 이용 정지·해제, 퇴사 처리
-│     ├─ roster.py, exchange.py 사원 명단 CSV·기업별 파일 반입
-│     └─ sync_training.py      004 이후 실행 불가, 정리 여부 미정
+│     └─ roster.py, exchange.py 사원 명단 CSV·기업별 파일 반입
 ├─ migrations/
 │  ├─ postgresql/
 │  │  ├─ 001_employee_directory.sql, 002_directory_exchange.sql, 003_key_names.sql
@@ -47,7 +46,7 @@ database/
 │  │  └─ grants/ app.sql, directory_004.sql, exchange.sql (004 이후) / directory.sql (004 이전 전용)
 │  └─ sqlite/ 001~012 (현재 쓰지 않음, 보존)
 ├─ rollback/  postgresql_012_down.sql, postgresql_011_down.sql, postgresql_010_down.sql, postgresql_009_down.sql, postgresql_008_down.sql, postgresql_007_down.sql, postgresql_006_down.sql, postgresql_005_down.sql, postgresql_004_down.sql, postgresql_003_down.sql, sqlite_012_down.sql
-├─ tests/check_postgres_004.py (003~007 시험), check_postgres_008.py (008 시험), check_postgres_009.py (009 시험), check_postgres_010.py (010 시험, 백엔드 시청 SQL 포함), check_postgres_011.py (011 시험, 앱 계정 직접 접속, 백엔드 사본 켜기), check_postgres_012.py (012 시험, 두 연결 동시 등록 재현·차단, 백엔드 사본 켜기) — 테스트용 PostgreSQL 전용
+├─ tests/check_postgres_004.py (003~007 시험), check_postgres_008.py (008 시험), check_postgres_009.py (009 시험), check_postgres_010.py (010 시험, 백엔드 시청 SQL 포함), check_postgres_011.py (011 시험, 앱 계정 직접 접속, 백엔드 사본 켜기), check_postgres_012.py (012 시험, 두 연결 동시 등록 재현·차단, 백엔드 사본 켜기), check_postgres_remove_employee.py (운영자 역할의 미가입 사원 지우기 권한, 백엔드 사본 켜기) — 테스트용 PostgreSQL 전용
 ├─ drafts/   pgvector 시절 단계 임베딩 초안·옮기기 SQL·옛 시험·패치(MSVC 설치 보류로 보류 중, 커밋 대상 아님)
 └─ docs/ manual/README.md, changelog.md, design-draft.md, EMPLOYEE_DIRECTORY.md
 ~~~
@@ -88,11 +87,11 @@ schema_migrations
 
 - 이미 적용·커밋한 마이그레이션은 고치지 않습니다. 다음 변경은 `013_*.sql`부터 쓰고 짝이 되는 `rollback/postgresql_013_down.sql`을 만듭니다(010은 develop에 들어가기 전이라 owner 승인으로 고쳤던 예외). 멈췄던 "사원 번호·관리자 ID 동시 등록 막기" 초안(옛 011)은 012로 다시 썼습니다(2026-12-28).
 - 되돌리기는 높은 번호부터 합니다. 003~012 되돌리기는 더 높은 번호가 남아 있으면 멈춥니다. 012 되돌리기는 함수 본문만 011 상태로 되돌립니다(데이터 검사 없음). 011 되돌리기는 빈 글이 아닌 주의사항이 적힌 장면이 있으면 멈춥니다. 004 되돌리기는 다른 스키마(백엔드의 `wisync_server` 등)의 표가 wisync 표를 참조하면 아무것도 바꾸지 않고 멈춥니다. 007 되돌리기는 승인본·검토 기록에, 008 되돌리기는 시청 기록에, 009 되돌리기는 임베딩에 행이 있으면 멈춥니다. 백엔드가 시청 기록을 쓰므로 008 아래로는 보통 백업 복구로 내려갑니다(백업 뒤 변경은 사라짐, 매뉴얼 3.2절·11장). 010 되돌리기는 빈 `step_embeddings`를 다시 만듭니다.
-- `grants/directory.sql`은 004 이전 DB 또는 004를 되돌린 뒤에만 씁니다. 004 이후에 실행하면 지운 표와 칼럼을 가리켜 실패합니다. 004 이후 권한은 `grants/exchange.sql`, `grants/app.sql`, `grants/directory_004.sql`입니다. 007의 새 테이블 권한은 007 안에서 줍니다(백엔드가 실행하는 권한 파일 목록이 정해져 있어서). 007·008·009의 새 테이블 권한은 마이그레이션 안(역할이 있을 때만)과 `grants/app.sql`(표가 있을 때만) 두 곳에서 같은 범위로 줍니다. 010부터는 새 표 권한을 `grants/app.sql`에만 둡니다. 011의 새 칼럼은 `video_scenes` 표 단위 권한으로 쓰므로 권한 파일을 바꾸지 않았습니다. 앱 역할을 나중에 만들면 `grants/app.sql`을 다시 실행합니다.
+- `grants/directory.sql`은 004 이전 DB 또는 004를 되돌린 뒤에만 씁니다. 004 이후에 실행하면 지운 표와 칼럼을 가리켜 실패합니다. 004 이후 권한은 `grants/exchange.sql`, `grants/app.sql`, `grants/directory_004.sql`입니다. 007의 새 테이블 권한은 007 안에서 줍니다(백엔드가 실행하는 권한 파일 목록이 정해져 있어서). 007·008·009의 새 테이블 권한은 마이그레이션 안(역할이 있을 때만)과 `grants/app.sql`(표가 있을 때만) 두 곳에서 같은 범위로 줍니다. 010부터는 새 표 권한을 `grants/app.sql`에만 둡니다. 011의 새 칼럼은 `video_scenes` 표 단위 권한으로 쓰므로 권한 파일을 바꾸지 않았습니다. 앱 역할을 나중에 만들면 `grants/app.sql`을 다시 실행합니다. 2026-12-28부터 `grants/directory_004.sql`은 운영자 역할에 `DELETE ON wisync.employees`(미가입 사원 지우기, 매뉴얼 4.2절)를 줍니다. 가입한 사원·반입한 사원은 FK가 막습니다.
 - 백엔드는 켤 때 새 마이그레이션을 자동 적용합니다. 공유·운영 DB는 쓰기 중지 → 백업(두 스키마, 역할, 콘텐츠 파일) → 한 버전의 코드로 migrate → 권한 파일 → `tables.sql` → 기동 검사 순서로 반영합니다(매뉴얼 3.7절).
 - `.gitattributes`가 `migrations/postgresql/*.sql`의 줄바꿈 변환을 끕니다. 적용한 파일의 바이트가 바뀌면 `migrate`가 멈춥니다.
 - 접속 정보와 비밀번호는 환경 변수로만 넘기고 파일에 적지 않습니다. 예시는 가짜 값으로 씁니다.
 
 ## 이전 기록
 
-SQLite 007~012, PostgreSQL 003, 교육 계정 동기화(`sync_training`)의 적용·복구 절차는 004 이전 내용입니다. 필요하면 git 기록(`git show 883c2ca:database/README.md`)에서 볼 수 있습니다.
+SQLite 007~012, PostgreSQL 003, 교육 계정 동기화(`sync_training`, 2026-12-28 파일 삭제)의 적용·복구 절차는 004 이전 내용입니다. 필요하면 git 기록(`git show 883c2ca:database/README.md`)에서 볼 수 있습니다.
