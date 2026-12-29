@@ -101,5 +101,7 @@ CREATE TABLE IF NOT EXISTS wisync_server.step_embeddings (
 );
 
 GRANT USAGE ON SCHEMA wisync_server TO wisync_app_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA wisync_server TO wisync_app_runtime;
+-- 서버는 이 표들의 줄을 직접 지우지 않는다. 자료를 지우면 외래 키(ON DELETE CASCADE)로 함께 지워진다. 예전에 준 DELETE는 거둔다
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA wisync_server TO wisync_app_runtime;
+REVOKE DELETE ON ALL TABLES IN SCHEMA wisync_server FROM wisync_app_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA wisync_server TO wisync_app_runtime;
