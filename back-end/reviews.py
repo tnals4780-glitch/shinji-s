@@ -89,6 +89,13 @@ def check_steps(old, new, sections, every, removed):
     if not new:
         raise HTTPException(400, '단계를 모두 지울 수는 없어요. 하나는 남겨 주세요.')
     pairs = pair_steps(old, new, removed)
+    # 확인할 항목이 남은 단계를 지우고 같은 원문으로 새로 넣으면, 확인하지 않은 채 항목만 없어진다
+    unchecked = {(old[number - 1]['locator'], flat(old[number - 1]['quote'])): number for number in removed if old[number - 1]['issues']}
+    for was_number, step in zip(pairs, new):
+        number = None if was_number else unchecked.get((step['locator'].strip(), flat(step['quote'])))
+        if number:
+            raise HTTPException(400, f'지운 {number}단계에 확인할 항목이 남아 있어서 같은 원문으로 새 단계를 넣을 수 없어요. '
+                                     '"지운 단계 되돌리기"를 눌러 그 단계를 고치고, 새로 넣은 단계는 지워 주세요.')
     shuffled = moved(pairs)
     for number, (was_number, step) in enumerate(zip(pairs, new), 1):
         before = old[was_number - 1] if was_number else None
