@@ -45,6 +45,8 @@ OPERATOR = 'wisync_directory_operator'
 ROLES = (LOGIN, APP, OPERATOR)
 APP_SQL = (MIGRATIONS / 'grants' / 'app.sql').read_text(encoding='utf-8')
 COUNT = 'SELECT count(*) AS n FROM wisync.schema_migrations'
+# 백엔드 사본이 켤 때 적용하는 파일 전체(2026-12-28 012 추가 때 011 고정값에서 바꿈)
+LATEST = [path.name for path in sorted(MIGRATIONS.glob('*.sql'))]
 # caution을 뺀 장면 행 (011 전후 비교용)
 SCENES = '''SELECT video_scene_id, content_id, scene_no, title, caption, locator, start_seconds, end_seconds
             FROM wisync.video_scenes ORDER BY video_scene_id'''
@@ -78,6 +80,17 @@ def with_caution(found):
 
 def migrate_fails(db, error, sql_dir=None):
     return t010.migrate_fails(db, error, sql_dir)
+
+
+def migrate_to_011(db):
+    """서버가 켤 때 쓰는 postgres.migrate로 있는 번호를 모두 적용한 뒤, 011 다음 번호는 높은 번호부터 되돌려 011까지만 남긴다.
+    (2026-12-28 012 추가 때 더함. 이 시험은 011 상태를 본다. 012는 check_postgres_012)"""
+    migrate(db)
+    later = [row['name'] for row in db.execute(
+        'SELECT name FROM wisync.schema_migrations WHERE name > %s ORDER BY name DESC', (NAME_011,))]
+    for name in later:
+        db.execute(ROLLBACK.with_name(f'postgresql_{name[:3]}_down.sql').read_text(encoding='utf-8'))
+    return later
 
 
 def scene_rows(db):
@@ -119,7 +132,7 @@ def test(db, base, admin, app_url, owner_url):
     check('예전 장면 두 줄(자막 있음·빈 글)', [row['caption'] for row in before] == ['가짜 자막', ''])
 
     print('2. 서버가 켤 때 쓰는 postgres.migrate로 011 적용 → 예전 장면은 빈 글')
-    migrate(db)
+    migrate_to_011(db)
     check('011 적용 기록, 001~011 열한 줄', db.execute(APPLIED, (NAME_011,)).fetchone()
           and db.execute(COUNT).fetchone()['n'] == 11)
     check("예전 장면의 caution이 모두 빈 글('')", cautions(db) == ['', ''])
@@ -130,7 +143,7 @@ def test(db, base, admin, app_url, owner_url):
                          AND attnum > 0 AND NOT attisdropped ORDER BY attnum DESC LIMIT 1''').fetchone()['attname']
     check('caution은 video_scenes의 마지막 칼럼', last == 'caution')
     after_011 = catalog(db)
-    migrate(db)
+    migrate_to_011(db)
     check('migrate 두 번 실행해도 같음', catalog(db) == after_011 and db.execute(COUNT).fetchone()['n'] == 11)
 
     print('3. 빈 값 막기 (소유자)')
@@ -215,7 +228,7 @@ def test(db, base, admin, app_url, owner_url):
     check('차단 문구 "011이 적용되지 않은 DB"', '011이 적용되지 않은 DB' in message)
 
     print('7. 다시 적용 → 첫 적용 구조, 모든 장면이 빈 글에서 시작')
-    migrate(db)
+    migrate_to_011(db)
     check('재적용 구조 = 첫 적용 구조, 열한 줄', catalog(db) == after_011 and db.execute(COUNT).fetchone()['n'] == 11)
     check("재적용 뒤 모든 장면 caution = ''", set(cautions(db)) == {''})
     check('재적용 뒤 wisync_app의 caution 권한 그대로', privileges(db) == {'s': True, 'i': True, 'u': True})
@@ -234,17 +247,17 @@ def test(db, base, admin, app_url, owner_url):
         db.execute(path.read_text(encoding='utf-8'))
     check('011·010·009·008 되돌리기 → 007까지 적용한 구조, 일곱 줄', catalog(db) == after_007
           and db.execute(COUNT).fetchone()['n'] == 7)
-    migrate(db)
+    migrate_to_011(db)
     check('다시 적용 → 011 구조, 열한 줄', catalog(db) == after_011 and db.execute(COUNT).fetchone()['n'] == 11)
     db.execute(APP_SQL)
     check('다시 적용한 뒤 grants/app.sql 오류 없음, caution 권한 그대로', privileges(db) == {'s': True, 'i': True, 'u': True})
 
-    print('10. origin/develop 백엔드 사본: 010 상태 DB를 store.prepare(켤 때 준비)가 011까지 올림, check_db.py after '
+    print('10. origin/develop 백엔드 사본: 010 상태 DB를 store.prepare(켤 때 준비)가 마지막 번호까지 올림, check_db.py after '
           '(백엔드는 아직 caution을 쓰지 않음)')
     db.execute(ROLLBACK_011.read_text(encoding='utf-8'))
     check('백엔드를 켜기 전 010 상태(열 줄)', db.execute(COUNT).fetchone()['n'] == 10)
     if backend(owner_url, app_url):
-        check('백엔드가 켤 때 011 적용 → 011 구조', catalog(db) == after_011)
+        check('백엔드가 켤 때 011(과 그 뒤 번호) 적용 → 011 구조(012는 함수 본문만 바꿔 구조 같음)', catalog(db) == after_011)
 
 
 def backend(owner_url, app_url):
@@ -278,8 +291,8 @@ def backend(owner_url, app_url):
             result = subprocess.run([python, '-B', '-c', start], cwd=folder / 'copy' / 'back-end', env=env,
                                     capture_output=True, text=True, encoding='utf-8', errors='replace')
             print(f'     ({commit}, {turn}번째 켜기) 결과 코드 {result.returncode}: {result.stdout.strip()} {result.stderr.strip()[-500:]}')
-            check(f'백엔드 사본 store.prepare + not_ready 통과({turn}번째 켜기, 앱 계정, 011까지 적용)',
-                  result.returncode == 0 and f'store.prepare OK {LOGIN} 11 {NAME_011} []' in result.stdout)
+            check(f'백엔드 사본 store.prepare + not_ready 통과({turn}번째 켜기, 앱 계정, 마지막 번호까지 적용)',
+                  result.returncode == 0 and f'store.prepare OK {LOGIN} {len(LATEST)} {LATEST[-1]} []' in result.stdout)
         result = subprocess.run([python, '-B', 'check_db.py', 'after'], cwd=folder / 'copy' / 'back-end', env=env,
                                 capture_output=True, text=True, encoding='utf-8', errors='replace')
         print(f'     check_db.py after: 결과 코드 {result.returncode}: {result.stdout.strip()} {result.stderr.strip()[-500:]}')

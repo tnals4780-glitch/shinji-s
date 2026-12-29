@@ -2,7 +2,7 @@
 
 PostgreSQL(스키마 `wisync`)에 부서와 사원을 두고, 기업마다 다른 인사 시스템 파일(CSV·JSON)을 하나의 표준 형식으로 바꿔 반입합니다. 계정 관리(가입, 비밀번호 초기화, 이용 정지, 퇴사 처리, 관리자 ID)는 [매뉴얼](manual/README.md)을 보세요.
 
-> 004 이후 달라진 점: 로그인 ID는 사원 번호입니다. `login_id` 열, 활성화 코드, `issue`·`activate`·`grant` 명령, `grants/directory.sql`은 004 이전 DB에만 해당합니다. `sync_training`은 004 이후 실행할 수 없고 정리 여부는 정하지 않았습니다.
+> 004 이후 달라진 점: 로그인 ID는 사원 번호입니다. `login_id` 열, 활성화 코드, `issue`·`activate`·`grant` 명령, `grants/directory.sql`은 004 이전 DB에만 해당합니다. `sync_training`은 004 이후 실행할 수 없어 2026-12-28에 파일을 지웠습니다.
 
 ## 범위와 제한
 
