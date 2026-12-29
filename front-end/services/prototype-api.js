@@ -96,9 +96,10 @@ const Api = {
   ask: (manual, question) => Api.call('/questions', { method: 'POST', data: { manual: Number(manual), question } }),
   // 확인 중인 작업만 받기 전에 한 번 7일 연장. 응답은 GET /manuals/{id}와 같은 모양(expires·days_left·can_extend 포함).
   extend: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/extend', { method: 'POST' }),
+  // removed: 지운 단계 [{ id, reason }]. 순서는 steps의 차례대로 저장된다
   // withoutHeld: 보류한 단계는 빼고 승인. 원문과 다른 값이 있으면 code가 source_mismatch인 오류와 mismatches 목록이 온다.
-  review: (id, steps, revision, approve = false, withoutHeld = false, together = false) =>
-    Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld, together } }),
+  review: (id, steps, revision, approve = false, withoutHeld = false, together = false, removed = []) =>
+    Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld, together, removed } }),
   generate: (id, data) => Api.call(`/manuals/${encodeURIComponent(id)}/generate`, { method: 'POST', data }),
   courses: () => Api.call('/courses'),
   course: (id) => Api.call('/courses/' + encodeURIComponent(id)),
@@ -108,6 +109,8 @@ const Api = {
   unpublish: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/unpublish', { method: 'POST' }),
   // 퀴즈 점수. 관리자는 모두, 직원은 자기 기록만 온다
   results: () => Api.call('/results'),
+  // 누가 아직 안 했는지 볼 때 쓰는 직원, 게시한 자료, 영상 시청 기록(관리자)
+  learners: () => Api.call('/results/learners'),
   watched: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/watched', { method: 'POST' }), // 영상을 끝까지 봤다
   // 이어 볼 위치(초). 응답의 seen은 서버가 본 것으로 적은 곳이다
   position: (id, seconds) => Api.call('/courses/' + encodeURIComponent(id) + '/position', { method: 'POST', data: { seconds }, keepalive: true }),

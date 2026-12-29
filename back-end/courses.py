@@ -543,6 +543,27 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
     return {'score': score, 'total': len(details), 'details': details}
 
 
+@router.get('/results/learners')
+def learners(admin=Depends(admin_user)):
+    """누가 아직 안 했는지 볼 때 쓴다. 직원과 부서, 지금 게시한 자료, 영상을 연 기록(watches: 사원 번호, 자료, 끝까지 봤는지)."""
+    with store.directory() as db:
+        people = db.execute('''SELECT e.employee_number AS number, e.name, d.name AS department,
+                                      CASE WHEN e.employment_status = 'terminated' THEN 'left' WHEN a.account_id IS NULL THEN 'none'
+                                           WHEN a.status = 'active' THEN 'on' ELSE 'off' END AS state
+                               FROM wisync.employees e JOIN wisync.departments d ON d.department_id = e.department_id
+                               LEFT JOIN wisync.user_accounts a ON a.employee_id = e.employee_id
+                               ORDER BY e.employee_number''').fetchall()
+    courses = store.many(f'{ROW} WHERE g.published_at IS NOT NULL ORDER BY g.published_at DESC')
+    watches = store.many('''SELECT e.employee_number AS number, c.generation_id::text AS course,
+                                   bool_or(w.watched_at IS NOT NULL) AS done
+                            FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id
+                            JOIN wisync.generations g ON g.generation_id = c.generation_id AND g.published_at IS NOT NULL
+                            JOIN wisync.user_accounts a ON a.account_id = w.account_id
+                            JOIN wisync.employees e ON e.employee_id = a.employee_id
+                            GROUP BY e.employee_number, c.generation_id''')
+    return {'people': people, 'courses': [{key: one[key] for key in ('id', 'process', 'version')} for one in courses], 'watches': watches}
+
+
 @router.get('/results')
 def results(user=Depends(current_user)):
     """관리자는 모두, 직원은 자기 기록만. 최근 것부터. 지운 매뉴얼의 기록도 남는다."""
