@@ -84,6 +84,8 @@ def check_steps(old, new, sections, every, removed):
         # 기록의 동작은 데이터베이스가 받는 낱말만 쓸 수 있어 '수정'으로 적는다. 지운 글은 여기에만 남으므로 모두 적는다
         log.append(('수정', number, gone['title'], '단계 지우기', '\n'.join(f'{name}: {gone[key]}' for key, name in TEXTS.items() if gone[key]),
                     '', reason, gone['locator']))
+    if any(step['id'] in removed for step in new):  # 지운 단계를 새 단계로 다시 넣으면 확인할 항목이 빠진다
+        raise HTTPException(400, '지운 단계가 저장할 내용에 그대로 있어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if not new:
         raise HTTPException(400, '단계를 모두 지울 수는 없어요. 하나는 남겨 주세요.')
     pairs = pair_steps(old, new, removed)
