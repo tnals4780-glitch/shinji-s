@@ -4,7 +4,7 @@
 // 직원 상태: none 가입 전 → on 이용 중 ↔ off 정지, left 퇴사
 const NO_API = '<div class="notice orange small" id="noApi"><b>예시 화면</b> · 파일로 열어서 예시 값이 나와요. 버튼을 눌러도 서버에는 반영되지 않아요.</div>'
 const MEMBER_STATE = { none: ['가입 전', 'gray'], on: ['이용 중', 'green'], off: ['정지', 'red'], left: ['퇴사', 'gray'] }
-const MEMBER_ACTS = { none: ['edit', 'remove'], on: ['edit', 'stop', 'reset', 'leave'], off: ['edit', 'open', 'reset', 'leave'], left: ['back'] }
+const MEMBER_ACTS = { none: ['edit', 'leave', 'remove'], on: ['edit', 'stop', 'reset', 'leave'], off: ['edit', 'open', 'reset', 'leave'], left: ['back'] }
 // 할 일 → [버튼, 물어볼 말, 설명, 버튼 색]
 const MEMBER_ASK = {
   stop: ['이용 정지', '이용을 정지할까요?', '정지하면 바로 로그아웃되고 다시 로그인할 수 없어요. 학습 기록은 남아요.', 'danger'],
@@ -146,6 +146,10 @@ function memberDialog() {
       '<button class="btn primary" type="button" id="askCancel" data-esc>확인</button>')
   }
   if (a.kind === 'import') return frame('명단 파일 올리기', importBody(a) + error, cancel + (a.check?.approval ? ok(a.check.count.insert + a.check.count.update ? `${a.check.count.insert + a.check.count.update}명 저장` : '저장') : ''))
+  if (a.kind === 'remove' && s.can_remove === false) {
+    return frame('이 서버에서는 지울 수 없어요', `${who(a.member)}<p>회사 데이터베이스를 쓰는 서버라서 화면에서는 직원 등록을 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를, 번호나 이름이 틀렸다면 "고치기"를 눌러 주세요.</p>`,
+      '<button class="btn primary" type="button" id="askCancel" data-esc>확인</button>')
+  }
   const [label, title, text, tone] = MEMBER_ASK[a.kind]
   return frame(title, `${who(a.member)}<p class="muted">${text}</p>
     ${a.kind === 'hand' ? `<label>넘겨받을 관리자<select id="heir">${heirs().map((m) => `<option ${a.heir === m.number ? 'selected' : ''}>${esc(m.number)}</option>`).join('')}</select></label>` : ''}
@@ -315,8 +319,8 @@ function serverCards({ disk, database, llm, addresses }) {
       <p class="muted small">서버 PC의 디스크 전체 기준이에요. ${disk.full}%를 넘으면 새로 올릴 수 없어요. 공간이 모자라면 서버 담당자에게 알려 주세요. 매뉴얼을 지워도 학습 기록을 증명할 PDF와 영상은 남아서 공간이 줄지 않아요.</p>`)
     + card('db', '데이터베이스', 'green', '연결됨', `<p>PostgreSQL ${esc(database.version)} · 응답 ${database.milliseconds < 1 ? '1ms 미만' : `${database.milliseconds}ms`} · 저장한 크기 ${sizeLabel(database.size)}</p>
       <p class="muted small">${database.own ? '이 서버 PC에 저장해요. 자동 백업은 아직 없으니, 서버를 끈 뒤 자료 폴더를 통째로 복사해 두세요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
-    + card('model', 'AI 연결', llm.connected ? 'green' : 'gray', llm.connected ? '연결됨' : '연결 대기', `<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 매뉴얼이 없어요.'}</p>
-      <p class="muted small">${llm.connected ? (llm.content ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '매뉴얼 정리를 할 수 있어요. 영상·퀴즈 만들기는 아직 연결되지 않았어요.') : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
+    + card('model', 'AI 연결', llm.problem ? 'red' : llm.connected ? 'green' : 'gray', llm.problem ? '쓸 수 없음' : llm.connected ? '연결됨' : '연결 대기', `${llm.problem ? `<p>${esc(llm.problem)}</p>` : ''}<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 매뉴얼이 없어요.'}</p>
+      <p class="muted small">${llm.problem ? '게시한 자료의 학습은 지금도 돼요.' : llm.connected ? (llm.content ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '매뉴얼 정리를 할 수 있어요. 영상·퀴즈 만들기는 아직 연결되지 않았어요.') : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
     + card('address', '접속 주소', addresses.length ? 'green' : 'gray', addresses.length ? '다른 기기도 접속' : '이 PC에서만',
       addresses.length ? `${addresses.map((one) => `<p class="server-address"><strong>${esc(one)}</strong> <button class="link" type="button" data-copy="${esc(one)}">복사</button></p>`).join('')}
       <p class="muted small">같은 와이파이의 PC와 휴대폰에서 열 수 있어요. 열리지 않으면 서버 PC의 윈도우 방화벽에서 Python을 허용했는지 확인해 주세요.</p>`

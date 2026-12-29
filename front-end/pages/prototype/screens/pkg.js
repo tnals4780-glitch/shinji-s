@@ -14,6 +14,18 @@ function missingNote(held) {
   return list.length ? `<div class="notice orange small missing">아직 확인 중이라 뺀 내용 ${list.length}개: ${esc(list.join(', '))}</div>` : ''
 }
 
+// 장면의 주의사항. 예전 자료처럼 작업 설명에 이미 적혀 있으면 두 번 보여 주지 않는다
+function sceneCaution({ caution, detail }) {
+  const text = (caution || '').trim()
+  return text.split(/\n|(?<=[.!?])\s+/).every((line) => plainText(detail).includes(plainText(line))) ? '' : text
+}
+// 직원이 보는 영상 화면에는 작업 설명이 없어서 주의사항만 모아 보여 준다. 제목과 같은 말이면 제목은 뺀다
+function lessonCautions(scenes) {
+  const list = (scenes || []).filter((one) => one.caution?.trim())
+  return list.length ? `<div class="notice orange cautions"><strong>주의사항</strong><ul>${list.map((one) =>
+    `<li>${one.id}단계${plainText(one.caution).includes(plainText(one.title)) ? '' : ` ${esc(one.title)}`}<p>${esc(one.caution.trim())}</p></li>`).join('')}</ul></div>` : ''
+}
+
 function resetLesson() {
   lesson = null
   courseGames = []
@@ -30,7 +42,7 @@ async function openCourse(id, still = () => true) {
   const c = await Api.course(id)
   if (!still()) return false
   const cards = c.body.cards
-  lesson = {id:c.id, title:c.process, version:c.version, cards, held:c.body.held}
+  lesson = {id:c.id, title:c.process, version:c.version, cards, held:c.body.held, scenes:c.body.scenes}
   courseGames = [{title:'작업 순서 맞추기', bars:cards.map(card=>card.title)}]
   // 관리자에게는 서버가 정답도 보내 준다(answer). 회원에게는 문제와 보기만 온다.
   courseQuiz = c.body.quiz.map(q=>({q:q.prompt, opts:q.choices, answer:q}))
@@ -107,7 +119,7 @@ async function submitActivity(kind, answers) {
       {method:'POST', data:{answers, tries: kind === 'quiz' ? state.tries : undefined}})
     return state === pkgState && button.isConnected ? result : null
   } catch (err) {
-    if (kind === 'quiz' && err.status === 409) { state.quiz.sent = true; keepQuiz(null) } // 이미 낸 퀴즈다. 여기 답은 이어 풀지 않는다
+    if (kind === 'quiz' && err.code === 'already_sent') { state.quiz.sent = true; keepQuiz(null) } // 이미 낸 퀴즈다. 여기 답은 이어 풀지 않는다
     if (button.isConnected) {
       button.disabled = false
       document.getElementById('submit-error').textContent = err.message
@@ -231,6 +243,7 @@ Pages['/pkg/video'] = {
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
       ${s.position >= 1 ? `<div class="notice blue small" id="resumed">지난번에 보던 ${clock(s.position)}부터 이어서 보여 드려요. <button class="link" type="button" id="fromStart">처음부터 보기</button></div>` : ''}
       <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
+      ${LIVE ? lessonCautions(lesson.scenes) : ''}
       <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
       ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.</p>'}
       <p class="error" id="watchError" role="alert"></p></main>`
@@ -316,6 +329,12 @@ Pages['/pkg/video'] = {
         document.getElementById('videoHint')?.remove()
       }
       player.onended = finish
+      if (s.autoplay) {
+        player.play().catch(() => {}) // 브라우저가 막으면 재생 버튼을 누르면 된다
+        player.inert = true // 목록에서 두 번 누르면 두 번째가 영상에 닿아 멈춘다. 잠깐 받지 않는다
+        setTimeout(() => { player.inert = false }, 500)
+      }
+      s.autoplay = false
       next.onclick = goAfterVideo
       return
     }

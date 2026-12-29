@@ -66,7 +66,8 @@
         </section>
         <aside class="info-cards" aria-label="영상 속 작업 단계">
           ${scenes.map(scene => `<div class="info"><span class="muted small">${escape(scene.locator)}</span>
-            <strong class="big-text">${escape(scene.title)}</strong><p>${escape(scene.detail)}</p></div>`).join('')}
+            <strong class="big-text">${escape(scene.title)}</strong>${scene.detail ? `<p>${escape(scene.detail)}</p>` : ''}
+            ${sceneCaution(scene) ? `<p class="notice orange small scene-caution"><strong>주의사항</strong> ${escape(sceneCaution(scene))}</p>` : ''}</div>`).join('')}
         </aside>
       </div>
       <div class="bottom-btns">

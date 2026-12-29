@@ -204,11 +204,28 @@ Pages['/home'] = {
     clearTimeout(homeTimer)
     const box = document.getElementById('jobs')
     let shown = null
+    let llm = null, autoDelete = ''
+    // 목록 위의 안내. 자동 삭제 안내가 먼저이고, 그다음이 AI를 지금 쓸 수 없다는 안내다
+    const showNote = () => {
+      const note = document.getElementById('serverNote')
+      const html = autoDelete || (llm?.problem ? `<div class="notice orange small" id="llmNote" role="status">${esc(llm.problem)}</div>` : '')
+      if (html || !llm || (llm.connected && llm.content)) { note.innerHTML = html; return }
+      note.innerHTML = `<div class="notice blue small" id="llmNote">${llm.connected
+        ? '<b>영상·퀴즈 만들기는 아직 연결되지 않았어요.</b> 매뉴얼 정리와 내용 확인까지 할 수 있고, 연결되면 이어서 만들 수 있어요.'
+        : '<b>AI 연결 대기 중이에요.</b> 올린 PDF는 저장해 두고, AI가 연결되면 이어서 정리해요.'}
+        ${llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
+      const add = document.getElementById('addSample')
+      if (add) add.onclick = async () => {
+        add.disabled = true; homeState.done = ''; homeState.error = ''
+        try { await Api.addSample(); homeState.done = '예시 자료를 넣었어요. "이어서 하기"를 눌러 보세요.' } catch (err) { homeState.error = err.message }
+        if (location.hash === '#/home') rerender()
+      }
+    }
     const load = async () => {
-      let rows, made, llm
+      let rows, made
       try {
-        const [list, courses, state] = await Promise.all([Api.manuals(), Api.courses().catch(() => []), Api.llm().catch(() => null)])
-        rows = list; llm = state
+        const [list, courses] = await Promise.all([Api.manuals(), Api.courses().catch(() => [])])
+        rows = list
         // 지침서마다 가장 최근에 만든 자료(목록의 첫 번째)와 게시 중인 자료
         made = (m) => ({ last: courses.find((c) => c.manual === m.id), live: courses.find((c) => c.manual === m.id && c.status === 'published') })
       } catch (err) {
@@ -221,20 +238,9 @@ Pages['/home'] = {
       if (!document.body.contains(box)) return
       if (rows.some((m) => MANUAL_STATUS[m.status]?.wait || made(m).last?.status === 'generating')) homeTimer = setTimeout(load, 5000)
       // 화면은 "지울 때까지 남는다"인데 서버는 아직 7일 뒤 지울 수 있어서 숨기지 않고 알린다
-      document.getElementById('serverNote').innerHTML = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>올린 지 7일이 지나면 자동으로 지우게 되어 있어요.</b> 계속 두려면 서버 담당자에게 WISYNC_AUTO_DELETE를 0으로 바꿔 달라고 해 주세요.</div>' : ''
-      const note = document.getElementById('serverNote')
-      if (llm && !(llm.connected && llm.content) && !note.innerHTML) {
-        note.innerHTML = `<div class="notice blue small" id="llmNote">${llm.connected
-          ? '<b>영상·퀴즈 만들기는 아직 연결되지 않았어요.</b> 매뉴얼 정리와 내용 확인까지 할 수 있고, 연결되면 이어서 만들 수 있어요.'
-          : '<b>AI 연결 대기 중이에요.</b> 올린 PDF는 저장해 두고, AI가 연결되면 이어서 정리해요.'}
-          ${llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
-        const add = document.getElementById('addSample')
-        if (add) add.onclick = async () => {
-          add.disabled = true; homeState.done = ''; homeState.error = ''
-          try { await Api.addSample(); homeState.done = '예시 자료를 넣었어요. "이어서 하기"를 눌러 보세요.' } catch (err) { homeState.error = err.message }
-          if (location.hash === '#/home') rerender()
-        }
-      }
+      autoDelete = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>올린 지 7일이 지나면 자동으로 지우게 되어 있어요.</b> 계속 두려면 서버 담당자에게 WISYNC_AUTO_DELETE를 0으로 바꿔 달라고 해 주세요.</div>' : ''
+      showNote()
+      Api.llm().then((state) => { llm = state; if (document.body.contains(box)) showNote() }, () => {}) // AI가 꺼져 있으면 답이 늦으므로 목록은 먼저 보여 준다
       rows.forEach((m) => (names[m.id] = { id: m.id, name: m.process, rev: m.version }))
       const html = rows.length ? jobList(rows.map((m) => {
         const { last, live } = made(m)
@@ -251,8 +257,10 @@ Pages['/home'] = {
           info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}${course?.done ? `<br>${course.done}` : ''}`,
           note: esc(m.status === 'unreadable' ? m.error : course?.note || ''),
           side: (live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '')
+            + (m.status === 'unreadable' ? `<a class="link" href="#/upload" aria-label="${esc(m.process)} 새 파일로 올리기">새 파일로 올리기</a>` : '')
             + (st.see ? `<a class="link" href="#${st.see}" data-see="${esc(m.id)}" aria-label="${esc(m.process)} 미리보기">미리보기</a>` : ''),
-          action: st.wait || m.status === 'llm_wait' ? '' : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
+          action: st.wait || m.status === 'llm_wait' ? '' : m.status === 'unreadable'
+            ? `<button class="btn" type="button" data-retry="${esc(m.id)}" aria-label="${esc(m.process)} 다시 시도">다시 시도</button>` : `<a href="#${st.next}" class="btn" data-id="${esc(m.id)}">${st.btn}</a>`,
           del: `<button class="link del-live" data-del="${esc(m.id)}" aria-label="${esc(m.process)} 삭제">삭제</button>`,
         }
       })) : '<p class="muted">아직 올린 매뉴얼이 없어요. 오른쪽 위 버튼으로 시작해 주세요.</p>'
@@ -266,6 +274,16 @@ Pages['/home'] = {
       homeState.selected = homeState.selected.filter((id) => names[id])
       bindPicks()
       box.querySelectorAll('[data-unpub-live]').forEach((b) => (b.onclick = () => askUnpublish({ id: b.dataset.unpubLive, name: b.dataset.name })))
+      // 읽기 실패: 다시 올리지 않고 저장된 PDF로 다시 정리한다
+      box.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = async () => {
+        b.disabled = true
+        homeState.done = ''; homeState.error = ''
+        try {
+          await Api.retryManual(b.dataset.retry)
+          homeState.done = `"${esc(names[b.dataset.retry].name)}"을(를) 다시 정리하고 있어요.`
+        } catch (err) { homeState.error = err.message }
+        if (location.hash === '#/home') rerender()
+      }))
       box.querySelectorAll('[data-del]').forEach((b) => {
         const m = rows.find((r) => r.id === b.dataset.del)
         b.onclick = () => {

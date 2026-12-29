@@ -207,8 +207,12 @@ def test(db, base, admin):
     print(f'     메시지: {message}')
     check('차단 뒤 구조·기록 그대로', catalog(db) == after_008 and db.execute(
         'SELECT count(*) AS n FROM wisync.video_watches').fetchone()['n'] == 2)
-    as_app(db, 'DELETE FROM wisync.manuals WHERE manual_id = %s', (manual,))
-    check('앱 역할이 작업(매뉴얼)을 지우면 시청 기록도 함께 삭제(CASCADE)', db.execute(
+    denied('앱 역할의 작업(매뉴얼) 삭제 차단(grants/app.sql이 DELETE 회수)', db,
+           'DELETE FROM wisync.manuals WHERE manual_id = %s', (manual,))
+    check('차단 뒤 시청 기록 그대로', db.execute('SELECT count(*) AS n FROM wisync.video_watches').fetchone()['n'] == 2)
+    with db.transaction():
+        db.execute('DELETE FROM wisync.manuals WHERE manual_id = %s', (manual,))
+    check('스키마 소유자가 작업(매뉴얼)을 지우면 시청 기록도 함께 삭제(CASCADE)', db.execute(
         'SELECT count(*) AS n FROM wisync.video_watches').fetchone()['n'] == 0)
 
     print('8. 008 되돌리기 → 007 구조, 007 되돌리기 가능, 재적용')

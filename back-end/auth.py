@@ -128,14 +128,25 @@ def note_try(kind, place, who, limit, text):
         times.append(now)
 
 
+def forget_try(kind, place):
+    """방금 센 한 번을 뺀다."""
+    with lock:
+        if tries.get((kind, place, '')):
+            tries[(kind, place, '')].pop()
+
+
 def note_login(username, place):
     """ID와 접속한 PC를 함께 센다. ID만 세면 누구나 일부러 틀려서 다른 사람(특히 관리자)을 못 들어오게 할 수 있다.
 
     번호를 바꿔 가며 같은 비밀번호를 넣어 보는 것도 막으려고 PC에서 틀린 횟수도 모두 합해 센다.
     """
     text = '이 기기에서 여러 번 틀려 잠시 로그인할 수 없어요. 10분 뒤 다시 시도해 주세요.'
-    note_try('login', place, username.lower(), LOGIN_TRIES, text)
-    note_try('place', place, '', PLACE_TRIES, text)
+    note_try('place', place, '', PLACE_TRIES, text)  # 먼저 본다. 막힌 PC가 번호를 바꿔 가며 목록을 늘리지 못한다
+    try:
+        note_try('login', place, username.lower(), LOGIN_TRIES, text)
+    except HTTPException:  # 한 번호가 막힌 뒤의 시도까지 세면 같은 PC의 다른 사람도 막힌다
+        forget_try('place', place)
+        raise
 
 
 def wrong_login(text, username, place):
@@ -195,17 +206,20 @@ def signup(form: Signup, request: Request):
     if not form.agree:
         raise HTTPException(400, '필수 항목에 동의해 주세요.')
     number, place = form.number.strip(), request.client.host
-    digest = hashed(form.password, number)
-    # 번호를 마구 넣어 보는 것을 막는다. 등록된 번호를 넣은 것은 세지 않는다
+    # 번호를 마구 넣어 보는 것을 막는다. 등록된 번호를 넣은 것은 세지 않는다. 비밀번호 계산은 오래 걸리므로 그보다 먼저 센다
     note_try('signup', place, '', SIGNUP_TRIES, '잠시 가입할 수 없어요. 10분 뒤 다시 시도해 주세요.')
+    try:
+        digest = hashed(form.password, number)
+    except HTTPException:  # 비밀번호 규칙에 안 맞은 것은 번호를 넣어 본 것이 아니다
+        forget_try('signup', place)
+        raise
+    unknown = HTTPException(404, '등록되지 않은 사원 번호예요. 번호를 다시 확인해 주세요. 맞는 번호라면 회사 관리자에게 등록을 요청해 주세요.')
     with store.tx() as db:
         employee = db.execute('SELECT employee_id, name, employment_status FROM wisync.employees WHERE employee_number=%s',
                               (number,)).fetchone()
         if not employee:
-            raise HTTPException(404, '등록되지 않은 사원 번호예요. 번호를 다시 확인해 주세요. 맞는 번호라면 회사 관리자에게 등록을 요청해 주세요.')
-        with lock:
-            if tries.get(('signup', place, '')):
-                tries[('signup', place, '')].pop()
+            raise unknown
+        forget_try('signup', place)
         try:
             db.execute('INSERT INTO wisync.user_accounts(employee_id, password_hash) VALUES (%s, %s)',
                        (employee['employee_id'], digest))
@@ -213,6 +227,12 @@ def signup(form: Signup, request: Request):
             raise HTTPException(409, '이미 가입한 사원 번호예요. 비밀번호를 잊었거나 직접 가입한 적이 없다면 회사 관리자에게 알려 주세요.') from None
         except psycopg.errors.CheckViolation:  # 퇴사한 사원은 데이터베이스가 막는다
             raise HTTPException(403, '가입할 수 없는 사원 번호예요. 회사 관리자에게 문의해 주세요.') from None
+        except psycopg.errors.ForeignKeyViolation:  # 그사이 관리자가 등록을 지웠다
+            raise unknown from None
+        # 그사이 관리자가 번호를 바꿨으면 가입하지 않는다. 계정을 넣은 뒤에는 끝날 때까지 아무도 번호를 바꿀 수 없다
+        if not db.execute('SELECT 1 FROM wisync.employees WHERE employee_id=%s AND employee_number=%s',
+                          (employee['employee_id'], number)).fetchone():
+            raise unknown
     return {'username': number, 'name': employee['name']}
 
 

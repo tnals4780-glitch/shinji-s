@@ -13,7 +13,7 @@ import llm
 import pdf
 import store
 from auth import Key, admin_user
-from values import flat
+from values import OPTIONAL, differences, flat, text_of, values
 
 MAX_BYTES = 50 * 1024 * 1024
 router = APIRouter(prefix='/manuals')
@@ -26,6 +26,23 @@ LIST = '''SELECT m.manual_id::text AS id, m.title AS process, m.version_label AS
 
 def issue_count(outline):
     return sum(issue not in step['holds'] for step in outline for issue in step['issues'])
+
+
+# 읽어 보고 맞으면 되는 확인. 목록으로 보고 한꺼번에 확인할 수 있다
+READ_ONLY = re.compile(r'^(?:작업 순서가 명확한지|단계 제목을 원문과 대조|단계 제목이 \d+자를 넘어)')
+
+# "60도", "간격 5", "φ6"처럼 단위를 못 읽는 수치와 재는 말. 놓치는 것보다 하나 더 보는 편이 안전하다
+MEASURED = re.compile(r'토크(?!\s*(?:렌치|게이지|드라이버))|온도|습도|압력|공압|전압|전류|간격|간극|두께|직경|지름|길이|깊이|높이|무게|하중|속도|주기'
+                      r'|\d\s*(?:도|[Tt]\b|%|분(?!류)|시간|초)|[φΦ⌀±]\s*\d')
+
+
+def together(step):
+    """한꺼번에 확인해도 되는 문구. 토크 같은 수치가 있거나 원문과 다른 곳이 있는 단계는 하나씩 봐야 해서 뺀다."""
+    issues = [issue for issue in step['issues'] if READ_ONLY.match(issue) and issue not in step['holds']]
+    text = f"{text_of(step)}\n{step['quote']}"
+    if not issues or MEASURED.search(text) or any(unit not in OPTIONAL for _, unit in values(text)):
+        return []
+    return [] if any(value not in step['confirmed'] for value, _ in differences(step)) else issues
 
 
 def summary(row, waiting):
@@ -61,7 +78,7 @@ def detail(key):
     outline = row['outline']
     sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
     return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [],
-            'outline': [{**step, 'id': number} for number, step in enumerate(outline, 1)],
+            'outline': [{**step, 'id': number, 'together': together(step)} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
             'analysis_available': row['status'] == 'approved'}
 
 
@@ -121,7 +138,8 @@ async def upload(request: Request, admin=Depends(admin_user)):
             revision_date = datetime.date.fromisoformat(str(form.get('revision_date'))).isoformat()
         except ValueError:
             raise HTTPException(400, '개정일을 골라 주세요.') from None
-        if revision_date > (datetime.date.today() + datetime.timedelta(days=366)).isoformat():
+        today = datetime.date.today().isoformat()
+        if revision_date > f'{int(today[:4]) + 1}{today[4:]}':  # 1년 뒤 같은 날짜까지. 화면의 upload.js와 같다
             raise HTTPException(400, '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
         if not hasattr(file, 'read') or not file.size:
             raise HTTPException(400, 'PDF 파일을 골라 주세요.')
@@ -171,6 +189,18 @@ def remove(key: Key, admin=Depends(admin_user)):
     return {'ok': True}
 
 
+@router.post('/{key}/retry')
+def retry(key: Key, admin=Depends(admin_user)):
+    """읽지 못한 매뉴얼을 다시 올리지 않고, 저장해 둔 PDF로 처음부터 다시 정리한다."""
+    with store.tx() as db:
+        if not db.execute("""UPDATE wisync.manuals m SET status='waiting', error_message=NULL FROM wisync_server.manual_work w
+                             WHERE w.manual_id = m.manual_id AND m.manual_id=%s AND m.status='unreadable' AND w.deleted_at IS NULL""", (key,)).rowcount:
+            raise HTTPException(409, '다시 시도할 수 있는 상태가 아니에요. 목록을 새로고침해 주세요.')
+        db.execute("UPDATE wisync_server.manual_work SET sections='[]' WHERE manual_id=%s", (key,))
+    wake.set()
+    return detail(key)
+
+
 # ---- 변환: 한 번에 하나씩 차례대로 ----
 def page_names(pages):
     return ', '.join(map(str, pages[:10])) + '쪽' + (f' 외 {len(pages) - 10}쪽' if len(pages) > 10 else '')
@@ -198,8 +228,10 @@ def check_outline(outline, sections):
     """단계마다 원문 근거가 그 위치의 글에 그대로 있어야 한다. 내용 확인에서 원문과 대조하기 때문이다."""
     texts = {section['locator']: flat(section['text']) for section in sections}
     for number, step in enumerate(outline, 1):
-        if not all(step[name].strip() for name in ('title', 'detail', 'quote')):
-            raise llm.broken(f'{number}단계의 title, detail, quote가 비어 있어요.', number)
+        if not step['title'].strip() or not step['quote'].strip():
+            raise llm.broken(f'{number}단계의 title이나 quote가 비어 있어요.', number)
+        if not step['detail'].strip() and not step['caution'].strip():  # 주의사항만 있는 단계도 있다
+            raise llm.broken(f'{number}단계의 detail과 caution이 모두 비어 있어요.', number)
         if flat(step['quote']) not in texts.get(step['locator'], ''):
             raise llm.broken(f"{number}단계의 quote가 {step['locator']}의 글에 없어요.", number)
         step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={})
@@ -244,14 +276,14 @@ def convert_next():
         known = isinstance(err, (pdf.UnreadablePdf, llm.LlmError))
         if not known:
             logging.exception('변환하지 못했어요.')
-        message = str(err) if known else '변환하지 못했어요. 다시 올려도 안 되면 서버 담당자에게 알려 주세요.'
+        message = str(err) if known else '변환하지 못했어요. 다시 시도해도 안 되면 서버 담당자에게 알려 주세요.'
         store.execute("UPDATE wisync.manuals SET status='unreadable', error_message=%s WHERE manual_id=%s", (store.clean(message), key))
     return True
 
 
 def recover():
     """하던 변환이 끊겼으면 실패로 알린다. 변환은 이 서버만 하므로 남은 '변환 중'은 모두 끊긴 것이다."""
-    store.execute("""UPDATE wisync.manuals SET status='unreadable', error_message='변환하던 중 서버가 멈췄어요. 다시 올려 주세요.'
+    store.execute("""UPDATE wisync.manuals SET status='unreadable', error_message='변환하던 중 서버가 멈췄어요. 다시 시도해 주세요.'
                      WHERE status='converting'""")
 
 

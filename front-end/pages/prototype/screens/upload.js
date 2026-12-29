@@ -1,5 +1,6 @@
 // CVT_UPLOAD_01 매뉴얼 업로드
 let uploadDraft = {} // 올리기 전에 다른 화면에 다녀와도 적던 내용과 고른 파일이 남는다. 올리면 비운다
+let sending = null // PDF를 보내는 중이면 { part: 보낸 양(0~1) }. 다른 화면에 다녀와도 두 번 올리지 않게 한다
 Pages['/upload'] = {
   title: '매뉴얼 업로드',
   render() {
@@ -58,8 +59,8 @@ ${`
         const m = rows[0]
         const st = MANUAL_STATUS[m.status] || {}
         $('sameInfo').innerHTML = `${m.issues ? `확인할 항목 ${m.issues}개` : esc(manualLabel(m))}${rows.length > 1 ? ` · 모두 ${rows.length}개 중 최근 것` : ''}`
-        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : m.status === 'llm_wait' ? '매뉴얼 변환에서 보기' : '이어서 하기'
-        $('sameGo').href = '#' + (st.next || '/home')
+        $('sameGo').textContent = st.wait ? '홈에서 기다리기' : m.status === 'unreadable' ? '매뉴얼 변환에서 다시 시도하기' : m.status === 'llm_wait' ? '매뉴얼 변환에서 보기' : '이어서 하기'
+        $('sameGo').href = '#' + (m.status === 'unreadable' ? '/home' : st.next || '/home')
         $('sameGo').onclick = () => { if (!st.wait) openJob(m) }
       }
       check()
@@ -114,6 +115,16 @@ ${`
     // background=true로 보내면 서버가 받자마자 답하고 차례대로 변환한다. 2초마다 상태를 물어보고, 화면을 떠나면 그만 묻는다.
     const here = document.getElementById('progressText')
     const onPage = () => document.body.contains(here)
+    // 보낸 양(0~60%). 다녀와서 새로 그린 화면에도 이어서 보인다
+    const showSending = () => {
+      if (!sending || !$('progressText')) return
+      $('submit').hidden = true
+      $('progress').hidden = false
+      $('bar').style.width = Math.round(sending.part * 60) + '%'
+      $('progressText').textContent = sending.part < 1 ? `PDF 올리는 중… ${Math.round(sending.part * 100)}%` : '다 올렸어요. 서버가 파일을 받는 중…'
+    }
+    showSending()
+    if (uploadDraft.error) { $('error').textContent = uploadDraft.error; delete uploadDraft.error }
     async function waitConverted(m) {
       let misses = 0
       while (MANUAL_STATUS[m.status]?.wait) {
@@ -131,6 +142,7 @@ ${`
       return m
     }
     async function sendFile() {
+      if (sending) return
       $('error').textContent = ''
       $('submit').disabled = true
       // 입력한 직후에 눌러도 같은 판 안내를 놓치지 않게 한 번 더 확인한다. 확인에 실패하면 올리기를 막지 않는다.
@@ -138,10 +150,8 @@ ${`
       if (!onPage()) return
       check()
       if ($('submit').disabled) return
-      $('submit').hidden = true
-      $('progress').hidden = false
-      $('bar').style.width = '0%'
-      $('progressText').textContent = 'PDF 올리는 중… 0%'
+      sending = { part: 0 }
+      showSending()
       const form = new FormData()
       form.append('process', $('name').value.trim())
       form.append('version', $('rev').value.trim())
@@ -151,13 +161,14 @@ ${`
       form.append('file', picked)
       try {
         // 올리기는 실제 보낸 양(0~60%), 그 뒤는 대기 중·변환 중 상태를 보여 준다(변환 단계별 진행률은 서버가 알려 주지 않음)
-        const sent = await Api.upload(form, (part) => {
-          if (!onPage()) return
-          $('bar').style.width = Math.round(part * 60) + '%'
-          $('progressText').textContent = part < 1 ? `PDF 올리는 중… ${Math.round(part * 100)}%` : '다 올렸어요. 서버가 파일을 받는 중…'
-        })
+        const sent = await Api.upload(form, (part) => { sending = { part }; showSending() })
+        sending = null
         uploadDraft = {}
-        if (!onPage()) return
+        if (!onPage()) {
+          if (location.hash !== '#/upload') return
+          homeState.done = `매뉴얼을 올렸어요: ${esc(sent.process)}. 정리가 끝나면 상태가 바뀌어요.`
+          return go('/home')
+        }
         const m = await waitConverted(sent)
         if (!m) return
         $('bar').style.width = '100%'
@@ -169,7 +180,13 @@ ${`
         if (m.status === 'unreadable') throw new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.')
         setTimeout(() => { if (onPage()) go('/review') }, 300)
       } catch (err) {
-        if (!onPage()) return
+        const failed = sending // 보내다가 실패했다
+        sending = null
+        if (!onPage()) {
+          if (failed) uploadDraft.error = err.message
+          if (failed && location.hash === '#/upload') render()
+          return
+        }
         $('error').textContent = err.message
         $('progress').hidden = true
         $('submit').hidden = false
@@ -180,9 +197,9 @@ ${`
 
     // 진행률을 흉내 내고 끝나면 내용 확인 화면으로 자동 이동
     $('submit').onclick = () => {
-      const limit = new Date()
-      limit.setFullYear(limit.getFullYear() + 1)
-      if (new Date($('date').value) > limit) return ($('error').textContent = '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
+      const today = new Date()
+      const limit = `${today.getFullYear() + 1}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}` // 1년 뒤 같은 날짜까지. 서버의 manuals.py와 같다
+      if ($('date').value > limit) return ($('error').textContent = '개정일이 1년 넘게 남은 날짜예요. 연도를 확인해 주세요.')
       if (LIVE) return sendFile()
       uploadDraft = {}
       $('submit').hidden = true; $('afterHint').hidden = true

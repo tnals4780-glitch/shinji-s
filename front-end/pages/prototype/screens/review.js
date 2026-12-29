@@ -1,12 +1,13 @@
 // CVT_REVIEW_01 내용 확인: 확인이 필요한 항목만 원문과 대조해 교육에 쓸 값을 고른다
 // 분류 4가지(값이 다름 · 값이 없음 · 뜻이 애매함 · 이름이 다름)는 접어 두고 개수만 보여 준다.
 // 서버 연결 시(LIVE): 매뉴얼의 작업 단계 중 확인 필요 문구(issues)가 있는 것을 항목으로 만든다.
-//   확인 = 고른 값을 그 단계에 넣고 해당 문구를 지운 뒤 PUT /api/manuals/{id}/review 로 저장.
+//   확인 = 문제가 있는 칸만 고치고(또는 그대로 두고) 해당 문구를 지운 뒤 PUT /api/manuals/{id}/review 로 저장.
+//   읽어 보고 맞으면 되는 확인(작업 순서, 작업 제목)은 목록으로 보고 한꺼번에 확인한다. 서버가 단계의 together로 알려 준 것만 된다.
 //   남은 항목이 없으면 승인(approve)하고 POST /api/manuals/{id}/generate 로 교육 자료를 만든다.
 //   남은 항목을 모두 보류했으면 보류한 단계만 빼고(without_held) 승인해 만들 수 있다.
 //   고른 값이 원문과 다르면 서버가 source_mismatch로 거절한다 → 사유를 적고 "이 값으로 확정"하면 단계의 confirmed에 넣어 다시 저장한다.
 function freshReview() {
-  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null }
+  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', saved: '', bulk: '' }
 }
 let reviewState = freshReview()
 
@@ -14,7 +15,7 @@ let reviewState = freshReview()
 const STEP_FIELDS = [['part', '부품'], ['tool', '공구'], ['spec', '규격'], ['condition', '적용 조건'], ['direction', '방향'], ['caution', '주의사항']]
 // 띄어쓰기와 칸 구분을 뺀 글이 원문 근거 안에 그대로 있는지 (서버의 values.py와 같은 기준)
 const plainText = (text) => String(text || '').normalize('NFKC').toLowerCase()
-  .replace(/([a-z])\s*[·⋅.*/-]\s*(?=c?m(?![a-z]))/g, '$1').replace(/[\s|]+/g, '')
+  .replace(/(?<![a-z])([kcm]?n|k?gf)[ \t]*[·⋅.*/-][ \t]*(?=c?m(?![a-z0-9]))/g, '$1').replace(/[\s|]+/g, '')
 const cautionDiffers = (step) => String(step.caution || '').trim().split(/\n|(?<=[.!?])\s+/).some((line) => !plainText(step.quote).includes(plainText(line)))
 const CAUTION_NOTE = '원문 근거에 그대로 없는 주의사항이에요. 뜻이 달라지지 않았는지 원문과 견줘 보세요.'
 function stepFacts(step) {
@@ -81,7 +82,71 @@ const reviewLogLink = (doc) => `<a class="link small" href="${Api.reviewLog(doc.
 
 // "토크: 12 N·m", "토크 40"처럼 토크 값만 적힌 줄: [1] 이름 부분, [2] 값
 const TORQUE_LINE = /^(토크[ \t]*[:：]?[ \t]*)(\d[\d.,~∼±\t -]*(?:[A-Za-z][A-Za-z·⋅∙.*/\t -]*)?(?:±[ \t]*[\d.]+[ \t]*%?)?)$/m
+// ---- 확인할 문구가 가리키는 칸 찾기와 그 칸만 고치기 ----
+const EDIT_FIELDS = [['title', '작업 제목'], ['detail', '작업 설명'], ...STEP_FIELDS]
+const fieldName = (key) => (key === 'torque' ? '토크' : EDIT_FIELDS.find(([name]) => name === key)[1])
+const torqueLine = (step) => (step.detail || '').match(TORQUE_LINE)
+const fieldValue = (step, key) => String((key === 'torque' ? torqueLine(step)?.[2] : step[key]) || '').trim()
+const isOrder = (issue) => /작업 순서|단계 번호/.test(issue)
+function issueField(step, issue) {
+  // "토크 렌치로 조인다"처럼 값이 아닌 글은 고르지 않는다. 값만 적힌 줄이어야 한다
+  if (/토크(?!\s*(렌치|게이지|드라이버))/.test(issue) && torqueLine(step)) return 'torque'
+  if (/(단계|작업) 제목/.test(issue)) return 'title'
+  const filled = STEP_FIELDS.filter(([key]) => fieldValue(step, key))
+  const named = STEP_FIELDS.find(([, label]) => issue.replace(/^주의 항목/, '주의사항 항목').startsWith(`${label} 항목`))
+  if (named) return named[0]
+  // '전용 공구'처럼 따옴표로 짚은 말이 들어 있는 칸
+  for (const [, word] of issue.matchAll(/['‘"“]([^'’"”]+)['’"”]/g)) {
+    const found = filled.find(([key]) => plainText(step[key]).includes(plainText(word)))
+    if (found) return found[0]
+    if (plainText(step.detail).includes(plainText(word))) return 'detail'
+  }
+  if (/주기/.test(issue) && step.condition) return 'condition'
+  const said = filled.find(([, label]) => issue.includes(label))
+  if (said) return said[0]
+  return !issue.startsWith('AI 검수: ') && step.spec ? 'spec' : step.detail ? 'detail' : 'caution' // 주의사항만 있는 단계는 주의사항을 확인한다
+}
+// 글 안에서 값이 홀로 쓰인 자리. M80 안의 M8이나 12.5 안의 2.5는 다른 값이다
+const wordAt = (word) => new RegExp(`(?<![A-Za-z0-9])(?<!\\d[.,])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9]|[.,]\\d)`, 'g')
+// 고른 칸만 바꾼다. 작업 설명에도 같은 값이 한 번만 적혀 있으면 함께 바꾼다. 두 곳이 서로 다르면 교육에 옛 값이 나온다
+function changeField(step, key, value) {
+  if (key === 'torque') return { ...step, detail: step.detail.replace(TORQUE_LINE, (_, label) => label + value) }
+  const next = { ...step, [key]: value }
+  const old = fieldValue(step, key)
+  if (['title', 'detail'].includes(key) || !old || !value) return next
+  const line = new RegExp(`^([ \\t]*${key === 'caution' ? '주의(?:사항)?' : fieldName(key)}[ \\t]*[:：|][ \\t]*)(.*)$`, 'gm')
+  let found = false
+  next.detail = step.detail.replace(line, (all, label, text) => (text.trim() === old ? (found = true, label + value) : all))
+  if (!found && step.detail.match(wordAt(old))?.length === 1) next.detail = step.detail.replace(wordAt(old), () => value)
+  return next
+}
+// 고치면 무엇이 바뀌는지, 옛 값이 어디에 남는지
+function changePreview(step, key, value) {
+  const next = changeField(step, key, value)
+  const old = fieldValue(step, key)
+  const changed = [...(key === 'torque' ? [['torque', '토크']] : []), ...EDIT_FIELDS.filter(([name]) => !(key === 'torque' && name === 'detail'))]
+    .filter(([name]) => fieldValue(step, name) !== fieldValue(next, name)).sort(([a], [b]) => (b === key) - (a === key))
+  if (!changed.length) return '<p class="muted small">아직 바뀐 것이 없어요. 그대로 쓰려면 위의 버튼을 눌러 주세요.</p>'
+  // 긴 글은 바뀐 줄만 보여 준다
+  const rest = (from, to) => { const kept = to.split('\n'); return from.split('\n').filter((line) => !kept.includes(line)).join('\n') }
+  const rows = changed.map(([name, label]) => {
+    const before = fieldValue(step, name), after = fieldValue(next, name)
+    return `<dt>${label}</dt><dd><del>${esc(rest(before, after)) || (before ? '' : '(비어 있음)')}</del><ins>${esc(rest(after, before)) || (after ? '' : '(비어 있음)')}</ins></dd>`
+  })
+  const notes = []
+  if (key === 'detail') {
+    const gone = STEP_FIELDS.filter(([name]) => step[name] && step.detail.includes(step[name]) && !next.detail.includes(step[name]))
+    if (gone.length) notes.push(`${gone.map(([name, label]) => `${label}(${esc(step[name])})`).join(', ')} 내용이 작업 설명에서 빠져요. 그 칸만 바꾸려면 "바꿀 칸"에서 골라 주세요.`)
+    else if (value.length * 2 < old.length) notes.push('작업 설명이 절반보다 짧아져요. 빠진 내용이 없는지 확인해 주세요.')
+  } else if (key !== 'title' && key !== 'torque' && old) {
+    const left = [['title', '작업 제목'], ['detail', '작업 설명']].filter(([name]) => wordAt(old).test(next[name])).map(([, label]) => label)
+    if (left.length) notes.push(`${left.join('과 ')}에는 "${esc(old)}"이(가) 그대로 남아요. 필요하면 "이 단계 전체 고치기"에서 함께 고쳐 주세요.`)
+  }
+  return `<strong class="small">이렇게 바뀌어요</strong><dl class="facts change">${rows.join('')}</dl>${notes.map((note) => `<p class="notice orange small">${note}</p>`).join('')}`
+}
+
 // 지금 보여 줄 항목 목록 (가짜 데이터 또는 서버 단계에서 만든 목록)
+// candidates = [보일 글, 설명, 단계에 할 일, 그대로 두는 사유]. 사유가 없으면 서버가 관리자에게 사유를 받는다
 function reviewItems() {
   const doc = reviewState.doc
   if (!LIVE) return REVIEW_ITEMS
@@ -91,27 +156,112 @@ function reviewItems() {
     step.issues.forEach((issue) => {
       const automatic = issue.startsWith('AI 검수: ')
       const page = (step.locator.match(/(\d+)쪽/) || [])[1]
-      // 토크 문제는 규격 칸이 아니라 정리 내용의 "토크 …" 줄에서 값을 고른다 (공정표 단계)
-      // "토크 렌치로 조인다"처럼 값이 아닌 글은 고르지 않는다. 값만 적힌 줄이어야 한다
-      const torque = /토크/.test(issue) && (step.detail || '').match(TORQUE_LINE)
-      const field = !automatic && step.spec ? 'spec' : 'detail'
-      let candidates, apply
-      if (torque) {
-        candidates = [[torque[2].trim(), '원문 표 토크 칸 그대로']]
-        apply = (st, v) => { st.detail = st.detail.replace(TORQUE_LINE, (_, label) => label + v) }
-      } else {
-        candidates = [[step[field], field === 'spec' ? '정리한 규격' : '정리한 내용']]
-        if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장'])
-        apply = (st, v) => { st[field] = v }
-      }
+      const order = !automatic && isOrder(issue)
+      const field = order ? '' : issueField(step, issue)
+      const candidates = order ? [['순서가 맞아요', '원문과 같은 순서', (st) => { st.ordered = true }, '원문과 비교해 작업 순서가 맞는 것을 확인함']]
+        : field === 'title' ? [[step.title, '제목이 맞아요', null, '원문과 비교해 작업 제목이 맞는 것을 확인함']]
+        : [[fieldValue(step, field), `지금 ${fieldName(field)} 그대로`]]
+      if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장으로 바꾸기', (st) => { st.detail = step.quote }])
       list.push({
         type: issueType(issue), title: `${stepIndex + 1}단계 · ${step.title}`, page, locator: step.locator,
-        diff: issue, problem: issue, source: step.quote, candidates, stepIndex, issue, apply, automatic,
+        diff: issue, problem: issue, source: step.quote, candidates, stepIndex, issue, field, order, automatic,
         held: (step.holds || {})[issue] || '', image: step.image || '',
       })
     })
   })
   return list
+}
+// 순서를 볼 때는 앞뒤 단계를 함께 보여 준다
+function orderAround(outline, index) {
+  const row = (i, name) => (outline[i] ? `<li${i === index ? ' class="now"' : ''}><span class="muted small">${name}</span> ${i + 1}. ${esc(outline[i].title)}</li>` : '')
+  return `<ul class="order-around">${row(index - 1, '앞')}${row(index, '지금')}${row(index + 1, '다음')}</ul>`
+}
+// 바꿀 칸을 고르고 고치는 곳. 지금 값을 채워 두고, 무엇이 바뀌는지 바로 보여 준다
+function changeBox(s, item, step) {
+  const keys = [...(torqueLine(step) ? [['torque', '토크']] : []), ...EDIT_FIELDS]
+  return `<div class="hold-box change-box">
+    <label class="small">바꿀 칸<select id="field">${keys.map(([key, label]) => `<option value="${key}" ${key === s.field ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label class="small">새 내용<textarea id="typed" maxlength="${s.field === 'title' ? 180 : s.field === 'detail' ? 1600 : 4000}" ${s.field === 'detail' ? '' : 'class="short"'}>${esc(s.typed)}</textarea></label>
+    <div id="change" aria-live="polite">${changePreview(step, s.field, s.typed.trim())}</div></div>`
+}
+const canChange = (step, s) => s.typed.trim() !== fieldValue(step, s.field) && (s.typed.trim() || !['title', 'detail', 'torque'].includes(s.field))
+
+// ---- 한꺼번에 확인하기 ----
+const BULK = {
+  order: { name: '작업 순서', ask: '위에서부터 읽으면서, 앞뒤 순서가 원문과 맞는 단계를 골라 주세요.', reason: '목록에서 함께 확인: 작업 순서가 원문과 맞음' },
+  title: { name: '작업 제목', ask: '제목이 원문과 맞는 단계를 골라 주세요. 제목을 고치려면 닫고 그 항목을 눌러 주세요.', reason: '목록에서 함께 확인: 작업 제목이 원문과 맞음' },
+}
+const bulkIssues = (step, kind) => (step.together || []).filter((issue) => (isOrder(issue) ? 'order' : 'title') === kind)
+function bulkAsk(doc) {
+  const kinds = Object.keys(BULK).map((kind) => [kind, doc.outline.filter((step) => bulkIssues(step, kind).length).length]).filter(([, count]) => count > 1)
+  if (!kinds.length) return ''
+  return `<div class="notice blue small bulk-ask"><span>비슷한 확인은 목록으로 보면서 한꺼번에 할 수 있어요.</span>
+    ${kinds.map(([kind, count]) => `<button class="btn" type="button" data-bulk="${kind}">${BULK[kind].name} ${count}개 단계 보기</button>`).join('')}</div>`
+}
+function bulkPanel(s) {
+  const { name, ask } = BULK[s.bulk]
+  const waiting = (step) => step.issues.some((issue) => !step.holds?.[issue] && (s.bulk === 'order' ? isOrder(issue) : /단계 제목/.test(issue)))
+  // 순서는 앞뒤를 알아야 하므로 모든 단계를 차례대로 보여 준다
+  const rows = s.doc.outline.map((step, i) => ({ step, i, can: bulkIssues(step, s.bulk).length > 0 })).filter(({ step, can }) => s.bulk === 'order' || can || waiting(step))
+  const alone = rows.filter(({ step, can }) => !can && waiting(step)).length
+  const pdf = /\.pdf$/i.test(s.doc.filename)
+  return `<section class="card bulk" aria-labelledby="bulkTitle">
+    <h2 id="bulkTitle" tabindex="-1">${name} 한꺼번에 확인하기</h2>
+    <p>${ask}</p>
+    ${alone ? `<p class="notice orange small">${alone}개 단계는 토크 같은 수치가 있거나 원문과 다른 곳이 있어서 여기서 고를 수 없어요. 하나씩 확인해 주세요.</p>` : ''}
+    <label class="check bulk-all"><input type="checkbox" id="bulkAll" /> 고를 수 있는 단계 모두 고르기</label>
+    <ol class="bulk-list">${rows.map(({ step, i, can }) => {
+      const page = (step.locator.match(/(\d+)쪽/) || [])[1]
+      return `<li class="${can ? '' : 'off'}"><label class="check"><input type="checkbox" data-step="${i}" ${can ? '' : 'disabled'} />
+        <span><b>${i + 1}. ${esc(step.title)}</b>${can ? '' : ` <span class="badge ${waiting(step) ? 'orange' : 'gray'}">${waiting(step) ? '하나씩 확인' : '확인할 것 없음'}</span>`}
+        <span class="muted small bulk-quote">원문: ${esc(step.quote.length > 240 ? `${step.quote.slice(0, 240)}…` : step.quote)}</span></span></label>
+        ${page && pdf ? `<a class="link small" href="${Api.pageImage(s.doc.id, page)}" target="_blank" rel="noopener" aria-label="${i + 1}단계 원문 ${page}쪽 보기">${page}쪽 ↗</a>` : ''}</li>`
+    }).join('')}</ol>
+    ${s.error ? `<div class="error" role="alert">${esc(s.error)}</div>` : ''}
+    <div class="bottom-btns"><button class="btn big" type="button" id="bulkClose">닫기</button>
+      <button class="btn primary big" type="button" id="bulkOk" disabled>고른 단계 확인하기</button></div></section>`
+}
+function bindBulk(s) {
+  document.querySelectorAll('[data-bulk]').forEach((el) => {
+    el.onclick = () => { s.bulk = el.dataset.bulk; s.error = ''; s.saved = ''; render(); document.getElementById('bulkTitle').focus() }
+  })
+  const ok = document.getElementById('bulkOk')
+  if (!ok) return
+  const boxes = [...document.querySelectorAll('.bulk-list input:not(:disabled)')], all = document.getElementById('bulkAll')
+  const count = () => {
+    const picked = boxes.filter((box) => box.checked).length
+    ok.disabled = !picked
+    ok.textContent = picked ? `고른 ${picked}개 단계 확인하기` : '고른 단계 확인하기'
+    all.checked = picked === boxes.length
+    all.indeterminate = picked > 0 && picked < boxes.length
+  }
+  boxes.forEach((box) => (box.onchange = count))
+  all.onchange = () => { boxes.forEach((box) => { box.checked = all.checked }); count() }
+  document.getElementById('bulkClose').onclick = () => { s.bulk = ''; s.error = ''; render() }
+  ok.onclick = async () => {
+    const picked = boxes.filter((box) => box.checked).map((box) => Number(box.dataset.step)), { name, reason } = BULK[s.bulk]
+    const steps = s.doc.outline.map((step, i) => {
+      if (!picked.includes(i)) return step
+      const issues = bulkIssues(step, s.bulk)
+      return { ...step, ordered: step.ordered || s.bulk === 'order', issues: step.issues.filter((issue) => !issues.includes(issue)),
+        confirmed: { ...(step.confirmed || {}), ...Object.fromEntries(issues.map((issue) => [issue, reason])) } }
+    })
+    ok.disabled = true
+    ok.textContent = '저장하는 중…'
+    try {
+      s.doc = await Api.review(s.doc.id, steps, s.doc.revision, false, false, true)
+      Object.assign(s, { bulk: '', index: 0, choice: null, holding: false, mismatch: null, error: '', saved: `${name} ${picked.length}개 단계를 확인했어요.` })
+      if (location.hash === '#/review') render()
+    } catch (err) {
+      // 고른 표시가 사라지지 않게 목록은 그대로 두고 알린다
+      count()
+      s.error = ''
+      let box = document.querySelector('.bulk .error')
+      if (!box) ok.closest('.bottom-btns')?.before(box = Object.assign(document.createElement('div'), { className: 'error' }))
+      box.setAttribute('role', 'alert')
+      box.textContent = friendlyError(err.message)
+    }
+  }
 }
 
 Pages['/review'] = {
@@ -161,7 +311,9 @@ Pages['/review'] = {
         </div>
         ${LIVE ? missedNote(s.doc) : ''}
         ${LIVE && left <= 0 ? heldPanel(s) : ''}
-        <div class="review">
+        ${s.saved ? `<div class="notice green small" role="status">${esc(s.saved)}</div>` : ''}
+        ${LIVE ? (s.bulk ? bulkPanel(s) : bulkAsk(s.doc)) : ''}
+        ${s.bulk ? '' : `<div class="review">
           <ul class="groups">${REVIEW_GROUPS.map(group).join('')}</ul>
           <section class="card source">
             <div class="source-head">
@@ -183,23 +335,26 @@ Pages['/review'] = {
             <h2>${esc(item.title)}</h2>
             <div class="notice orange">${LIVE ? esc(item.problem) : `${item.problem}<br><b>${item.diff}</b>`}</div>
             ${item.held ? `<div class="notice blue small">보류 중 · 사유: ${esc(item.held)}</div>` : ''}
-            ${LIVE ? `${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계의 부품·공구·규격·주의사항 고치기</a>` : ''}
+            ${LIVE ? `${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계 전체 고치기</a>` : ''}
             ${s.error ? `<div class="error" role="alert">${esc(s.error)}</div>` : ''}
-            <strong class="small">${item.automatic ? '원문과 비교한 뒤 그대로 두거나 고쳐 주세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
-            ${item.candidates.map(([v, from]) => `
-              <button class="choice ${s.choice === v ? 'sel' : ''}" data-v="${esc(v)}">
+            ${item.order ? orderAround(s.doc.outline, item.stepIndex) : ''}
+            <strong class="small">${item.order ? '원문과 비교해 순서를 확인해 주세요' : LIVE ? '원문과 비교한 뒤 그대로 두거나 고쳐 주세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
+            ${item.candidates.map(([v, from], i) => `
+              <button class="choice ${s.choice === (LIVE ? String(i) : v) ? 'sel' : ''}" data-v="${LIVE ? i : esc(v)}">
                 <span class="choice-value">${esc(v) || '(비어 있음)'}</span><span class="muted small">${from}</span>
               </button>`).join('')}
-            <input class="choice-input" id="typed" placeholder="직접 입력"${LIVE && s.choice !== null && !item.candidates.some(([v]) => v === s.choice) ? ` value="${esc(s.choice)}"` : ''} />
+            ${!LIVE ? '<input class="choice-input" id="typed" placeholder="직접 입력" />' : item.order ? '<span class="muted small">순서가 다르면 보류해 주세요. 보류한 단계는 교육에서 빼고 만들 수 있어요.</span>'
+              : `<button class="choice ${s.choice === 'change' ? 'sel' : ''}" data-v="change" aria-expanded="${s.choice === 'change'}"><span class="choice-value">고쳐 쓰기</span><span class="muted small">${fieldName(item.field)} 칸</span></button>
+                ${s.choice === 'change' ? changeBox(s, item, s.doc.outline[item.stepIndex]) : ''}`}
             ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
             <button class="link" id="hold">지금 정할 수 없어요 (보류)</button>
             ${s.holding ? `<div class="hold-box"><input class="choice-input" id="holdWhy" placeholder="보류 사유 (필수) 예: 현장 담당자 확인 필요" />
               ${NUMERIC_ITEM.test(`${item.title} ${item.diff}`) ? '<div class="notice orange small">수치 항목이에요. 보류로 남기면 미리보기 자동 점검을 통과하지 못해 게시할 수 없어요.</div>' : '<div class="muted small">보류한 항목이 있는 단계는 교육영상에 넣지 않고, 학습 화면에 "아직 확인 중이라 뺀 내용"으로 알려요.</div>'}
               <button class="btn" id="holdOk" disabled>보류하기</button></div>` : ''}
             <div class="grow"></div>
-            <button class="btn primary big" id="next" ${(finished || s.choice !== null) && !s.busy ? '' : 'disabled'}>${finished ? '미리보기로' : s.busy ? '저장하는 중…' : item.automatic ? '확인하고 저장' : '확인하고 다음 항목'}</button>
+            <button class="btn primary big" id="next" ${(finished || (s.choice === 'change' ? canChange(s.doc.outline[item.stepIndex], s) : s.choice !== null)) && !s.busy ? '' : 'disabled'}>${finished ? '미리보기로' : s.busy ? '저장하는 중…' : item.automatic ? '확인하고 저장' : '확인하고 다음 항목'}</button>
           </section>
-        </div>
+        </div>`}
       </main>`
   },
   mount() {
@@ -218,6 +373,10 @@ Pages['/review'] = {
       if (sideScroll && shown === sideItem()) document.querySelector('.review .side').scrollTop = sideScroll
       if (s.error) document.querySelector('.review .side .error')?.scrollIntoView({ block: 'nearest' })
     }
+    // 휴대폰처럼 한 줄로 쌓인 화면에서는 고른 항목의 원문이 바로 보이게 내려 준다
+    const showItem = () => {
+      if (location.hash === '#/review' && window.innerWidth < 1200) document.querySelector('.review .source')?.scrollIntoView()
+    }
     const groups = document.querySelector('.review .groups')
     if (groups) {
       groups.scrollTop = s.listScroll || 0
@@ -235,6 +394,8 @@ Pages['/review'] = {
       }
       bindApprove()
       if (!reviewItems().length) return
+      bindBulk(s)
+      if (s.bulk) return
     }
     const ITEMS = reviewItems()
     const nextItem = () => {
@@ -260,15 +421,29 @@ Pages['/review'] = {
     document.querySelectorAll('.item').forEach((el) => {
       el.onclick = () => {
         const i = Number(el.dataset.i)
-        if (!s.done.includes(i)) { s.index = i; s.choice = null; s.holding = false; s.mismatch = null; s.error = ''; rerender() }
+        if (!s.done.includes(i)) { s.index = i; s.choice = null; s.holding = false; s.mismatch = null; s.error = ''; s.saved = ''; rerender(); showItem() }
       }
     })
     document.querySelectorAll('.choice').forEach((el) => {
-      el.onclick = () => { s.choice = el.dataset.v; s.mismatch = null; rerender() }
+      el.onclick = () => {
+        s.choice = el.dataset.v; s.mismatch = null
+        if (LIVE && s.choice === 'change') { s.field = ITEMS[s.index].field; s.typed = fieldValue(s.doc.outline[ITEMS[s.index].stepIndex], s.field) }
+        rerender()
+        if (LIVE && s.choice === 'change') document.getElementById('typed').focus()
+      }
     })
-    document.getElementById('typed').oninput = (e) => {
+    const typed = document.getElementById('typed')
+    if (LIVE && typed) {
+      const step = s.doc.outline[ITEMS[s.index].stepIndex]
+      typed.oninput = () => {
+        s.typed = typed.value
+        if (s.mismatch) { s.mismatch = null; document.getElementById('confirmBox')?.remove() } // 값을 바꾸면 다시 확인한다
+        document.getElementById('change').innerHTML = changePreview(step, s.field, s.typed.trim())
+        document.getElementById('next').disabled = !canChange(step, s)
+      }
+      document.getElementById('field').onchange = (e) => { s.field = e.target.value; s.typed = fieldValue(step, s.field); s.mismatch = null; rerender(); document.getElementById('field').focus() }
+    } else if (typed) typed.oninput = (e) => {
       s.choice = e.target.value || null
-      if (s.mismatch) { s.mismatch = null; document.getElementById('confirmBox')?.remove() } // 값을 바꾸면 다시 확인한다
       document.getElementById('next').disabled = s.choice === null
       document.querySelectorAll('.choice').forEach((c) => c.classList.remove('sel'))
     }
@@ -299,19 +474,30 @@ Pages['/review'] = {
       // 고른 값을 단계에 넣고, 이 확인 문구를 지운 뒤 저장
       const item = ITEMS[s.index]
       const steps = s.doc.outline.map((st) => ({ ...st, issues: [...st.issues] }))
-      const step = steps[item.stepIndex]
-      item.apply(step, s.choice)
+      let step = steps[item.stepIndex]
+      if (s.choice === 'change') step = steps[item.stepIndex] = changeField(step, s.field, s.typed.trim())
+      else {
+        const [, , apply, reason] = item.candidates[Number(s.choice)]
+        if (apply) apply(step)
+        if (reason) step.confirmed = { ...(step.confirmed || {}), [item.issue]: reason } // 누른 버튼이 곧 사유다
+      }
       step.issues = step.issues.filter((t) => t !== item.issue)
       if (step.holds && step.holds[item.issue] !== undefined) { step.holds = { ...step.holds }; delete step.holds[item.issue] }
       saveValue(steps, item)
     }
     async function saveValue(steps, item) {
+      const short = (text) => (text.length > 40 ? `${text.slice(0, 40)}…` : text) || '(비어 있음)'
+      const no = `${item.stepIndex + 1}단계`
+      const saved = s.choice === 'change' ? `${no} ${fieldName(s.field)} 칸을 바꿨어요: ${short(fieldValue(s.doc.outline[item.stepIndex], s.field))} → ${short(s.typed.trim())}` : `${no}를 확인했어요.`
+      s.saved = ''
       s.busy = true; s.error = ''; s.approveError = ''; rerender()
       try {
         s.doc = await Api.review(s.doc.id, steps, s.doc.revision)
         // 서버가 다시 계산해 같은 문구를 붙이면 그대로 남는다 → 안내
         const back = s.doc.outline[item.stepIndex]?.issues.includes(item.issue)
-        Object.assign(s, { done: [], choice: null, index: 0, busy: false, mismatch: null,
+        // 확인한 항목은 목록에서 빠지므로 같은 자리가 다음 항목이다. 보류한 것은 건너뛴다
+        const open = reviewItems().map((r, i) => (r.held ? -1 : i)).filter((i) => i >= 0)
+        Object.assign(s, { done: [], choice: null, index: open.find((i) => i >= s.index) ?? open[0] ?? 0, busy: false, mismatch: null, saved: back ? '' : saved,
           error: back ? '서버 점검에서 같은 문제가 다시 나왔어요. 원문과 맞는 값인지 다시 확인해 주세요.' : '' })
       } catch (err) {
         s.busy = false
@@ -320,6 +506,7 @@ Pages['/review'] = {
       }
       rerender()
       if (s.mismatch) document.getElementById('confirmTitle')?.focus()
+      else if (s.saved) showItem()
     }
     if (s.mismatch?.item) bindConfirm(s.mismatch.list, s.mismatch.steps,
       (steps) => saveValue(steps, s.mismatch.item), () => { s.mismatch = null; rerender() })
@@ -372,20 +559,24 @@ function bindApprove() {
   if (!btn) return
   const s = reviewState
   // 보류한 단계가 있으면 빼고 승인한다
+  // 저장하는 사이에 다른 화면으로 갔으면 그 화면을 다시 그리거나 옮기지 않는다. 적던 글이 사라진다
+  const here = () => location.hash === '#/review' && reviewState === s
+  const redraw = () => { if (here()) render() }
   const approve = async (steps) => {
     s.busy = true; s.error = ''; s.approveError = ''; s.mismatch = null; render()
     try {
       if (s.doc.status !== 'approved' || steps !== s.doc.outline) s.doc = await Api.review(s.doc.id, steps, s.doc.revision, true, heldSteps(steps).length > 0)
       s.busy = false
-      if (!s.doc.can_make) { render(); window.scrollTo(0, 0); return }
+      if (!s.doc.can_make) { redraw(); if (here()) window.scrollTo(0, 0); return }
       await Api.generate(s.doc.id)
-      previewState = freshPreview()
+      if (reviewState === s) previewState = freshPreview()
+      if (!here()) return
       go('/preview')
     } catch (err) {
       s.busy = false
       s.mismatch = isMismatch(err) ? { list: err.mismatches, steps } : null
       s.approveError = s.mismatch ? '' : friendlyError(err.message)
-      render()
+      redraw()
       if (s.mismatch) document.getElementById('confirmTitle')?.focus()
     }
   }

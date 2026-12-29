@@ -59,7 +59,25 @@ const BRAND_LOGO = '<span class="brand-logo" role="img" aria-label="WI-Sync"></s
 // 역할은 둘. 관리자(admin): 매뉴얼 변환·게시·직원 관리, 작업자(worker): 학습만
 // 지금 서버의 educator·learner는 작업자로 본다.
 const isAdmin = () => Store.company?.role === 'admin'
-const homePath = () => (isAdmin() ? '/home' : '/learn/video')
+// 관리자가 "직원 화면 보기"를 누르면 직원에게 보이는 메뉴로 바뀐다. 보이는 화면만 바뀌고 권한은 그대로다.
+// 누를 때 보던 관리 화면을 이 탭에 적어 두었다가 돌아갈 때 연다
+const STAFF_VIEW = 'staff-view'
+const inStaffView = () => isAdmin() && Boolean(sessionStorage.getItem(STAFF_VIEW))
+const showsAdmin = () => isAdmin() && !inStaffView()
+const homePath = () => (showsAdmin() ? '/home' : '/learn/video')
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-view]') || e.detail > 1) return // 두 번 눌러도 제자리로 돌아오지 않는다
+  const change = () => {
+    const back = sessionStorage.getItem(STAFF_VIEW)
+    if (back) sessionStorage.removeItem(STAFF_VIEW)
+    else sessionStorage.setItem(STAFF_VIEW, /^#\/(learn|me)/.test(location.hash) ? '/home' : location.hash.slice(1))
+    const path = back || homePath()
+    if (location.hash === '#' + path) render()
+    else go(path)
+  }
+  if (unsaved) askUnsaved(change)
+  else change()
+})
 
 // 로그인 후 머리글
 function header() {
@@ -72,12 +90,13 @@ function header() {
       <a href="#${homePath()}" class="logo">${BRAND_LOGO}</a>
       ${c.name ? `<span class="role">${esc(c.name)}</span>` : ''}
       <nav class="menu">
-        ${isAdmin() ? `<a href="#/home" class="${on('/home') || on('/upload') || on('/review') || on('/preview') || on('/publish') || on('/download') || on('/edit')}">매뉴얼 변환</a>` : ''}
-        ${isAdmin() ? `<a href="#/ask" class="${on('/ask')}" title="AI 매뉴얼 도우미"><span>AI <span class="wide-only">매뉴얼 </span>도우미</span></a>` : ''}
+        ${showsAdmin() ? `<a href="#/home" class="${on('/home') || on('/upload') || on('/review') || on('/preview') || on('/publish') || on('/download') || on('/edit')}">매뉴얼 변환</a>` : ''}
+        ${showsAdmin() ? `<a href="#/ask" class="${on('/ask')}" title="AI 매뉴얼 도우미"><span>AI <span class="wide-only">매뉴얼 </span>도우미</span></a>` : ''}
         ${group('learnMenu', '학습', '/learn', [['/learn/video', '영상'], ['/learn/quiz', '퀴즈']])}
-        ${isAdmin() ? `<a href="#/results" class="${on('/results')}">학습 결과</a>
+        ${showsAdmin() ? `<a href="#/results" class="${on('/results')}">학습 결과</a>
         ${group('adminMenu', '관리', '/admin', [['/admin/members', '직원 관리'], ['/admin/server', '서버 상태']])}` : ''}</nav>
       <div class="spacer"></div>
+      ${isAdmin() ? `<button type="button" class="view-switch" data-view>${inStaffView() ? '관리 화면으로' : '직원 화면 보기'}</button>` : ''}
       <a href="#/me" class="me" id="meLink" title="내 정보">${esc(c.manager || '')} 님</a>
       <a href="#/login" class="logout" id="logout">로그아웃</a>
       ${themeToggle()}

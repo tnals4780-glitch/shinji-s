@@ -36,6 +36,7 @@ DECLARE
     missing bigint;
 BEGIN
     IF to_regclass('wisync_server.video_views') IS NOT NULL AND to_regclass('wisync.video_watches') IS NOT NULL THEN
+        LOCK TABLE wisync_server.video_views IN ACCESS EXCLUSIVE MODE;  -- 옮기는 사이에 예전 서버가 새로 적으면 함께 지워진다
         SELECT count(*) INTO missing FROM wisync_server.video_views v
         WHERE NOT EXISTS (SELECT 1 FROM wisync.contents c JOIN wisync.content_videos cv ON cv.content_id = c.content_id
                           WHERE c.generation_id = v.generation_id AND c.content_kind = 'video');
@@ -100,5 +101,7 @@ CREATE TABLE IF NOT EXISTS wisync_server.step_embeddings (
 );
 
 GRANT USAGE ON SCHEMA wisync_server TO wisync_app_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA wisync_server TO wisync_app_runtime;
+-- 서버는 이 표들의 줄을 직접 지우지 않는다. 자료를 지우면 외래 키(ON DELETE CASCADE)로 함께 지워진다. 예전에 준 DELETE는 거둔다
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA wisync_server TO wisync_app_runtime;
+REVOKE DELETE ON ALL TABLES IN SCHEMA wisync_server FROM wisync_app_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA wisync_server TO wisync_app_runtime;
