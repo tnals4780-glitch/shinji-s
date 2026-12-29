@@ -205,7 +205,7 @@ if (LIVE) {
         // 화면을 열 때마다 새로 불러온다
         try {
           const [list, more] = await Promise.all([Api.results(), Api.learners()])
-          Object.assign(live, { rows: merge(list, more), courses: more.courses, error: '', copied: false })
+          Object.assign(live, { rows: merge(list.filter((r) => r.kind === 'quiz'), more), courses: more.courses, error: '', copied: false })
           // 고른 매뉴얼이나 부서가 없어졌으면 모두로 되돌린다
           for (const name of ['manual', 'team']) if (!live.rows.some((r) => r[name] === live[name])) live[name] = 'all'
         } catch (err) { live.rows = null; live.error = err.message }
