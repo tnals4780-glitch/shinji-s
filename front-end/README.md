@@ -64,7 +64,7 @@
 
 계정, 직원, 매뉴얼, 점수는 PostgreSQL에 저장합니다. 표는 `database` 폴더의 구조(`wisync`)를 그대로 쓰고, 거기에 아직 자리가 없는 값(읽은 원문, 예시인지, 지운 때와 사람, 새 자료로 바뀌었는지)만 `back-end/tables.sql`의 `wisync_server`에 둡니다. PDF와 영상은 자료 폴더의 `files`에 있습니다. 자료 폴더 위치는 서버를 켤 때 창에 나옵니다.
 
-**내 PC에서 켜기.** [PostgreSQL 17 윈도우용 zip](https://www.enterprisedb.com/download-postgresql-binaries)을 받아 안에 있는 `pgsql` 폴더를 자료 폴더의 `postgres`로 옮기고 서버를 켭니다. 데이터베이스는 서버가 처음 켜질 때 만들고, 서버와 함께 켜고 끕니다. 다른 PC에서는 접속할 수 없습니다.
+**내 PC에서 켜기.** [PostgreSQL 16 이상(시험은 17과 19) 윈도우용 zip](https://www.enterprisedb.com/download-postgresql-binaries)을 받아 안에 있는 `pgsql` 폴더를 자료 폴더의 `postgres`로 옮기고 서버를 켭니다. 데이터베이스는 서버가 처음 켜질 때 만들고, 서버와 함께 켜고 끕니다. 다른 PC에서는 접속할 수 없습니다.
 
 **회사의 PostgreSQL 쓰기.** `database/docs/manual`의 2.2절대로 역할과 데이터베이스를 만든 뒤 아래 권한을 한 줄 더 줍니다. 서버가 직원 명단을 다룰 때만 골라 쓰는 권한입니다. 그다음 `back-end/.env.example`을 자료 폴더에 `.env`로 복사해 `DATABASE_URL`을 적습니다. 개발·시험용이면 `WISYNC_MIGRATION_DATABASE_URL`도 적어 표를 저절로 맞추게 하고, 운영용이면 비워 두고 아래 "운영 데이터베이스에 반영하기"를 따릅니다.
 

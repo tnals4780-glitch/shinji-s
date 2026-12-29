@@ -222,11 +222,14 @@ def start():
 
 
 # ---- 보기 ----
+GONE = '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.'
+
+
 def get_course(key, user):
     """직원은 게시한 자료만 볼 수 있다."""
     row = store.one(ROW + ' WHERE g.generation_id=%s', (key,))
     if not row or (user['role'] != 'admin' and row['status'] != 'published'):
-        raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
+        raise HTTPException(404, GONE)
     return row
 
 
@@ -294,9 +297,12 @@ def course_video(key: Key, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, '영상 파일이 없어요. 다시 만들어 주세요.')
     if user['role'] != 'admin':  # 처음 연 때를 적어 둔다
-        store.execute('''INSERT INTO wisync.video_watches(account_id, content_id)
-                         SELECT %s, content_id FROM wisync.contents WHERE generation_id=%s AND content_kind='video'
-                         ON CONFLICT DO NOTHING''', (user['id'], key))
+        try:
+            store.execute('''INSERT INTO wisync.video_watches(account_id, content_id)
+                             SELECT %s, content_id FROM wisync.contents WHERE generation_id=%s AND content_kind='video'
+                             ON CONFLICT DO NOTHING''', (user['id'], key))
+        except psycopg.errors.ForeignKeyViolation:  # 여는 순간에 자료가 지워졌다
+            raise HTTPException(404, GONE) from None
     return FileResponse(path, media_type='video/mp4')
 
 
@@ -523,12 +529,15 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
             saved = form.tries + 1 == sent and [one['answer'] for one in last['details']] == [one['answer'] for one in details]
             if not saved:
                 return JSONResponse({'detail': '이미 낸 퀴즈예요. 퀴즈 목록에서 다시 열어 주세요.', 'code': 'already_sent'}, status_code=409)
-        result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
-                               SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
-                               WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
-                            (user['id'], score, len(details), store.as_json(details), key)).fetchone()
+        try:
+            result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
+                                   SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
+                                   WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
+                                (user['id'], score, len(details), store.as_json(details), key)).fetchone()
+        except psycopg.errors.ForeignKeyViolation:  # 내는 순간에 자료가 지워졌다
+            result = None
         if not result:  # 푸는 사이에 관리자가 지웠다
-            raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
+            raise HTTPException(404, GONE)
     if score < len(details):
         details = without_answers(details)
     return {'score': score, 'total': len(details), 'details': details}
