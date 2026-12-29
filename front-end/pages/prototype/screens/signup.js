@@ -46,6 +46,7 @@ Pages['/signup'] = {
             <label>비밀번호<input id="pw" type="password" placeholder="12자 이상, 영문+숫자" autocomplete="new-password" /></label>
             <label>비밀번호 확인<input id="pw2" type="password" placeholder="한 번 더" autocomplete="new-password" /></label>
           </div>
+          ${showPassword()}
           <div class="agree">
             <label class="check all"><input type="checkbox" id="agreeAll" /> 전체 동의</label>
             <div class="check-row"><label class="check"><input type="checkbox" class="ag" /> 서비스 이용약관 동의 (필수)</label><button type="button" class="link small" data-legal="terms">이용약관 보기</button></div>

@@ -18,7 +18,7 @@ function previewData() {
   return {
     scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail, caution: sceneCaution(st), start: st.start, end: st.end })),
     games: b.cards && b.cards.length ? [{ title: '작업 순서 맞추기', bars: (b.order || []).map((id) => byId[id]?.title || id) }] : [],
-    quiz: (b.quiz || []).map((q) => ({ q: q.prompt, a: q.choices[q.correct], step: `${q.step}단계` })),
+    quiz: (b.quiz || []).map((q) => ({ q: q.prompt, opts: q.choices, a: q.choices[q.correct], step: `${q.step}단계` })),
     video: b.items?.video?.status === 'ready' ? Api.videoUrl(c.id) : null,
     items: b.items || null,
   }
@@ -99,7 +99,7 @@ Pages['/preview'] = {
       body = `
         <div class="card">
           ${itemNote('quiz')}
-          ${QUIZ.map((q, i) => `<div class="preview-q"><strong>${i + 1}. ${esc(q.q)}</strong><div class="small">정답: ${esc(q.a)} · 근거: ${esc(q.step)}</div></div>`).join('')}
+          ${QUIZ.map((q, i) => `<div class="preview-q"><strong>${i + 1}. ${esc(q.q)}</strong><ul class="preview-choices">${q.opts.map((one) => `<li${one === q.a ? ' class="right"' : ''}>${esc(one)}${one === q.a ? ' <b>✓ 정답</b>' : ''}</li>`).join('')}</ul><div class="small">근거: ${esc(q.step)}</div></div>`).join('')}
         </div>`
     }
 

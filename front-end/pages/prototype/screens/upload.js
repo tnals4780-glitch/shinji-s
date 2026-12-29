@@ -10,9 +10,10 @@ Pages['/upload'] = {
         ${steps(0)}
         <h1>매뉴얼 업로드</h1>
         <p class="sub">PDF를 올리고 이름·판·개정일만 입력하면 내용 정리가 시작돼요.</p>
+        <div id="aiNote"></div>
         <div class="two-col">
           <label class="drop" id="drop">
-            <input type="file" id="file" accept="application/pdf" hidden />
+            <input type="file" id="file" accept="application/pdf" class="hidden-file" aria-label="PDF 고르기" />
             <span id="dropText">PDF를 끌어 놓거나 눌러서 고르세요<br />
               <span class="muted small">텍스트형 PDF · 50MB·500쪽 이하</span></span>
           </label>
@@ -23,6 +24,7 @@ Pages['/upload'] = {
             <div class="notice orange small" id="sameRev" role="status" hidden>같은 판의 매뉴얼이 있어요 (<span id="sameInfo">확인할 항목 5개</span>). <a href="#/review" class="link" id="sameGo">이어서 하기</a> · <button class="link" id="newAnyway">그래도 새로 올리기</button></div>
             <div class="error" id="error"></div>
             <button class="btn primary big" id="submit" disabled>업로드하고 정리 시작</button>
+            <p class="muted small" id="needHint" role="status"></p>
             <p class="muted small" id="afterHint">판은 학습 화면에 이름과 함께 나와서 구판과 구별돼요.</p>
             <div id="progress" hidden>
               <div class="bar"><div id="bar" data-w="0%"></div></div>
@@ -74,7 +76,10 @@ ${`
       const same = hasSame()
       const pass = anyway === editionKey()
       $('sameRev').hidden = !same || pass
-      $('submit').disabled = !(fileName && $('name').value && $('rev').value && $('date').value) || (same && !pass)
+      const need = [[fileName, 'PDF'], [$('name').value.trim(), '매뉴얼 이름'], [$('rev').value.trim(), '판'], [$('date').value, '개정일']].filter(([value]) => !value).map(([, label]) => label)
+      $('submit').disabled = need.length > 0 || (same && !pass)
+      const text = need.length ? `아직 넣지 않은 것: ${need.join(', ')}` : ''
+      if ($('needHint').textContent !== text) $('needHint').textContent = text
       if (LIVE && found.key !== editionKey()) {
         clearTimeout(sameTimer)
         sameTimer = setTimeout(() => { if ($('sameRev')) findSame().catch(() => {}) }, 400)
@@ -107,6 +112,11 @@ ${`
       check()
     }
     if (uploadDraft.file) pickFile(uploadDraft.file)
+    check()
+    // AI가 꺼져 있으면 올리기 전에 알린다
+    if (LIVE) Api.llm().then(({ problem }) => {
+      if (problem && $('aiNote')) $('aiNote').innerHTML = '<div class="notice orange small" role="status"><strong>지금은 AI를 쓸 수 없어요.</strong> 올린 PDF는 저장되지만 내용 정리는 되지 않아요. AI를 켠 뒤 매뉴얼 변환에서 "다시 시도"를 누르면 이어서 정리해요.</div>'
+    }, () => {})
     $('file').onchange = (e) => pickFile(e.target.files[0])
     $('drop').ondragover = (e) => e.preventDefault()
     $('drop').ondrop = (e) => { e.preventDefault(); pickFile(e.dataTransfer.files[0]) }
@@ -177,7 +187,7 @@ ${`
           return go('/home')
         }
         openJob(m)
-        if (m.status === 'unreadable') throw new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.')
+        if (m.status === 'unreadable') throw Object.assign(new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.'), { kept: true })
         setTimeout(() => { if (onPage()) go('/review') }, 300)
       } catch (err) {
         const failed = sending // 보내다가 실패했다
@@ -188,6 +198,7 @@ ${`
           return
         }
         $('error').textContent = err.message
+        if (err.kept) $('error').insertAdjacentHTML('beforeend', '<br>올린 PDF는 저장해 두었어요. <a class="link" href="#/home">매뉴얼 변환</a>에서 "다시 시도"를 누르면 다시 올리지 않아도 돼요.')
         $('progress').hidden = true
         $('submit').hidden = false
         found = { key: null, rows: [] }

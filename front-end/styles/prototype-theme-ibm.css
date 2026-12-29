@@ -405,6 +405,19 @@ h2.q:focus { outline: 0; }
 .adm-chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .adm-chips [aria-pressed="true"] { background: var(--primary); color: #fff; }
 @media (max-width: 1199px) { .admin .table-wrap td { align-items: center; } }
+.admin .more { display: none; }
+/* 휴대폰: 이름, 번호, 상태만 보이고 "펼치기"를 누르면 나머지가 나온다 */
+@media (max-width: 767px) {
+  .admin .more { display: inline-flex; align-items: center; min-height: 44px; margin-left: 12px; }
+  #memberTable tr:not(.open):has(.more) { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+  #memberTable tr:not(.open):has(.more) td { display: none; min-height: 0; }
+  #memberTable tr:not(.open):has(.more) td::before { content: none; }
+  #memberTable tr:not(.open) td:is([data-l="이름"], [data-l="사원 번호"], [data-l="상태"]) { display: flex; }
+  #memberTable tr:not(.open) td[data-l="이름"] { order: 1; }
+  #memberTable tr:not(.open) td[data-l="상태"] { order: 2; grid-row: span 2; }
+  #memberTable tr:not(.open) td[data-l="사원 번호"] { order: 3; }
+  #memberTable tr.open td[data-l="상태"] .badge { margin-left: auto; }
+}
 .adm-act { display: inline-flex; flex-wrap: wrap; gap: 8px 16px; }
 .adm-act .link { white-space: nowrap; }
 .adm-new { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -519,7 +532,17 @@ h2.q:focus { outline: 0; }
 video.video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; }
 .scenes button { min-width: 0; padding: 0; cursor: pointer; }
 .scenes:has(button:nth-child(30)) { gap: 1px; }
-.worker video#player { display: block; width: 100%; height: auto; max-height: calc(100vh - 290px); aspect-ratio: 16 / 9; background: #000; margin-bottom: 16px; }
+.worker video#player { display: block; width: 100%; height: auto; max-height: calc(100vh - 290px); aspect-ratio: 16 / 9; background: #000; }
+.player-box { position: relative; margin-bottom: 16px; }
+.player-end:not([hidden]) { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(22, 22, 22, .85); color: #fff; }
+.player-end .btn:not(.primary) { background: transparent; border-color: #fff; color: #fff; }
+.player-end .btn:not(.primary):hover { background: #393939; }
+.preview-choices { margin: 8px 0; padding-left: 20px; line-height: 1.7; }
+.preview-choices .right { font-weight: 600; }
+.show-password { min-height: 32px; margin: 0; }
+.drop { position: relative; }
+#needHint:empty { display: none; }
+.drop:has(.hidden-file:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
 @media (max-width: 767px) { .quiz .row-between > strong, .quiz .dots .small { white-space: nowrap; } .quiz .dots { gap: 4px; min-width: 0; } .quiz .dots button { flex: 1 1 0; min-width: 0; width: auto; max-width: 24px; padding: 0; } }
 
 /* AI 매뉴얼 도우미 */

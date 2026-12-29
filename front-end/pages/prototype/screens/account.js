@@ -71,6 +71,7 @@ Pages['/me'] = {
             <label>새 비밀번호<input id="pw1" type="password" placeholder="12자 이상, 영문+숫자" autocomplete="new-password" /></label>
             <label>새 비밀번호 확인<input id="pw2" type="password" placeholder="한 번 더" autocomplete="new-password" /></label>
           </div>
+          ${showPassword()}
           <p class="muted small">바꾸면 다른 기기의 로그인은 모두 끝나요.</p>
           <div class="error" id="error" role="alert"></div>
           <button class="btn primary" id="pwSave">비밀번호 바꾸기</button>
