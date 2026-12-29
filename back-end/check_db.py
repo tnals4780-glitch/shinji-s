@@ -28,6 +28,8 @@ NEEDED = [
     ('wisync_server', 'manual_work', 'deleted_at', 'tables.sql'),
     ('wisync_server', 'manual_work', 'deleted_by', 'tables.sql'),
     ('wisync_server', 'generation_work', 'replaced', 'tables.sql'),
+    ('wisync', 'video_watches', 'position_seconds', '008'),
+    ('wisync', 'video_watches', 'seen_seconds', '008'),
     ('wisync', 'video_watches', 'watched_at', '008'),
     ('wisync', 'video_scenes', 'caution', '011'),
     ('wisync_server', 'step_embeddings', 'embedding', 'tables.sql'),
@@ -37,6 +39,9 @@ READ_ADD = ('SELECT', 'INSERT')
 USES = {
     ('wisync', 'manuals'): (READ_ADD, ('outline', 'status', 'error_message', 'revision')),
     ('wisync', 'generations'): ((*READ_ADD, 'DELETE'), ('status', 'finished_at', 'error_message', 'published_at')),
+    # 예전 자료를 치우기 전에 줄을 잠근다(courses.py의 clean_old). FOR UPDATE에는 UPDATE 권한이 있어야 한다
+    ('wisync', 'contents'): ((*READ_ADD, 'UPDATE'), ()),
+    ('wisync', 'content_videos'): ((*READ_ADD, 'UPDATE'), ()),
     ('wisync', 'video_scenes'): (READ_ADD, ()),
     ('wisync', 'content_results'): (READ_ADD, ()),
     ('wisync', 'approved_outlines'): (READ_ADD, ()),

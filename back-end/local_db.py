@@ -22,7 +22,7 @@ LOG = DATA / 'postgres.log'  # 켜고 끈 기록
 SERVER_LOG = DATA / 'postgres-server.log'  # 데이터베이스가 직접 쓰는 기록. 켜져 있는 동안 다른 프로그램은 쓸 수 없다
 MISSING = f'''PostgreSQL이 없어요. 둘 중 하나를 해 주세요.
 1. 회사의 PostgreSQL을 쓰려면 {DATA / '.env'}에 DATABASE_URL을 적어 주세요.
-2. 이 PC에서만 쓰려면 PostgreSQL 17 윈도우용 zip을 받아, 그 안의 pgsql 폴더를 {DATA / 'postgres'}로 옮겨 주세요.
+2. 이 PC에서만 쓰려면 PostgreSQL 16 이상(시험은 17과 19) 윈도우용 zip을 받아, 그 안의 pgsql 폴더를 {DATA / 'postgres'}로 옮겨 주세요.
    받는 곳: https://www.enterprisedb.com/download-postgresql-binaries'''
 
 
