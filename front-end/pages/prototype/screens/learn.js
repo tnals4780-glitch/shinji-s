@@ -29,7 +29,7 @@ const learnRows = (rows, kind) => rows.length
   ? `<ul class="job-list">${rows.map((r, i) => {
     const { badge, note, open } = learnStateOf(r, kind)
     return `
-    <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${note ? ' · ' + note : ''}</div></div>
+    <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${r.published ? ` · ${ymd(r.published)} 게시` : ''}${r.seconds ? ` · ${clock(r.seconds)}` : ''}${note ? ' · ' + note : ''}</div></div>
       ${badge ? `<span class="badge green">${badge}</span>` : ''}
       <button class="btn" type="button" data-open="${i}" aria-label="${esc(r.name)} ${open}">${open}</button></li>`
   }).join('')}</ul>`
@@ -64,11 +64,13 @@ const learnList = (kind) => ({
     let rows = LIVE ? [] : samplePublished()
     if (LIVE) {
       try {
-        rows = (await Api.courses()).filter((c) => c.status === 'published').map((c) => ({ id: c.id, name: c.process, rev: c.version, watched: isAdmin() || c.watched, quiz: c.quiz }))
+        rows = (await Api.courses()).filter((c) => c.status === 'published').map((c) => ({ id: c.id, name: c.process, rev: c.version, watched: isAdmin() || c.watched, quiz: c.quiz, published: c.published, seconds: kind === 'video' ? c.seconds : 0 }))
       } catch (err) { box.innerHTML = ''; error.textContent = err.message; return }
     }
     let picked = null
+    let shown = []
     const show = (found) => {
+      shown = found
       box.innerHTML = found.length || !rows.length ? learnRows(found, kind) : '<p class="muted" role="status">찾는 영상이 없어요. 제목의 다른 낱말로 찾아 보세요.</p>'
       box.querySelectorAll('[data-open]').forEach((b) => (b.onclick = async () => {
         b.disabled = true
@@ -86,12 +88,16 @@ const learnList = (kind) => ({
       input.value = learnState.q // 영상을 보고 돌아오면 찾던 목록을 그대로 보여 준다
       learnState.q = ''
       if (input.value) show(findRows(rows, input.value))
+      // 보이는 목록이 그대로면 다시 그리지 않는다. 한글을 치던 중에 버튼을 누르면 글자가 끝나면서 다시 그려져 그 클릭이 사라진다
+      const search = (found) => { if (found.length !== shown.length || found.some((r, i) => r !== shown[i])) show(found) }
       input.oninput = (e) => {
+        picked = null // 다시 찾기 시작했으니 앞서 고른 자료가 늦게 와도 열지 않는다
+        learnState.q = ''
         const found = findRows(rows, input.value)
         // 한글은 치는 중에 "붓"(부스)처럼 덜 된 글자가 된다. 그때 못 찾으면 마지막 글자를 빼고 찾는다
-        show(found.length || !e.isComposing ? found : findRows(rows, input.value.slice(0, -1)))
+        search(found.length || !e.isComposing ? found : findRows(rows, input.value.slice(0, -1)))
       }
-      input.addEventListener('compositionend', () => show(findRows(rows, input.value)))
+      input.addEventListener('compositionend', () => search(findRows(rows, input.value)))
     }
   },
 })

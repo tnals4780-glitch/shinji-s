@@ -25,7 +25,9 @@ ROW = '''SELECT g.generation_id::text AS id, g.manual_id::text AS manual, g.manu
                 CASE WHEN g.status IN ('waiting', 'generating') THEN 'generating' WHEN g.status = 'failed' THEN 'failed'
                      WHEN g.published_at IS NOT NULL THEN 'published' WHEN w.replaced THEN 'replaced' ELSE 'review' END AS status,
                 extract(epoch FROM g.created_at)::float8 AS created, extract(epoch FROM g.published_at)::float8 AS published,
-                m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date
+                m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date,
+                (SELECT v.duration_seconds::float8 FROM wisync.contents c JOIN wisync.content_videos v ON v.content_id = c.content_id
+                 WHERE c.generation_id = g.generation_id LIMIT 1) AS seconds
          FROM wisync.generations g JOIN wisync_server.generation_work w ON w.generation_id = g.generation_id
          JOIN wisync.manuals m ON m.manual_id = g.manual_id
          JOIN wisync_server.manual_work k ON k.manual_id = m.manual_id AND k.deleted_at IS NULL'''
@@ -222,11 +224,14 @@ def start():
 
 
 # ---- 보기 ----
+GONE = '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.'
+
+
 def get_course(key, user):
     """직원은 게시한 자료만 볼 수 있다."""
     row = store.one(ROW + ' WHERE g.generation_id=%s', (key,))
     if not row or (user['role'] != 'admin' and row['status'] != 'published'):
-        raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
+        raise HTTPException(404, GONE)
     return row
 
 
@@ -268,7 +273,7 @@ def courses(user=Depends(current_user)):
     rows = store.many(ROW + ' ORDER BY g.generation_id DESC')
     if user['role'] != 'admin':
         seen, quiz = watched_by(user), quiz_of(user)
-        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published')}, 'watched': int(row['id']) in seen,
+        return [{**{name: row[name] for name in ('id', 'process', 'version', 'status', 'published', 'seconds')}, 'watched': int(row['id']) in seen,
                  'quiz': {name: value for name, value in quiz.get(int(row['id']), {}).items() if name != 'last'} or None}
                 for row in rows if row['status'] == 'published']
     return [{**row, 'progress': progress.get(int(row['id']), '')} for row in rows]
@@ -294,9 +299,12 @@ def course_video(key: Key, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, '영상 파일이 없어요. 다시 만들어 주세요.')
     if user['role'] != 'admin':  # 처음 연 때를 적어 둔다
-        store.execute('''INSERT INTO wisync.video_watches(account_id, content_id)
-                         SELECT %s, content_id FROM wisync.contents WHERE generation_id=%s AND content_kind='video'
-                         ON CONFLICT DO NOTHING''', (user['id'], key))
+        try:
+            store.execute('''INSERT INTO wisync.video_watches(account_id, content_id)
+                             SELECT %s, content_id FROM wisync.contents WHERE generation_id=%s AND content_kind='video'
+                             ON CONFLICT DO NOTHING''', (user['id'], key))
+        except psycopg.errors.ForeignKeyViolation:  # 여는 순간에 자료가 지워졌다
+            raise HTTPException(404, GONE) from None
     return FileResponse(path, media_type='video/mp4')
 
 
@@ -523,15 +531,39 @@ def submit(key: Key, form: Answers, user=Depends(current_user)):
             saved = form.tries + 1 == sent and [one['answer'] for one in last['details']] == [one['answer'] for one in details]
             if not saved:
                 return JSONResponse({'detail': '이미 낸 퀴즈예요. 퀴즈 목록에서 다시 열어 주세요.', 'code': 'already_sent'}, status_code=409)
-        result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
-                               SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
-                               WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
-                            (user['id'], score, len(details), store.as_json(details), key)).fetchone()
+        try:
+            result = saved or db.execute('''INSERT INTO wisync.content_results(content_id, content_kind, account_id, score, total, details)
+                                   SELECT content_id, content_kind, %s, %s, %s, %s FROM wisync.contents
+                                   WHERE generation_id=%s AND content_kind='quiz' RETURNING content_result_id''',
+                                (user['id'], score, len(details), store.as_json(details), key)).fetchone()
+        except psycopg.errors.ForeignKeyViolation:  # 내는 순간에 자료가 지워졌다
+            result = None
         if not result:  # 푸는 사이에 관리자가 지웠다
-            raise HTTPException(404, '자료를 찾지 못했어요. 게시를 내렸거나 지운 자료일 수 있어요.')
+            raise HTTPException(404, GONE)
     if score < len(details):
         details = without_answers(details)
     return {'score': score, 'total': len(details), 'details': details}
+
+
+@router.get('/results/learners')
+def learners(admin=Depends(admin_user)):
+    """누가 아직 안 했는지 볼 때 쓴다. 직원과 부서, 지금 게시한 자료, 영상을 연 기록(watches: 사원 번호, 자료, 끝까지 봤는지)."""
+    with store.directory() as db:
+        people = db.execute('''SELECT e.employee_number AS number, e.name, d.name AS department,
+                                      CASE WHEN e.employment_status = 'terminated' THEN 'left' WHEN a.account_id IS NULL THEN 'none'
+                                           WHEN a.status = 'active' THEN 'on' ELSE 'off' END AS state
+                               FROM wisync.employees e JOIN wisync.departments d ON d.department_id = e.department_id
+                               LEFT JOIN wisync.user_accounts a ON a.employee_id = e.employee_id
+                               ORDER BY e.employee_number''').fetchall()
+    courses = store.many(f'{ROW} WHERE g.published_at IS NOT NULL ORDER BY g.published_at DESC')
+    watches = store.many('''SELECT e.employee_number AS number, c.generation_id::text AS course,
+                                   bool_or(w.watched_at IS NOT NULL) AS done
+                            FROM wisync.video_watches w JOIN wisync.contents c ON c.content_id = w.content_id
+                            JOIN wisync.generations g ON g.generation_id = c.generation_id AND g.published_at IS NOT NULL
+                            JOIN wisync.user_accounts a ON a.account_id = w.account_id
+                            JOIN wisync.employees e ON e.employee_id = a.employee_id
+                            GROUP BY e.employee_number, c.generation_id''')
+    return {'people': people, 'courses': [{key: one[key] for key in ('id', 'process', 'version')} for one in courses], 'watches': watches}
 
 
 @router.get('/results')

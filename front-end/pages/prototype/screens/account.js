@@ -25,7 +25,7 @@ Pages['/pwfind'] = {
 const SAMPLE_ME = { department: '생산1팀', joined: new Date('2026-12-21T10:00').getTime() / 1000, last: new Date('2026-12-23T08:55').getTime() / 1000, devices: 2 }
 const SAMPLE_SCORES = [{ process: '판넬 조립 작업지침서', version: 'Rev.3', score: 5, total: 5, created: new Date('2026-12-22T17:40').getTime() / 1000 },
   { process: '판넬 조립 작업지침서', version: 'Rev.3', score: 3, total: 5, created: new Date('2026-12-22T17:31').getTime() / 1000 }]
-const meState = { more: null, scores: null, note: '', error: '', showAll: false }
+const meState = { more: null, scores: null, note: '', showAll: false }
 
 function meInfo() {
   const c = Store.company, m = meState.more || {}
@@ -71,8 +71,9 @@ Pages['/me'] = {
             <label>새 비밀번호<input id="pw1" type="password" placeholder="12자 이상, 영문+숫자" autocomplete="new-password" /></label>
             <label>새 비밀번호 확인<input id="pw2" type="password" placeholder="한 번 더" autocomplete="new-password" /></label>
           </div>
+          ${showPassword()}
           <p class="muted small">바꾸면 다른 기기의 로그인은 모두 끝나요.</p>
-          <div class="error" id="error" role="alert">${esc(s.error)}</div>
+          <div class="error" id="error" role="alert"></div>
           <button class="btn primary" id="pwSave">비밀번호 바꾸기</button>
         </form>
         <section class="card form" id="devices"><h2>로그인한 기기</h2><div id="deviceList">${meDevices()}</div></section>
@@ -82,7 +83,7 @@ Pages['/me'] = {
     bindLogout()
     const s = meState, $ = (id) => document.getElementById(id)
     // 안내는 한 번만 보여 주고, 다른 화면에 다녀오면 사라진다
-    Object.assign(s, { more: null, scores: null, note: '', error: '', showAll: false })
+    Object.assign(s, { more: null, scores: null, note: '', showAll: false })
     // 불러온 칸만 바꾼다. 그사이 적던 비밀번호가 지워지지 않게 한다
     const fill = () => {
       if (!$('pwCard')) return
@@ -100,16 +101,34 @@ Pages['/me'] = {
         fill()
       }
     }
+    // 화면을 다시 그리지 않고 틀린 칸 바로 아래에 알린다. 적어 둔 비밀번호와 보던 자리가 그대로 남는다
+    const wrong = (id, text) => {
+      const box = $('error'), input = $(id)
+      box.textContent = text
+      ;(input.closest('.two') || input.closest('label')).after(box)
+      input.setAttribute('aria-invalid', 'true')
+      input.focus()
+      box.scrollIntoView({ block: 'nearest' })
+    }
     $('pwCard').onsubmit = async (e) => {
       e.preventDefault()
-      if (!$('pw0').value) return ($('error').textContent = '지금 비밀번호를 넣어 주세요.')
+      $('error').textContent = ''
+      ;['pw0', 'pw1', 'pw2'].forEach((id) => $(id).removeAttribute('aria-invalid'))
+      if (!$('pw0').value) return wrong('pw0', '지금 비밀번호를 넣어 주세요.')
       const problem = passwordProblem($('pw1').value, $('pw2').value)
-      if (problem) return ($('error').textContent = problem)
+      if (problem) return wrong('pw1', problem)
       $('pwSave').disabled = true
       try {
         if (LIVE) await Api.changePassword($('pw0').value, $('pw1').value)
         s.note = '비밀번호를 바꿨어요. 다른 기기의 로그인은 모두 끝냈어요.'
-      } catch (err) { s.error = err.message }
+      } catch (err) {
+        if (!$('pwCard')) return
+        $('pwSave').disabled = false
+        if (err.status === 400) return wrong(/^지금 비밀번호/.test(err.message) ? 'pw0' : 'pw1', err.message)
+        $('pwSave').before($('error')) // 연결이 끊겼을 때처럼 틀린 칸이 없는 오류는 버튼 위에
+        $('error').textContent = err.message
+        return
+      }
       if (location.hash === '#/me') render()
     }
     try {

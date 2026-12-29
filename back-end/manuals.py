@@ -13,7 +13,7 @@ import llm
 import pdf
 import store
 from auth import Key, admin_user
-from values import flat
+from values import OPTIONAL, differences, flat, text_of, values
 
 MAX_BYTES = 50 * 1024 * 1024
 router = APIRouter(prefix='/manuals')
@@ -26,6 +26,23 @@ LIST = '''SELECT m.manual_id::text AS id, m.title AS process, m.version_label AS
 
 def issue_count(outline):
     return sum(issue not in step['holds'] for step in outline for issue in step['issues'])
+
+
+# 읽어 보고 맞으면 되는 확인. 목록으로 보고 한꺼번에 확인할 수 있다
+READ_ONLY = re.compile(r'^(?:작업 순서가 명확한지|단계 제목을 원문과 대조|단계 제목이 \d+자를 넘어)')
+
+# "60도", "간격 5", "φ6"처럼 단위를 못 읽는 수치와 재는 말. 놓치는 것보다 하나 더 보는 편이 안전하다
+MEASURED = re.compile(r'토크(?!\s*(?:렌치|게이지|드라이버))|온도|습도|압력|공압|전압|전류|간격|간극|두께|직경|지름|길이|깊이|높이|무게|하중|속도|주기'
+                      r'|\d\s*(?:도|[Tt]\b|%|분(?!류)|시간|초)|[φΦ⌀±]\s*\d')
+
+
+def together(step):
+    """한꺼번에 확인해도 되는 문구. 토크 같은 수치가 있거나 원문과 다른 곳이 있는 단계는 하나씩 봐야 해서 뺀다."""
+    issues = [issue for issue in step['issues'] if READ_ONLY.match(issue) and issue not in step['holds']]
+    text = f"{text_of(step)}\n{step['quote']}"
+    if not issues or MEASURED.search(text) or any(unit not in OPTIONAL for _, unit in values(text)):
+        return []
+    return [] if any(value not in step['confirmed'] for value, _ in differences(step)) else issues
 
 
 def summary(row, waiting):
@@ -61,7 +78,7 @@ def detail(key):
     outline = row['outline']
     sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
     return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [],
-            'outline': [{**step, 'id': number} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
+            'outline': [{**step, 'id': number, 'together': together(step)} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
             'analysis_available': row['status'] == 'approved'}
 
 

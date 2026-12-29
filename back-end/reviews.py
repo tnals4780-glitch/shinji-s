@@ -1,5 +1,6 @@
 """내용 확인: 고친 단계 저장, 승인, 확인 기록. 관리자만 쓴다. 화면은 review.js, edit.js."""
 import csv
+import difflib
 import io
 import json
 import re
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 import store
 from auth import Key, admin_user
 from llm import Step
-from manuals import detail, issue_count
+from manuals import detail, issue_count, together
 from values import differences, flat
 
 router = APIRouter(prefix='/manuals')
@@ -23,32 +24,50 @@ class Known(Step):
     id: int = 0  # 이 저장 번호에서 몇 번째 단계였는지. 새로 넣은 단계는 0이다
 
 
+class Removed(BaseModel):
+    id: int  # 이 저장 번호에서 몇 번째 단계였는지
+    reason: str = Field(max_length=500)
+
+
 class Review(BaseModel):
     steps: list[Known] = Field(max_length=5000)
     revision: int
     approve: bool = False
     without_held: bool = False
+    removed: list[Removed] = Field([], max_length=5000)  # 관리자가 지운 단계. 여기에 없는데 빠진 단계가 있으면 저장하지 않는다
+    together: bool = False  # 여러 단계를 목록으로 보고 한꺼번에 확인했다
 
 
 def is_held(step):
     return bool(step['holds'])
 
 
-def pair_steps(old, new):
-    """새 단계마다 고치기 전의 단계를 찾는다. 새로 넣은 단계는 None이다. 원문 근거나 위치를 고쳐도 같은 단계로 알아본다."""
-    left = dict(enumerate(old, 1))
-    pairs = [left.pop(step.pop('id'), None) for step in new]
+def pair_steps(old, new, removed=()):
+    """새 단계마다 고치기 전의 단계 번호를 찾는다. 새로 넣은 단계는 None이다. 원문 근거나 위치를 고쳐도 같은 단계로 알아본다."""
+    left = {number: step for number, step in enumerate(old, 1) if number not in removed}
+    pairs = []
+    for step in new:
+        number = step.pop('id')
+        pairs.append(number if left.pop(number, None) else None)
     for place, step in enumerate(new):  # id를 모르는 예전 화면에서 보낸 것은 원문이 같은 단계를 찾는다
         same = pairs[place] is None and next((number for number, one in left.items()
                                               if (one['locator'], one['quote']) == (step['locator'].strip(), step['quote'].strip())), None)
         if same:
-            pairs[place] = left.pop(same)
-    if any(one['issues'] or one['holds'] for one in left.values()):
-        raise HTTPException(409, '확인할 항목이 있는 단계를 찾지 못했어요. 화면을 새로 고친 뒤 다시 해 주세요.')
+            left.pop(same)
+            pairs[place] = same
+    if left:  # 지운다고 하지 않은 단계가 조용히 사라지지 않게 한다
+        raise HTTPException(409, f'{min(left)}단계를 찾지 못했어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     return pairs
 
 
-def check_steps(old, new, sections, every):
+def moved(pairs):
+    """다른 단계와 앞뒤가 바뀐 단계의 고치기 전 번호. 앞 단계를 지우거나 새로 넣어서 번호만 달라진 것은 뺀다."""
+    now = [number for number in pairs if number]
+    same = difflib.SequenceMatcher(None, sorted(now), now, autojunk=False).get_matching_blocks()
+    return set(now) - {now[place] for block in same for place in range(block.b, block.b + block.size)}
+
+
+def check_steps(old, new, sections, every, removed):
     """새 단계 목록을 확인하고 (정리한 목록, 원문과 다른 값, 기록할 일)을 돌려준다.
 
     원문과 다른 값은 고치거나 항목을 확인한 단계에서만 알리고, 승인할 때(every)는 보류해서 뺄 단계만 빼고 모두 알린다.
@@ -56,7 +75,21 @@ def check_steps(old, new, sections, every):
     """
     texts = {section['locator']: flat(section['text']) for section in sections}
     result, mismatches, log = [], [], []
-    for number, (before, step) in enumerate(zip(pair_steps(old, new), new), 1):
+    for number, reason in sorted(removed.items()):
+        if not 1 <= number <= len(old):
+            raise HTTPException(409, '지울 단계를 찾지 못했어요. 화면을 새로 고친 뒤 다시 해 주세요.')
+        if not reason:
+            raise HTTPException(400, f'{number}단계를 지우는 이유를 적어 주세요.')
+        gone = old[number - 1]
+        # 기록의 동작은 데이터베이스가 받는 낱말만 쓸 수 있어 '수정'으로 적는다. 지운 글은 여기에만 남으므로 모두 적는다
+        log.append(('수정', number, gone['title'], '단계 지우기', '\n'.join(f'{name}: {gone[key]}' for key, name in TEXTS.items() if gone[key]),
+                    '', reason, gone['locator']))
+    if not new:
+        raise HTTPException(400, '단계를 모두 지울 수는 없어요. 하나는 남겨 주세요.')
+    pairs = pair_steps(old, new, removed)
+    shuffled = moved(pairs)
+    for number, (was_number, step) in enumerate(zip(pairs, new), 1):
+        before = old[was_number - 1] if was_number else None
         step = {**step, **{key: step[key].strip() for key in TEXTS}}
         if not step['title'] or not step['quote']:
             raise HTTPException(400, f'{number}단계의 작업 제목과 원문 근거를 적어 주세요.')
@@ -90,6 +123,8 @@ def check_steps(old, new, sections, every):
 
         if not before:
             note('단계 추가', now=step['detail'] or step['caution'])
+        if was_number in shuffled:
+            note('수정', '단계 순서', f'{was_number}단계', f'{number}단계')
         for key in edits:
             note('수정', TEXTS[key], base[key], step[key])
         for issue in base['issues']:
@@ -102,8 +137,6 @@ def check_steps(old, new, sections, every):
             if base['confirmed'].get(value) != reason:
                 note('원문과 다른 값 확정', now=value, reason=reason)
         result.append(step)
-    if len(result) < len(old):
-        raise HTTPException(400, '단계 수가 줄었어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     return result, mismatches, log
 
 
@@ -119,8 +152,15 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
     stale = HTTPException(409, '다른 창에서 먼저 고쳤어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if row['revision'] != form.revision:
         raise stale
+    if form.together:
+        known = dict(enumerate(row['outline'], 1))
+        for step in form.steps:
+            base = known.get(step.id)
+            if base and not set(base['issues']) - set(step.issues) <= set(together(base)):
+                raise HTTPException(409, f'{step.id}단계는 수치가 있거나 원문과 다른 곳이 있어요. 하나씩 확인해 주세요.')
     outline, mismatches, log = check_steps(row['outline'], store.clean([step.model_dump() for step in form.steps]),
-                                           row['sections'], form.approve)
+                                           row['sections'], form.approve,
+                                           {one.id: store.clean(one.reason).strip() for one in form.removed})
     if mismatches:
         return JSONResponse({'detail': '사유가 필요한 항목이 있어요. 사유를 적고 확정해 주세요.', 'code': 'source_mismatch',
                              'mismatches': mismatches}, status_code=422)
