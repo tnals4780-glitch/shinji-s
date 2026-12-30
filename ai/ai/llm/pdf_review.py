@@ -41,7 +41,7 @@ PART_COLUMNS = ("품명", "부품", "부품명")
 BOLT = re.compile(r"볼트|나사|스크[류루]|(?<!서)비스|bolt|screw", re.I)
 FASTENER = re.compile(rf"체결|{BOLT.pattern}|너트|와셔|nut|washer", re.I)
 # M10, M10X30, M 10. "3 m 10개"의 m은 길이의 단위다
-SCREW_SIZE = re.compile(r"(?<![A-Za-z0-9])(?:M-?|(?<!\d\s)M\s+)(\d+(?:\.\d+)?)(?=\s*[x×*]\s*\d|(?![A-Za-z0-9]))", re.I)
+SCREW_SIZE = re.compile(r"(?<![A-Za-z0-9])(?:M-?|(?<!\d\s)M\s+)(\d+(?:\.\d+)?)(?=(?:LH|RH)?(?:\s*[x×*]\s*\d|(?![A-Za-z0-9])))", re.I)
 NOT_FASTENED = re.compile(r"작\s*업|비고|note|특이|주의|안전", re.I)  # 체결 자재가 아니라 하는 일이나 알릴 말을 적는 칸
 
 
