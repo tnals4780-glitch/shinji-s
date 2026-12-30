@@ -15,7 +15,7 @@ import llm
 import questions
 import store
 from auth import Key, admin_user, current_user
-from values import written_answers, wrong_answers
+from values import measures, written_answers, wrong_answers
 
 NUMERIC = re.compile(r'토크|규격|치수|길이|온도|압력|수치|단위|N·m|(?<![a-z])mm(?![a-z])|(?<![a-z])M\d', re.I)  # 화면의 NUMERIC_ITEM과 같다
 router = APIRouter()
@@ -74,6 +74,10 @@ def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_us
     return {'id': str(course)}
 
 
+def for_lesson(steps):
+    return [{**step, 'title': llm.lesson_title(step)} for step in steps]
+
+
 def approved_steps(course):
     outline = store.one('''SELECT s.outline FROM wisync.generations g JOIN wisync.approved_outlines s
                            ON s.manual_id = g.manual_id AND s.revision = g.manual_revision
@@ -86,7 +90,7 @@ def build(course):
     row = store.one('''SELECT m.manual_id, m.title, m.version_label, m.source_path, w.mode FROM wisync.generations g
                        JOIN wisync.manuals m ON m.manual_id = g.manual_id
                        JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id WHERE g.generation_id=%s''', (course,))
-    steps, _ = approved_steps(course)
+    steps = for_lesson(approved_steps(course)[0])
     path = store.new_path('videos', '.mp4')
     making = (store.FILES / path).with_name(f'making-{course}.mp4')
     try:
@@ -321,17 +325,20 @@ def run_checks(row):
     manual = store.one('SELECT status, revision FROM wisync.manuals WHERE manual_id=%s', (row['manual'],))
     steps, held = approved_steps(row['id'])
     open_issues = sum(issue not in step['holds'] for step in steps + held for issue in step['issues'])
-    numeric = [step for step in held if any(NUMERIC.search(f"{step['title']} {issue}") for issue in step['holds'])]
+    # 그림에서 읽은 단계는 문구가 아니라 단계의 글로 본다. 일반 문구로 저장된 예전 보류도 걸린다
+    numeric = [step for step in held if any(NUMERIC.search(f"{step['title']} {issue}") for issue in step['holds'])
+               or (step['locator'].endswith(llm.IMAGE_SUFFIX) and measures(step))]
     items = body.get('items', {})
     made = [items.get(kind, {}).get('status') == 'ready' for kind in ('video', 'quiz')] + [video_path(row['id']) is not None]
     scenes, questions = body.get('scenes', []), body.get('quiz', [])
-    # 011 전에 만든 장면은 주의사항이 빈 글이다. 비어 있으면 견주지 않는다
+    lesson = for_lesson(steps)
+    # 011 전에 만든 장면은 주의사항이 빈 글이다. 비어 있으면 견주지 않는다. 예전에 만든 장면의 제목은 승인한 제목 그대로다
     same = len(scenes) == len(steps) and all(
-        (one['id'], one['title'], one['detail'], one['caution'] or s['caution']) == (s['no'], s['title'], s['detail'], s['caution'])
-        for one, s in zip(scenes, steps))
+        (one['id'], one['detail'], one['caution'] or s['caution']) == (s['no'], s['detail'], s['caution']) and one['title'] in (s['title'], shown['title'])
+        for one, s, shown in zip(scenes, steps, lesson))
     known = {step['no'] for step in steps}
     grounded = bool(questions) and all(one['step'] in known and len(set(one['choices'])) == len(one['choices']) >= 2 for one in questions)
-    wrong = wrong_answers(questions, steps) if grounded else []
+    wrong = wrong_answers(questions, lesson) if grounded else []  # 원문 제목에 남은 옛 값을 정답의 근거로 치지 않는다
     confirmed = [{'step': step['no'], 'title': step['title'], 'value': value, 'reason': reason}
                  for step in steps for value, reason in step['confirmed'].items()]
     latest = manual['status'] == 'approved' and manual['revision'] == row['revision']

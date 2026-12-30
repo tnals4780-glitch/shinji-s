@@ -8,16 +8,17 @@
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unicodedata import normalize
 
 from pydantic import BaseModel, Field
 
 from ai.llm.local import LocalModelError
+from ai.llm.pdf_parts import CAUTION_LABEL, parts_of, split_cautions
 from ai.llm.pdf_retrieval import (
-    ANSWER_PROMPT, CAUTION_WORDS, CONDITION_WORDS, EXPLICIT_NUMBER, MODEL_DIRECTIVE, ORDER_WORDS, ORIENTATION, OUTLINE_FIELDS,
-    TORQUE_UNIT, TORQUE_VALUE, UNREADABLE_GLYPHS, VALUE_UNIT, WORD, _check_context, _compact, _is_spec, _matches, _terms,
-    _written_pairs,
+    ANSWER_PROMPT, CAUTION_ASKED, CAUTION_FILLER, CAUTION_WORDS, CONDITION_WORDS, EXPLICIT_NUMBER, MODEL_DIRECTIVE, ORDER_WORDS,
+    ORIENTATION, OUTLINE_FIELDS, TITLE_NUMBER, TORQUE_UNIT, TORQUE_VALUE, UNREADABLE_GLYPHS, VALUE_UNIT, WORD, _check_context, _compact, _is_spec,
+    _matches, _terms, _written_pairs,
 )
 from ai.manuals import ManualError, _in_source, _is_id, _model_error
 
@@ -43,6 +44,8 @@ ASKS = {
         ("온도", "°C|℃|°F|℉"), ("압력", "bar|[kM]?Pa|psi|kgf/cm"), ("전압", "[km]?V"), ("전류", "[km]?A"),
         ("무게|중량", "k?g"), ("길이|두께|간격|너비|높이|깊이", "[mc]?m|㎜|㎝"), ("시간|동안|오래", "시간|분|초"))},
 }
+# 주의사항과 함께 다른 것도 묻는 말. 주의사항만 답하면 나머지 답이 빠진다.
+ALSO_ASKED = re.compile(r"어디|어느|어떻|얼마|몇|언제|왜|이유|방법")
 # 같은 동작을 가리키는 말(명사, 동사)을 질문과 문서에서 찾는 식. 질문의 "차단기", "연결부", "세척제"는 동작이 아니라 물건이다.
 SAME_ACTION = [(re.compile(rf"(?:{nouns})(?![기부구제액대선관]$)|{verbs}"), re.compile(f"{nouns}|{verbs}")) for nouns, verbs in (
     ("체결", "조[이여인임일]"), ("해체|분해", "풀[어고기려]|^푼|^푸는"), ("교체|교환", "바[꾸꿔꾼]"),
@@ -74,8 +77,26 @@ NAMED = re.compile(r"([가-힣]{2,}?)(?:을|를|은|과|와|으로|로|에서|�
 # 빠지거나 바뀌면 뜻이 뒤집히는 말
 TURNING_WORDS = {kind: {re.compile(word) for word in words} for kind, words in {
     "금지": [r"않|금지|말\s*것|말아야|마세요|마십시오|마시오|안\s*[되된됩]|못\s*하"],
-    "범위": ["이상", "이하", "미만", "초과", "이내", "최대", "최소"], "회전": ["(?<!반)시계", "반시계"],
-    "좌우": ["왼쪽|좌측", "오른쪽|우측"], "상하": ["위쪽|위로|상부", "아래쪽|아래로|하부"]}.items()}
+    "범위": ["이상", "이하", "미만", "초과", "이내", "최대", "최소"], "회전": [r"(?<!반)(?<!반\s)시계", r"반\s?시계"],
+    "좌우": ["왼쪽|왼편|좌측", "오른쪽|오른편|우측"], "상하": ["위쪽|위로|상부", "아래쪽|아래로|하부"]}.items()}
+# 서로 반대인 말(back-end/values.py의 OPPOSITES와 같은 짝에 열다/닫다, 올리다/내리다를 더했다). 낱말의 앞에서부터 맞춘다.
+# "차단기", "투입구", "끈으로", "꺼낸다", "조인트"는 동작이 아니다. 근거와 짝을 맞추는 데만 쓰고 제목 검사(_title_clash)에는 쓰지 않는다.
+OPPOSITES = {kind: tuple(map(re.compile, sides)) for kind, sides in {
+    "회전": (r"시계", r"반시계"), "좌우": (r"왼쪽|왼편|좌측", r"오른쪽|오른편|우측"),
+    "상하": (r"위쪽|위로|상단|상부", r"아래쪽|아래로|하단|하부"),
+    "전원": (r"켜|켠|켭|켤|켰|켬|투입(?![구부량])", r"끄|끈(?![으을이적])|끕|끌(?!어)|꺼(?![내냅낸])|껐|끔|차단(?![기봉막부])"),
+    "조임": (r"조[이인여였임입일](?!트|스틱)|체결(?![력부구])", r"푼|푸는|푸세|푸십|풉|풀(?:어|고|지|기|면|려|었|\b)|해체"),
+    "개폐": (r"열(?:고|어|기|면|지|려|었|리|린|립)|여는|여세|여십|엽니|연다|연$", r"닫|잠[그근가글급]"),
+    "승강": (r"올[리려린릴립]", r"내[리려린릴립]")}.items()}
+# 1차, 2호기처럼 번호가 대상을 가르는 말
+ORDINAL = re.compile(r"\d+\s*(?:차|호기|호차|번|단계|단|라인|공정)(?![가-힣]*수)")
+VALUE = re.compile(rf"(?<![a-z0-9.,])(?P<number>[-+±]?{NUMBER}(?:\s*[~∼-]\s*{NUMBER})?)(?P<unit>개월|주|일|년|바퀴|{UNITS}(?![a-z0-9]))?")
+TOKEN = re.compile(rf"\d+\s*(?:차|호기|호차|번|단계|단|라인|공정)|[a-z]+[-_.]?\d[a-z0-9_.-]*|(?P<value>{VALUE.pattern})|[a-z]+|[가-힣]+|[,|/]")
+# 다음 동작으로 넘어가는 말과, 글자만 같은 이름
+JOINT = re.compile(r"(?:[가-힣]고|[가-힣]며|면서|(?:하|되|나|으|리|지|르)면)$")
+NOT_JOINT = re.compile(r"(?:창|경|사|보|재|참|광|최|냉장|금)고$")
+PREDICATE = re.compile(r"(?:[가-힣](?:다|고|며|면|요)|[가-힣]{2}(?:서|는|은|운|춘|춰|워))$")
+ATTRIBUTE = re.compile(r"토크|온도|압력|시간|전압|전류|규격|수치|값|기준|손|각각|모두")
 
 
 class RagReply(BaseModel, extra="forbid"):
@@ -97,22 +118,23 @@ class SearchResult:
 class RagAnswer:
     status: str  # "answered", "no_evidence", "choose_document"
     answer: str
-    generated: bool  # True: 모델이 쓰고 대조를 통과한 문장. False: DB에 저장된 글 그대로
+    generated: bool  # True: 모델이 쓰고 대조를 통과한 문장(주의사항은 그 아래에 원문 그대로 붙인다). False: DB에 저장된 글 그대로
     sources: list
     omitted: list
     searched: list
     older: list
     choices: list  # choose_document일 때 고를 문서
     retrieval: str = 'keyword'
+    cautions_only: bool = False  # 주의사항만 물어서 answer에 주의사항만 적었다
 
 
 @dataclass(frozen=True)
 class _Step:
     document: dict
     number: int  # 화면의 "n단계"와 같은 번호
-    saved: dict  # DB에 저장된 단계 그대로
+    saved: dict  # DB에 저장된 단계. 내용에 섞인 주의사항만 따로 떼어 둔다(divided)
     record: dict  # 모델에 보내는 칸
-    title: str  # 화면에 보일 제목. 저장된 제목이 고친 내용과 어긋나면 내용의 앞부분
+    title: str  # 화면에 보일 제목. 제목은 고칠 수 없으므로, 고친 내용과 값이 어긋나면 내용의 앞부분
     barred: str  # 근거로 쓰지 않는 이유. 쓸 수 있으면 빈 글자
     text: str
     heading: tuple  # 아래 셋은 _index 결과: 제목·부품·공구, 단계 전체, 문서 제목
@@ -147,8 +169,27 @@ def _load(connect, account_id, manual_id, approved_only):
         name = _index(row["title"])
         for number, saved in enumerate(row["outline"], 1):
             if isinstance(saved, dict):
-                steps.append(_step(document, number, saved, name))
+                steps.append(_step(document, number, divided(saved), name))
     return list(documents.values()), older, steps
+
+
+def divided(saved, section=None):
+    """예전에 저장한 단계는 내용이 원문 근거 그대로라 제목과 주의사항이 섞여 있다. 분석과 같은 규칙으로 나눠, 답에서도 주의사항을 원문 그대로 둔다.
+
+    section은 그 위치의 원문 전체다. 있으면 근거 밖에 있는 "주의사항" 제목도 알아본다.
+    """
+    title, detail, quote, caution = (saved[key] if isinstance(saved.get(key), str) else "" for key in ("title", "detail", "quote", "caution"))
+    content, found = split_cautions(detail, caution)
+    # 사람이 고치지 않은 내용은 새로 분석할 때와 똑같이 나눈다. 표는 칸 너비를 저장하지 않은 문서가 있어 주의 문장만 떼어 낸다.
+    if "|" not in quote and _compact(quote) and _compact(detail) == _compact(quote):
+        parts = parts_of(section or {"text": quote}, quote, caution)
+        if _compact(parts.title) == _compact(title):
+            content, found = parts.detail, parts.caution
+    if not found and content == detail:
+        return saved
+    sentences = re.split(r"\n|(?<=[.!?])\s+", caution)
+    kept = [] if all(_compact(one) in _compact(found) for one in sentences) else [caution.strip()]
+    return {**saved, "detail": content, "caution": "\n".join(filter(None, [*kept, found]))}
 
 
 def _step(document, number, saved, name):
@@ -156,16 +197,25 @@ def _step(document, number, saved, name):
     values = {key: " ".join(saved[key].split()) for key in ("title", "detail", "quote", *FIELDS)
               if isinstance(saved.get(key), str) and saved[key].strip()}
     detail, quote, conflict = values.get("detail", ""), values.pop("quote", ""), False
-    # 분석 직후에는 모든 칸이 detail 안의 글이다. detail과 다르면 검토하면서 한쪽만 고친 것이다.
-    # 원문(quote)에 있는 값은 고치기 전 값이므로 버린다. 원문에도 없는 제목과 규격은 어느 쪽이 맞는지 알 수 없다.
-    for key in [key for key in values if detail and key != "detail"]:
-        if _differs(values[key], detail) if key == "title" else not _written_in(values[key], detail):
-            value = values.pop(key)
-            conflict |= key in ("title", "spec") and not _written_in(value, quote)
+    # 제목과 주의사항은 원문 그대로 저장한다. 나머지 칸의 값은 분석 직후에는 모두 내용이나 주의사항 안의 글이고,
+    # 없으면 검토하면서 한쪽만 고친 것이다. 원문(quote)에 있는 값은 고치기 전 값이므로 버린다.
+    # 원문에도 없는 제목과 규격은 어느 쪽이 맞는지 알 수 없다.
+    written = f"{detail} {values.get('caution', '')}"
+    for key in [key for key in values if detail and key not in ("detail", "caution")]:
+        if key == "title":
+            stale, unsure = _title_clash(values[key], detail, quote)
+        else:
+            # 한 단계에 이름표가 여러 번 나온 값은 " | "로 이어 저장하므로 하나씩 견준다.
+            parts = [part for part in values[key].split(" | ") if part.strip()]
+            stale = not all(_written_in(part, written) for part in parts)
+            unsure = stale and key == "spec" and not all(_written_in(part, quote) for part in parts)
+        if stale:
+            values.pop(key)
+            conflict |= unsure
     title, text = values.get("title", ""), "\n".join(values.values())
     heading = " ".join(values.get(key, "") for key in ("title", "part", "tool"))
-    if title in detail:
-        values.pop("title", None)  # 작업 내용에 이미 있는 제목은 두 번 보내지 않는다.
+    if title in written:
+        values.pop("title", None)  # 다른 칸에 이미 있는 제목은 두 번 보내지 않는다.
     record = {"document": f"{document['document']} ({document['version_label']})", "step": number, **values}
     # AI에게 하는 지시가 있음, 보류 중, 고친 값이 서로 다름, 읽을 수 없는 글자가 있음
     barred = ("directive" if MODEL_DIRECTIVE.search(text) or TO_MODEL.search(text) else "held" if saved.get("holds")
@@ -183,16 +233,41 @@ def _written_in(value, text):
         _in_source(value, text) or _in_source(_figures(value), _figures(text)))
 
 
-def _differs(text, detail):
-    """같은 종류의 값이 서로 다른가. 12.5 N·m와 15 N·m, M8과 M10, 왼쪽과 오른쪽."""
-    def values(text):
-        turns, found = _turns(text), {}
-        for code, number, unit in MEASURE.findall(_figures(text)):
-            if code or unit:
-                found.setdefault((code, unit), set()).add("".join(number.split()))
-        return found | {kind: words & turns for kind, words in TURNING_WORDS.items() if words & turns or kind == "금지"}
-    known = values(detail)
-    return any(kind in known and not mine <= known[kind] for kind, mine in values(text).items())
+def _values(text):
+    """종류마다 모은 값. 12.5 N·m와 15 N·m, M8과 M10, 왼쪽과 오른쪽은 같은 종류의 다른 값이다."""
+    turns, found = _turns(text), {}
+    for code, number, unit in MEASURE.findall(_figures(text)):
+        if code or unit:
+            found.setdefault((code, unit), set()).add("".join(number.split()))
+    return found | {kind: words & turns for kind, words in TURNING_WORDS.items() if words & turns or kind == "금지"}
+
+
+def _blanked(text):
+    """값과 방향을 뺀 글. 값만 다른 같은 문장인지 볼 때 쓴다."""
+    text = re.sub(NUMBER, "", _figures(text))
+    for word in (word for words in TURNING_WORDS.values() for word in words):
+        text = word.sub("", text)
+    return _compact(text)
+
+
+def _title_clash(title, detail, quote):
+    """(제목의 값이 내용과 어긋나 쓸 수 없는가, 어느 쪽이 맞는지 알 수 없는가).
+
+    제목의 부품 번호가 내용에 다 나오지 않는 것은 어긋난 것이 아니다. 내용의 값을 고쳤거나, 원문 문장을 옮긴 제목의 값이
+    원문과 다를 때만 어긋난 것으로 본다.
+    """
+    mine, known, source = _values(title), _values(detail), _values(quote)
+    clash = [kind for kind in mine if kind in known and not mine[kind] <= known[kind]]
+    unsure = bool(clash) and _blanked(title) in _blanked(quote) and not _written_in(title, quote)
+    return unsure or any(not known[kind] <= source.get(kind, set()) for kind in clash), unsure
+
+
+def shown_title(step):
+    """화면에 보일 제목. 저장된 제목은 원문 그대로 두고, 내용을 고쳐 제목의 값이 옛 값이 됐으면 내용의 첫 줄을 보인다."""
+    first = next((line.strip() for line in step["detail"].splitlines() if line.strip()), "")
+    if first and _title_clash(step["title"], step["detail"], step["quote"])[0]:
+        return TITLE_NUMBER.sub("", first).strip()[:180] or step["title"]
+    return step["title"]
 
 
 def _describe(step, **extra):
@@ -205,7 +280,8 @@ def _describe(step, **extra):
 def _source(step):
     saved = step.saved
     return _describe(step, detail=saved.get("detail", ""), quote=saved.get("quote", ""),
-                     **{key: step.record.get(key, "") for key in FIELDS},
+                     **{key: step.record.get(key, "") for key in FIELDS if key != "caution"},
+                     caution=saved["caution"] if "caution" in step.record else "",  # 줄바꿈까지 원문 그대로
                      issues=saved.get("issues") or [], confirmed=saved.get("confirmed") or {})
 
 
@@ -245,6 +321,12 @@ def _plan(question):
     things = {word for word in words - RELATIONS if not any(asked.match(word) for asked, _ in SAME_ACTION)}
     return _Query(words, things, specs, places, numbers, values,
                   {name for name, (asked, _, _) in ASKS.items() if asked.search(plain)}, order)
+
+
+def _asks_caution(query, question):
+    """(주의사항을 묻는가, 주의사항만 묻는가)"""
+    asked = query.asks == {"caution"} and bool(CAUTION_ASKED.search(question))
+    return asked, asked and not (query.order or ALSO_ASKED.search(question))
 
 
 def _has(word, index, pairs):
@@ -343,10 +425,15 @@ def _find(connect, account_id, question, manual_id, approved_only, hybrid=None):
     query = _plan(question)
     documents, older, steps = _load(connect, account_id, manual_id, approved_only)
     pairs = _written_pairs([{"text": step.text} for step in steps])
-    # 순서를 묻거나 문서 이름만 말했으면 한 문서의 단계 전체가 답이다.
-    whole = not (query.asks or query.specs or query.numbers) and (query.order or bool(query.words or query.places) and any(
-        _fits(step, query, pairs) and all(_has(word, step.name, pairs) for word in query.words) for step in steps))
-    found, choices = _procedure(steps, query, pairs) if whole else (_rank(steps, query, pairs), [])
+    # 순서를 묻거나 문서 이름만 말했으면 한 문서의 단계 전체가 답이다. "냉각팬 교체 주의사항"이면 그 문서의 주의사항 전체다.
+    cautions, only = _asks_caution(query, question)
+    named = replace(query, asks=set(), **{key: {word for word in getattr(query, key) if not CAUTION_FILLER.fullmatch(word)}
+                                          for key in ("words", "things")}) if cautions else query
+    whole = not (named.asks or named.specs or named.numbers) and (named.order or bool(named.words or named.places or cautions) and any(
+        _fits(step, named, pairs) and all(_has(word, step.name, pairs) for word in named.words) for step in steps))
+    found, choices = _procedure(steps, named, pairs) if whole else (_rank(steps, query, pairs), [])
+    if whole and only:
+        found = [step for step in found if _caution(step)]
     if hybrid and not whole:
         # 규격·설비·단계 번호와 보류·충돌 판정은 의미 유사도보다 우선한다.
         excluded = any(s.barred for s in found)
@@ -368,14 +455,16 @@ def ask(connect, client, *, account_id, question, manual_id=None, approved_only=
     """본인 문서 전체(manual_id를 주면 그 문서)에서 근거를 찾아 답한다. 답과 함께 sources를 반드시 보여 준다."""
     found, omitted, documents, older, whole, choices = _find(connect, account_id, question, manual_id, approved_only, hybrid)
 
-    def result(status, answer="", generated=False, sources=()):
+    def result(status, answer="", generated=False, sources=(), cautions_only=False):
         return RagAnswer(status, answer, generated, [_source(step) for step in sources], omitted, documents, older, choices,
-                         hybrid.mode if hybrid else 'keyword')
+                         hybrid.mode if hybrid else 'keyword', cautions_only)
 
     if choices:
         return result("choose_document")
+    only_caution = _asks_caution(_plan(question), question)[1]
     if whole:
-        return result("answered", _stored_text(found), sources=found) if found else result("no_evidence")
+        stored = _stored_cautions if only_caution else _stored_text
+        return result("answered", stored(found), sources=found, cautions_only=only_caution) if found else result("no_evidence")
 
     sent, size = [], 0
     for step in found:
@@ -398,14 +487,58 @@ def ask(connect, client, *, account_id, question, manual_id=None, approved_only=
     if not reply.evidence_ids:
         return result("no_evidence")
     chosen = [sent[number - 1] for number in dict.fromkeys(reply.evidence_ids)]
+    if only_caution:
+        # 같은 제목 아래의 다른 단계에 딸린 주의사항도 빠뜨리지 않는다.
+        titles = {(step.document["manual_id"], step.title) for step in chosen}
+        warned = [step for step in sent if (step.document["manual_id"], step.title) in titles and _caution(step)]
+        if warned:
+            return result("answered", _stored_cautions(warned), sources=warned, cautions_only=True)
     answer = " ".join(reply.answer.split())
     if _supported(answer, question, chosen):
-        return result("answered", answer, True, chosen)
+        # 주의사항은 모델이 고쳐 쓰지 않도록 저장된 글을 그대로 붙인다.
+        return result("answered", "\n".join([answer, *filter(None, (_named_caution(step) for step in chosen))]), True, chosen)
     return result("answered", _stored_text(chosen), sources=chosen)
 
 
+def _caution(step):
+    return step.saved["caution"].strip() if "caution" in step.record else ""
+
+
+def _separate_caution(step):
+    """내용에 없는 주의사항. 예전 문서에서 규칙으로 떼어 내지 못한 주의사항은 내용 안에 그대로 있다."""
+    return "" if step.record.get("caution", "") in step.record.get("detail", "") else _caution(step)
+
+
+def _named_caution(step):
+    caution = _separate_caution(step)
+    if not caution or CAUTION_LABEL.match(caution) or caution[0] in "※⚠":
+        return caution
+    return ("주의사항:\n" if "\n" in caution else "주의사항: ") + caution
+
+
+def _stored_cautions(steps):
+    """주의사항만 원문 그대로. 여러 단계면 어느 작업의 주의사항인지 제목을 함께 적는다."""
+    lines, last = [], ""
+    for step in steps:
+        caution = _caution(step)
+        if len(steps) > 1 and step.title != last and _compact(step.title) not in _compact(caution):
+            lines.append(step.title)
+        lines.append(caution)
+        last = step.title
+    return "\n".join(lines)
+
+
 def _stored_text(steps):
-    return "\n".join(filter(None, (step.saved["detail"] if "detail" in step.record else step.title for step in steps)))
+    """저장된 글 그대로. 내용에 없는 제목은 앞에, 따로 저장한 주의사항은 뒤에 붙인다."""
+    lines = []
+    for step in steps:
+        if "detail" not in step.record:  # 주의사항만 있는 단계
+            lines += [step.title] if step.title not in step.record.get("caution", "") else []
+            lines += [step.saved["caution"].strip()] if "caution" in step.record else []
+            continue
+        lines += [step.title] if "title" in step.record else []
+        lines += [step.saved["detail"], _named_caution(step)]
+    return "\n".join(filter(None, lines))
 
 
 def _figures(text):
@@ -418,13 +551,15 @@ def _figures(text):
 def _supported(answer, question, steps):
     """모델이 쓴 답을 그대로 보여 줘도 되는지 본다. 하나라도 걸리면 답 대신 저장된 글을 쓴다."""
     # 단계 번호는 근거에 적힌 수치가 아니다. "2. 밸브를 3바퀴 푼다"를 보고 2바퀴라고 답하면 틀린 값이다.
-    source = "\n".join(EXPLICIT_NUMBER.sub("", value) for step in steps for key, value in step.record.items() if key != "step")
+    # 따로 저장한 주의사항은 원문 그대로 붙이므로, 모델이 고쳐 쓴 주의사항이 있으면 근거에 없는 말이 된다.
+    source = "\n".join(EXPLICIT_NUMBER.sub("", value) for step in steps for key, value in step.record.items()
+                       if key != "step" and not (key == "caution" and _separate_caution(step)))
     return (0 < len(answer) <= ANSWER_CHARS and _same_facts(answer, source, question)
-            and _same_subject(answer, source, question, steps))
+            and _same_subject(answer, source, question, steps) and _same_pairs(answer, question, steps))
 
 
 def _same_facts(answer, source, question):
-    """수치, 단위, 방향, 금지, 이름이 근거와 같은가."""
+    """수치, 단위, 방향, 금지, 이름이 근거에 있는가. 어느 대상의 값인지는 _same_pairs가 본다."""
     if _turns(answer) != _turns(source):
         return False
     plain, known = _figures(answer), _figures(source)
@@ -458,3 +593,256 @@ def _same_subject(answer, source, question, steps):
     index, pairs = _index(source), _written_pairs([{"text": source}])
     return all(word not in _compact(answer) or _has(word, index, pairs) or _alike(word, index[0])
                or any(ASKS[name][0].search(word) for name in met) for word in query.things - RELATIONS)
+
+
+@dataclass
+class _Clause:
+    """한 동작이나 한 값을 말하는 토막. words와 weights는 그 토막이 가리키는 대상이다."""
+    words: list  # 이 토막에 적힌 말(_word 결과)
+    values: list  # (수, 단위, 이상/이하 같은 범위)
+    joined: bool = False  # 쉼표로 이어져 뒤 토막의 서술어를 함께 쓴다.
+    order: str = ""  # "전": 다음 토막보다 나중에 하는 일, "후": 먼저 하는 일
+    tail: list = None  # 마지막 값 뒤에 나온 말
+    weights: dict = None
+    before: list = None
+    after: list = None
+
+
+def _word(token):
+    """활용과 조사를 떼고, 같은 동작은 같은 이름으로 바꾼다. "켜고"와 "투입한다"는 같고 "끄고"는 다르다."""
+    for kind, sides in OPPOSITES.items():
+        for side, pattern in enumerate(sides):
+            if pattern.match(token):
+                return f"#{kind}{side}"
+    for number, (asked, _) in enumerate(SAME_ACTION):
+        if asked.match(token):
+            return f"@{number}"
+    return re.sub(rf"(?<=[가-힣]{{2}})(?:{PARTICLE.pattern}|마다|입니다|이고|이며)$", "", ENDING.sub("", token))
+
+
+def _same_word(one, other):
+    if one == other:
+        return True
+    if not ("가" <= one[0] <= "힣" and "가" <= other[0] <= "힣") or min(len(one), len(other)) < 2:
+        return False
+    if len(one) == len(other) == 2 and one[0] == other[0] and PARTICLE.fullmatch(one[1]) and PARTICLE.fullmatch(other[1]):
+        return True  # 팬을/팬은
+    # 붙여 쓴 말(육각볼트/볼트)과 어미만 다른 동사(맞춘다/맞춥니다)
+    return one in other or other in one or bool(PREDICATE.search(one) and PREDICATE.search(other) and _alike(one, [other]))
+
+
+def _code(word):
+    """M8은 m, 2차는 차. 종류가 같고 번호가 다르면 다른 대상이다."""
+    found = re.fullmatch(r"([a-z]+)[-_.]?\d.*|\d+([가-힣]+)", word)
+    return found and (found[1] or (found[2] if ORDINAL.fullmatch(word) else None))
+
+
+def _clauses(text, context=""):
+    """글을 토막으로 나눈다. context는 단계 제목과 문서 이름처럼 글 전체에 걸리는 말이다."""
+    made = []
+    for sentence in re.split(r"\n|[.!?;](?=\s|$)", re.sub(r"반\s+시계", "반시계", _figures(text))):
+        now, cut, last = _Clause([], [], tail=[]), 0, ""
+
+        def close(joined=False, order=""):
+            nonlocal now, cut
+            if now.words or now.values:
+                now.joined, now.order = joined, order
+                made.append(now)
+            now, cut = _Clause([], [], tail=[]), 0
+
+        for found in TOKEN.finditer(sentence):
+            token, value = found[0], found.lastgroup == "value"
+            if token in ",|/":
+                if now.values or any(word[0] == "#" for word in now.words):
+                    close(joined=True)
+            elif value:
+                number, unit = "".join(found["number"].split()), found["unit"] or ""
+                if any(unit == other for _, other, _ in now.values):
+                    # 쉼표 없이 이어 쓴 "1차 5 N·m 2차 12 N·m". 앞 값 뒤의 말은 다음 값의 것이다.
+                    rest, now.words, now.tail = now.words[cut:], now.words[:cut], []
+                    close(joined=True)
+                    now.words = rest
+                bound = re.match(r"\s*(이상|이하|미만|초과|이내)", sentence[found.end():])
+                now.values.append((number, unit, bound[1] if bound else ""))
+                now.words.append(number + unit)
+                cut, now.tail = len(now.words), []
+            elif not PARTICLE.fullmatch(token):  # "12.5 N·m로"의 "로"는 뺀다.
+                timed = re.fullmatch(r"(전|후|뒤|다음)(?:에|에는|에도)?", token)
+                word = "후" if timed and timed[1] != "전" else "전" if timed else _word("".join(token.split()))
+                event = timed and last and (word == "전" and last.endswith("기") or word == "후" and _final_n(last)
+                                            or _word(last)[0] in "#@")
+                if not event:
+                    now.words.append(word)
+                    now.tail.append(word)
+                if event or JOINT.search(token) and not NOT_JOINT.search(token):
+                    close(order=word if event else "")
+            last = token
+        close()
+    general = [_word("".join(found[0].split())) for found in TOKEN.finditer(_figures(context)) if found[0] not in ",|/"]
+    for number, clause in enumerate(made):
+        shared, following = [], number
+        while made[following].joined and following + 1 < len(made):
+            following += 1
+        if following != number:
+            shared = made[following].tail
+        clause.weights = dict.fromkeys([*clause.words, *shared], 1.0)
+        own = {_code(word) for word in clause.words} - {None}
+        # 주어 없이 "12.5 N·m로 조인다"라고만 쓴 토막은 앞 토막의 대상을 그대로 잇는다.
+        named = any(not (word[0] in "#@" or word[0].isdigit() or PREDICATE.search(word) or ATTRIBUTE.match(word))
+                    for word in clause.words)
+        carried = made[number - 1].weights if number else {}
+        for word, weight in [*((word, weight * (0.3 if named else 0.9)) for word, weight in carried.items()),
+                             *((word, 0.5) for word in general)]:
+            # 앞 토막의 값과, 이 토막에 따로 적힌 규격·차수는 잇지 않는다.
+            if _code(word) not in own and (ORDINAL.fullmatch(word) or not re.match(r"[-+±]?\d", word)):
+                clause.weights.setdefault(word, weight)
+        clause.before = [word for other in made[:number] for word in other.words]
+        clause.after = [word for other in made[number + 1:] for word in other.words]
+    return made
+
+
+def _final_n(token):
+    """"조인", "끈", "교체한"처럼 ㄴ으로 끝나는가."""
+    return "가" <= token[-1] <= "힣" and (ord(token[-1]) - ord("가")) % 28 == 4
+
+
+def _overlap(words, clause):
+    """답의 말과 무게(words)가 근거의 토막과 얼마나 겹치는가."""
+    return sum(weight * max((own for other, own in clause.weights.items() if _same_word(word, other)), default=0)
+               for word, weight in words.items())
+
+
+def _heads(words):
+    """"덮개 볼트"에서 (볼트, 덮개). 규격과 값은 건너뛴다."""
+    plain = [word for word in words if "가" <= word[0] <= "힣" and not PREDICATE.search(word)]
+    return {(head, mark) for mark, head in zip(plain, plain[1:])}
+
+
+def _timed(words):
+    """"가동 전", "가동 후"처럼 이름에 붙은 말"""
+    return {(word, when) for word, when in zip(words, words[1:]) if when in ("전", "후")}
+
+
+def _other_thing(words, clause, known):
+    """답은 M10이나 받침 볼트라고 했는데 근거의 토막은 M8이나 덮개 볼트를 말하는가."""
+    own = {code: {word for word in clause.weights if _code(word) == code} for code in map(_code, words) if code}
+    if any(own[code] and not any(word in own[code] for word in words if _code(word) == code) for code in own):
+        return True
+    said, there = _timed(words), _timed(clause.words)
+    if any((word, "후" if when == "전" else "전") in there and (word, when) not in there for word, when in said):
+        return True
+    return any(_same_word(head, other) and not _same_word(mark, instead)
+               and (head, mark) in known and not any(_same_word(mark, word) for word in clause.words)
+               for head, mark in _heads(words) for other, instead in _heads(clause.words))
+
+
+def _best(scored):
+    top = max((score for score, _ in scored), default=0)
+    return [found for score, found in scored if score > top - 0.01]
+
+
+def _subjects(sentence):
+    """"M8과 M10 볼트는 각각 12.5 N·m, 28 N·m"처럼 값의 대상이 여럿이면 대상마다 나눈 글. 아니면 글 그대로."""
+    first = VALUE.search(sentence)
+    head = sentence[:first.start()] if first else ""
+    things = [part for part in re.split(r"(?<=[가-힣a-z0-9])(?:과|와|,)\s+", head) if part.strip()]
+    if not first or len(things) < 2 or JOINT.search(" ".join(things[:-1])):
+        return [sentence]
+    if "각각" in head:
+        values = list(VALUE.finditer(sentence))
+        if len(values) == len(things):
+            things[-1] = things[-1].replace("각각", " ")
+            return [f"{thing} {value[0]} {sentence[values[-1].end():]}" for thing, value in zip(things, values)]
+    return [f"{thing} {sentence[first.start():]}" for thing in things]
+
+
+def _same_pairs(answer, question, steps):
+    """값과 반대말이 근거에서와 같은 대상에 붙어 있는가. 어느 대상인지 가릴 수 없으면 아니라고 본다."""
+    source = []
+    for step in sorted(steps, key=lambda step: (step.document["manual_id"], step.number)):
+        record = {key: EXPLICIT_NUMBER.sub("", step.saved[key] if key == "detail" else value)
+                  for key, value in step.record.items() if key not in ("step", "document")}
+        if _separate_caution(step):
+            record.pop("caution", None)
+        context = f"{step.document['document']} {record.pop('title', '')}"  # 내용에 이미 있는 제목은 record에 없다.
+        made = _clauses(record.pop("detail", ""), context)
+        known = {value[:2] for clause in made for value in clause.values}
+        for text in record.values():  # 내용에 이미 있는 값은 대상까지 적힌 내용 쪽만 본다.
+            made += [clause for clause in _clauses(text, context) if {value[:2] for value in clause.values} - known
+                     or not known and any(word[0] == "#" for word in clause.words)]
+        source.append(made)
+    everything = [clause for made in source for clause in made]
+    marks = {mark for clause in everything for mark in _heads(clause.words)}
+    asked = {word: 0.3 for clause in _clauses(question) for word in clause.words}
+
+    for sentence in re.split(r"\n|[.!?;](?=\s|$)", _figures(answer)):
+        for text in _subjects(sentence):
+            for clause in _clauses(text):
+                if not _values_fit(clause, asked, everything, marks):
+                    return False
+    clauses = _clauses(answer)
+    return all(_sides_fit(clause, asked, everything) for clause in clauses) and _order_fits(clauses, source)
+
+
+def _values_fit(clause, asked, source, marks):
+    for number, unit, bound in clause.values:
+        rivals = [(other, value) for other in source for value in other.values if value[1] == unit]
+        if not any(value[0] == number for _, value in rivals):
+            continue  # 값이 근거에 있는지는 _same_facts가 본다.
+        words = {word: weight for word, weight in {**asked, **clause.weights}.items() if word != number + unit}
+        # 답이 1차라고 했으면 질문의 2차는 보지 않는다.
+        codes = {_code(word) for word in clause.weights} - {None}
+        words = {word: weight for word, weight in words.items() if word in clause.weights or _code(word) not in codes}
+        best = _best([(_overlap(words, other), (other, value)) for other, value in rivals])
+        if any(value != (number, unit, bound) for _, value in best):
+            return False
+        if all(_other_thing(clause.words, other, marks) for other, _ in best):
+            return False
+    return True
+
+
+def _sides_fit(clause, asked, source):
+    for mine in {word for word in clause.words if word[0] == "#"}:
+        kind = mine[:-1]
+        rivals = [(other, word) for other in source for word in dict.fromkeys(other.words) if word[:-1] == kind]
+        if all(word == mine for _, word in rivals):  # 근거에 없는 말이면 말만 바꾼 것일 수 있어 여기서 막지 않는다.
+            continue
+        if all(word != mine for _, word in rivals):
+            return False
+
+        def plain(words):
+            return {word: weight for word, weight in words.items() if word[:-1] != kind}
+
+        def beside(ours, theirs):
+            return 0.3 * sum(any(_same_word(word, other) for other in theirs) for word in set(ours) if word[:-1] != kind)
+        words = plain({**asked, **clause.weights})
+        best = _best([(_overlap(words, other) + beside(clause.before, other.before) + beside(clause.after, other.after), word)
+                      for other, word in rivals])
+        if any(word != mine for word in best) and not all(word in clause.words for word in best):
+            return False
+    return True
+
+
+def _order_fits(clauses, source):
+    """"닦은 뒤 조인다"와 "조이기 전에 닦는다"는 같고, "조인 뒤 닦는다"는 다르다."""
+    line = []
+    for made in source:
+        made = list(made)
+        for number in range(len(made) - 1):
+            if made[number].order == "전":
+                made[number], made[number + 1] = made[number + 1], made[number]
+        line += made
+
+    def places(clause):
+        scored = [(sum(any(_same_word(word, other) for other in there.words) for word in set(clause.words)), place)
+                  for place, there in enumerate(line)]
+        return _best(scored) if any(score for score, _ in scored) else []
+    for clause, following in zip(clauses, clauses[1:]):
+        if clause.order:
+            first, second = (following, clause) if clause.order == "전" else (clause, following)
+            early, late = places(first), places(second)
+            if early and late and min(early) > max(late):
+                return False
+    known = set().union(*(_timed(clause.words) for clause in line))
+    return not any((word, "후" if when == "전" else "전") in known and (word, when) not in known
+                   for clause in clauses for word, when in _timed(clause.words))
