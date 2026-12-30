@@ -27,6 +27,7 @@ class LocalModelError(ValueError):
     def __init__(self, message: str, *, code: str = "model_error"):
         super().__init__(message)
         self.code = code
+        self.partial = None  # 빠진 번호를 다시 묻다가 실패했을 때: (첫 응답의 결과, 다시 물은 행 번호)
 
 
 class LocalModel:
@@ -131,7 +132,11 @@ class LocalModel:
         if retry := missing_numbered_step_input(steps, data):
             retry, retry_blocked = prepare_pdf_step_input(retry)
         if retry and retry["lines"]:
-            prompted = self._run_structured(prompt, retry, schema)
+            try:
+                prompted = self._run_structured(prompt, retry, schema)
+            except LocalModelError as exc:
+                exc.partial = result.model_copy(update={"steps": steps}), [row["id"] for row in retry["lines"]]
+                raise
             recovered = ground_pdf_step_spans(prompted.steps, retry, retry_blocked)
             steps = merge_pdf_step_recovery(steps, recovered, retry)
         return result.model_copy(update={"steps": steps})

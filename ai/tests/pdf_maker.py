@@ -3,8 +3,9 @@ import zlib
 
 
 def write_pdf(path, pages, *, rotate=0, sideways=False, unicode_map=True):
-    """pages는 쪽마다 줄 목록. 줄은 글자열, [(x, 글)...] 칸 목록, 또는 이미지 자리 {"image": (x0, top, x1, bottom)}."""
+    """pages는 쪽마다 줄 목록. 줄은 글자열, [(x, 글)...] 칸 목록, 이미지 자리 {"image": (x0, top, x1, bottom)}, 또는 table()이 만든 표의 행."""
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", b"", b"", b"", b""]
+    pages = [[row for line in lines for row in (line if isinstance(line, tuple) else [line])] for lines in pages]  # 표는 행으로 편다.
     texts = [text for lines in pages for line in lines if not isinstance(line, dict)
              for text in ([line] if isinstance(line, str) else [cell[1] for cell in line])]
     letters = sorted(set("".join(texts)))
@@ -29,8 +30,10 @@ def write_pdf(path, pages, *, rotate=0, sideways=False, unicode_map=True):
                 x0, top, x1, bottom = line["image"]
                 drawn.append(f"q {x1 - x0} 0 0 {bottom - top} {x0} {842 - bottom} cm /I Do Q")
                 continue
-            for x, text in [(40, line)] if isinstance(line, str) else line:
+            for x, text, *cell in [(40, line)] if isinstance(line, str) else line:
                 y = 782 - 24 * index
+                if cell:  # 표의 칸 테두리
+                    drawn.append(f"0.5 w {x - 5} {y - 8} {cell[0]} 24 re S")
                 place = f"0 1 -1 0 {842 - y} {x}" if sideways else f"1 0 0 1 {x} {y}"
                 drawn.append(f"BT /F 11 Tf {place} Tm <{text.encode('utf-16-be').hex()}> Tj ET")
         objects.append(_stream("\n".join(drawn).encode()))
@@ -49,6 +52,13 @@ def write_pdf(path, pages, *, rotate=0, sideways=False, unicode_map=True):
     data += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+
+
+def table(*rows):
+    """테두리를 그린 표. "칸 | 칸" 글을 write_pdf가 받는 행으로 바꾼다. 행마다 칸 수가 같아야 한다."""
+    cells = [[cell.strip() for cell in row.split("|")] for row in rows]
+    widths = [14 + 11 * max(map(len, column)) for column in zip(*cells)]
+    return tuple([(45 + sum(widths[:place]), cell, widths[place]) for place, cell in enumerate(row)] for row in cells)
 
 
 def _stream(data, extra=b""):

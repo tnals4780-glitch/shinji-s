@@ -89,8 +89,9 @@ async function drive(text) {
       if (index < 0) throw new Error('항목이 없음: ' + action.issue)
       reviewState.index = index
       if (action.do === 'confirm') {
-        reviewState.choice = reviewItems()[index].candidates[0][0]
+        if (action.value === undefined) reviewState.choice = reviewItems()[index].candidates[0][0]
         render()
+        if (action.value !== undefined) el('typed').oninput({ target: { value: action.value } })
         await press('next')
       } else {
         render()
