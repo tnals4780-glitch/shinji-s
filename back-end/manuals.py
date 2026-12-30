@@ -278,6 +278,11 @@ def new_rows(lines, text):
 def read_images(key, source, pages):
     """스캔 쪽의 글 {쪽 번호: 글}과 알릴 것 목록, 읽지 못한 까닭 {까닭: 쪽 번호들}. 그사이 매뉴얼을 지웠으면 None."""
     found, unread, notes = {}, {}, {'그림에서 새로 읽은 글이 없는 쪽': [], '일부 글자를 알아보지 못한 쪽': [], '한 줄이 너무 길어 뺀 글이 있는 쪽': []}
+    try:
+        from ai.llm.pdf_scan_tables import turn_page
+    except ImportError:  # 표 방향 판정이 없는 AI 설치
+        turn_page = None
+    previous_number, previous_table = None, None
     for count, page in enumerate(pages, 1):
         number = page['page']
         if count > MAX_IMAGES:  # 성공한 수가 아니라 대상의 차례로 센다
@@ -303,6 +308,14 @@ def read_images(key, source, pages):
             else:
                 unread.setdefault('AI가 글자를 찾지 못했어요. 글자가 없거나 알아보기 어려운 그림이에요.', []).append(number)
         elif rows := new_rows(kept, text):
+            if turn_page:
+                try:
+                    rows, checks, previous_table = turn_page(rows, previous_table if previous_number == number - 1 else None)
+                    previous_number = number
+                    for check in sorted(checks):
+                        notes.setdefault(check, []).append(number)
+                except Exception:  # 읽은 그대로 둔다
+                    logging.exception('%s쪽 스캔 표의 방향을 살펴보지 못함', number)
             found[number] = '\n'.join(rows)
     return found, [f'{name}: {page_ranges(numbers)}. 원문에서 확인해 주세요.' for name, numbers in notes.items() if numbers], unread
 

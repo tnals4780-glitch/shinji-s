@@ -170,6 +170,84 @@ class SheetTest(unittest.TestCase):
             self.assertEqual(self.steps(([], [])), [('덮개 고정', '토크 (N·m): 6\n공구: 플라이어 | 육각 렌치\n작업 방법: 위치를 맞춘다. | 덮개를 닫는다.', '')])
 
 
+class SidewaysGridTest(scan.ScanCase):
+    """이름이 왼쪽에 있는 표를 올려 서버가 저장한 단계까지 본다."""
+    WORKS = [['순번', '1', '2'], ['작업내용', '전선을 정리한다.', '덮개를 맞춘다.']]
+    FIELDS = [['공구', '니퍼', '렌치'], ['주의사항', '손 끼임 주의', '맨손 금지']]
+
+    def values(self, doc, *keys):
+        return [tuple(step[key] for key in keys) for step in doc['outline']]
+
+    def places(self, doc):
+        return {section['locator']: section['text'] for section in doc['sections'] if section['locator'].endswith('표')}
+
+    def test_transpose_keeps_steps_and_source(self):
+        rows = [['순번', '작업내용', '공구', '주의사항', '규격'], ['1', '축을 먼저 닦는다.', '', '분진을 조심한다.', 'M4'], ['2', '덮개를 장착한다.', '십자 드라이버', '', 'M6']]
+        up, left = self.upload([table(40, 60, rows)]), self.upload([table(40, 60, list(zip(*rows)))])
+        keys = 'title', 'detail', 'tool', 'spec', 'caution', 'issues', 'ordered'
+        self.assertEqual(self.values(left, *keys), self.values(up, *keys))
+        self.assertEqual(self.values(left, 'tool', 'spec'), [('', 'M4'), ('십자 드라이버', 'M6')])
+        self.assertTrue(all(step['quote'] in self.places(left)[step['locator']] for step in left['outline']))
+        self.assertEqual(self.saved(left, left['outline'])['outline'], left['outline'])
+
+    def test_rows_about_the_whole_work_above_the_steps(self):
+        edges = [40, 120, 335, 550]
+        doc = self.upload([[*row(60, [40, 120, 335, 400, 550], ['작업명', '덮개 교체', '작업자', '2명']),
+                            *(item for at, texts in enumerate(self.WORKS + self.FIELDS, 1) for item in row(60 + 24 * at, edges, texts))]])
+        self.assertEqual(self.places(doc)['PDF 1쪽 1번 표'].splitlines()[:2], ['작업명 덮개 교체 작업자 2명', '순번 | 작업내용 | 공구 | 주의사항'])
+        self.assertEqual(self.values(doc, 'title', 'tool', 'caution'), [('전선을 정리한다.', '니퍼', '손 끼임 주의'), ('덮개를 맞춘다.', '렌치', '맨손 금지')])
+
+    def test_quote_of_a_name_over_two_columns(self):
+        """읽을 때 되풀이한 이름이 근거에 들어가면 check_outline이 변환 전체를 실패로 끝낸다."""
+        doc = self.upload([[*row(60, [40, 180, 420, 550], ['공정명', '작업 방법', '공구']), *row(84, [40, 70, 180, 420, 550], ['1', '커버 분리', '커버의 나사를 푼다.', '육각 렌치'])]])
+        self.assertEqual(self.values(doc, 'title', 'quote'), [('커버 분리', '1 | 커버 분리 | 커버의 나사를 푼다. | 육각 렌치')])
+        self.assertEqual(self.saved(doc, doc['outline'])['outline'], doc['outline'])
+
+    def test_adjacent_page_fields_are_recovered_and_table_numbers_stay(self):
+        other = table(40, 180, [['코드', '값'], ['REF-A', 'AX']])
+        doc = self.upload([table(40, 768, self.WORKS), [*table(40, 30, self.FIELDS), *other]])
+        self.assertEqual(self.values(doc, 'tool', 'caution'), [('니퍼', '손 끼임 주의'), ('렌치', '맨손 금지')])
+        self.assertEqual(list(self.places(doc)), ['PDF 1쪽 1번 표', 'PDF 2쪽 2번 표'])
+        self.assertIn('PDF 1쪽 1번 표: PDF 2쪽 1번 표에 이어진 공구·주의사항 칸을 함께 읽었습니다.', doc['error'])
+        self.assertEqual(self.saved(doc, doc['outline'])['outline'], doc['outline'])
+
+    def test_other_names_and_repeated_rows_on_the_next_page(self):
+        """규격과 토크만 이어져도, 순번 줄과 쪽마다의 머리글과 쪽 번호가 되풀이되어도 잇는다."""
+        rows = [self.WORKS[0], ['규격', 'M4', 'M6'], ['토크', '5 N·m', '8 N·m']]
+        pages = [[*lines(8, '가상 설비 조립 지침'), *table(40, top, cells), ('글', 280, 815, f'- {number} -')] for number, (top, cells) in enumerate(((760, self.WORKS), (30, rows)), 1)]
+        doc = self.upload(pages)
+        self.assertEqual(list(self.places(doc)), ['PDF 1쪽 1번 표'])
+        self.assertEqual(self.values(doc, 'spec', 'detail'), [
+            ('M4', '작업내용: 전선을 정리한다.\n규격: M4\n토크: 5 N·m'), ('M6', '작업내용: 덮개를 맞춘다.\n규격: M6\n토크: 8 N·m')])
+        self.assertIn('규격·토크 칸을 함께 읽었습니다', doc['error'])
+
+    def test_table_over_three_pages(self):
+        doc = self.upload([table(40, 768, self.WORKS), *(table(40, 30, [one]) for one in self.FIELDS)])
+        self.assertEqual(self.values(doc, 'tool', 'caution'), [('니퍼', '손 끼임 주의'), ('렌치', '맨손 금지')])
+        self.assertEqual(list(self.places(doc)), ['PDF 1쪽 1번 표'])
+
+    def test_steps_going_on_without_names(self):
+        """이름 없이 3번부터 이어진 표에는 앞 쪽의 이름을 다시 적는다."""
+        doc = self.upload([table(40, 740, self.WORKS + self.FIELDS[:1]), table(40, 30, [['3', '4'], ['벨트를 뺀다.', '축을 뺀다.'], ['지렛대', '']], width=343)])
+        self.assertEqual(self.values(doc, 'title', 'tool'), [('전선을 정리한다.', '니퍼'), ('덮개를 맞춘다.', '렌치'), ('벨트를 뺀다.', '지렛대'), ('축을 뺀다.', '')])
+        self.assertEqual(self.places(doc)['PDF 2쪽 1번 표'], '순번 | 작업내용 | 공구\n3 | 벨트를 뺀다. | 지렛대\n4 | 축을 뺀다.')
+
+    def test_uncertain_table_is_read_apart_with_a_note(self):
+        for name, later in (('세로선이 다름', table(40, 30, self.FIELDS, width=400)), ('사이에 다른 글', [*lines(8, '별도 교환 도구'), *table(40, 30, self.FIELDS)])):
+            with self.subTest(name):
+                doc = self.upload([table(40, 768, self.WORKS), later])
+                self.assertEqual(self.values(doc, 'tool'), [('',), ('',)])
+                self.assertEqual(list(self.places(doc)), ['PDF 1쪽 1번 표', 'PDF 2쪽 1번 표'])
+                self.assertIn('PDF 2쪽 1번 표: PDF 1쪽 1번 표에 이어진 표인지 확실하지 않아 따로 읽었습니다.', doc['error'])
+
+    def test_tables_are_read_even_if_joining_or_turning_fails(self):
+        pages = [table(40, 768, self.WORKS), table(40, 30, self.FIELDS)]
+        for name, count in (('continuation', 2), ('upright', 1)):
+            with self.subTest(name), mock.patch.object(scan.pdf, name, side_effect=ValueError), self.assertLogs(level='ERROR'):
+                parts = [part for page in scan.pdf.read_pages(write_pdf(pages)) for part in scan.pdf.sections(page)]
+                self.assertEqual(sum(part['locator'].endswith('표') for part in parts), count)
+
+
 class SavedFormTest(scan.ScanCase):
     def three(self, doc):
         return [(step['title'], step['detail'], step['caution'], step['tool']) for step in doc['outline']]

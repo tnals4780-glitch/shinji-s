@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import random
 import re
 import sys
 import tempfile
@@ -368,6 +369,101 @@ class ImageCase(ScanCase):
 
 
 class ReadTest(ImageCase):
+    def test_scan_process_pairs_use_written_labels_without_rotating_source(self):
+        source = ['공정명 | 베어링 교체', '실시 요령 | 베어링을 새것으로 교체한다.',
+                  '치공구 | 풀러', '판정 기준 | 누유 없음', '규격 | 6204',
+                  '주의사항 | 손 끼임 주의', '작성: 설비팀']
+        self.ai.answers[1] = source
+        doc = self.upload([[FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
+        stage, = self.get()['outline']
+        self.assertEqual((stage['title'], stage['tool'], stage['spec'], stage['caution']),
+                         ('베어링 교체', '풀러', '6204', '손 끼임 주의'))
+        self.assertEqual(stage['quote'], '\n'.join(source))
+        self.assertNotIn('작성:', stage['detail'])
+
+    def test_scan_compact_process_form_keeps_tool_and_source(self):
+        source = ['공정명 | 축 고정', '작업내용 | 공구 | 주의사항',
+                  '나사를 푼다. | 렌치 | 손 끼임 주의', '축을 닦는다. | 천']
+        self.ai.answers[1] = source
+        doc = self.upload([[FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
+        self.assertEqual(len(doc['outline']), 1)
+        self.assertEqual(doc['outline'][0]['tool'], '렌치 | 천')
+
+    def test_scan_numbered_heading_stays_with_table(self):
+        source = ['3. 덮개 교체', '순번 | 작업내용 | 공구',
+                  '1 | 나사를 푼다. | 렌치', '2 | 덮개를 연다. | 니퍼']
+        self.ai.answers[1] = source
+        doc = self.upload([[FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
+        self.assertEqual([step['title'] for step in doc['outline']], ['나사를 푼다.', '덮개를 연다.'])
+
+    def test_scan_mixed_blank_rows_keep_separator_positions(self):
+        source = ['순번 | 작업내용 | 규격 | 공구 | 주의사항',
+                  '1 | 나사를 푼다. | M8X20 | 렌치 | 손 끼임 주의',
+                  '2 | 덮개를 연다. |  | 니퍼 | 맨손 금지',
+                  '3 | 축을 닦는다. | 마른 천 | 분진 주의']
+        self.ai.answers[1] = source
+        doc = self.upload([[FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(' '.join(row.split()) for row in source))
+        self.assertEqual(len(doc['outline']), 3)
+        self.assertEqual(doc['outline'][1]['tool'], '니퍼')
+        self.assertEqual(doc['outline'][1]['caution'], '맨손 금지')
+
+    def test_scan_repeated_rows_are_deduplicated_in_120_variants(self):
+        rng = random.Random(1088)
+        page = {'page': 1, 'body': 0, 'lines': [], 'tables': []}
+        with mock.patch.object(manuals.store, 'one', return_value={'ok': 1}), \
+                mock.patch.object(llm, 'read_image') as read_image:
+            for case in range(120):
+                with self.subTest(case=case):
+                    horizontal = bool(case % 2)
+                    count = rng.randint(2, 5)
+                    work = [f'{i}번 나사를 푼다.' for i in range(1, count + 1)]
+                    tools = [f'렌치 {i}' for i in range(1, count + 1)]
+                    rows = ['순번 | 작업내용 | 공구', *[f'{i} | {act} | {tool}' for i, (act, tool) in enumerate(zip(work, tools), 1)]]
+                    source = rows if not horizontal else [
+                        ' | '.join(['순번', *map(str, range(1, count + 1))]),
+                        ' | '.join(['작업내용', *work]), ' | '.join(['공구', *tools]),
+                    ]
+                    read_image.return_value = source + source[rng.randrange(len(source)):] * rng.randint(1, 4)
+                    found, _, _ = manuals.read_images(1, b'', [page])
+                    self.assertEqual(found[1], '\n'.join(rows))
+
+    def test_scan_outer_bars_are_borders_not_blanks(self):
+        across = ['3. 덮개 교체', '| 순번 | 1 | 2 | 3 |', '|---|---|---|---|', '| 작업내용 | 나사를 푼다. | 덮개를 연다. | 축을 닦는다. |', '| 공구 | 렌치 | | 천 |']
+        down = ['| 순번 | 작업내용 | 공구 |', '|---|---|---|', '| 1 | 볼트를 조인다. | |', '| 2 | 덮개를 닫는다. | 니퍼 |']
+        self.ai.answers.update({1: across, 2: down})
+        doc = self.upload([[FULL], [FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '3. 덮개 교체\n순번 | 작업내용 | 공구\n1 | 나사를 푼다. | 렌치\n2 | 덮개를 연다. |\n3 | 축을 닦는다. | 천')
+        self.assertEqual(self.texts(doc, 2)['이미지 판독'], '\n'.join(down))
+        self.assertEqual([(step['title'], step['tool']) for step in self.get()['outline']],
+                         [('나사를 푼다.', '렌치'), ('덮개를 연다.', ''), ('축을 닦는다.', '천'), ('볼트를 조인다.', ''), ('덮개를 닫는다.', '니퍼')])
+        self.assertNotIn('스캔 표', doc['error'])
+
+    def test_scan_short_row_inside_a_table_does_not_cut_it(self):
+        source = ['순번 | 1 | 2', '작업내용 | 나사를 푼다. | 덮개를 연다.', '작업 시간 | 68초', '토크 | 10 N·m | 12 N·m']
+        self.ai.answers.update({1: source, 2: ['순번 | 작업내용', '1 | 축을 닦는다.', '2 | 볼트를 조인다.']})
+        doc = self.upload([[FULL], [FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
+        self.assertIn('스캔 표의 방향이나 빈칸 위치를 정하지 못해 읽은 순서를 유지한 쪽: 1쪽', doc['error'])
+
+    def test_scan_page_stays_as_read_when_turning_fails(self):
+        source = ['순번 | 작업내용 | 공구', '1 | 나사를 푼다. | 렌치', '2 | 덮개를 연다. | 니퍼']
+        self.ai.answers[1] = source
+        with mock.patch('ai.llm.pdf_scan_tables.turn_page', side_effect=IndexError), self.assertLogs(level='ERROR'):
+            doc = self.upload([[FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
+        self.assertEqual(len(doc['outline']), 2)
+
+    def test_scan_merged_value_keeps_source_and_warns(self):
+        source = ['순번 | 작업내용 | 공구', '1 | 나사를 푼다. | 렌치', '2 | 덮개를 연다. | [병합]']
+        self.ai.answers[1] = source
+        doc = self.upload([[FULL]])
+        self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
+        self.assertIn('[병합]', doc['error'])
+
     def test_scan_only(self):
         doc = self.upload([[FULL], [FULL]])
         self.assertEqual(self.ai.read, [1, 2])
