@@ -157,6 +157,19 @@ if (LIVE) {
     <span class="muted small">아직 저장하지 않았어요. 남겨 두면 내용 확인에 계속 보여요.</span>
     <button class="btn" type="button" id="leftoverDone">해결했어요. 저장하기</button>
     <button class="link" type="button" id="leftoverKeep">남겨 두고 저장하기</button></div>`
+  // 한 줄로 보이는 좁은 화면에서는 원문을 입력 칸 바로 위에 접어 둔다. 넓은 화면에서는 오른쪽에 펼쳐 둔다
+  const oneColumn = matchMedia('(max-width: 1199px)')
+  let originOpen = false // 좁은 화면에서 펼쳤는지. 단계를 옮겨도 그대로 둔다
+  const placeOrigin = () => {
+    const box = document.getElementById('origin'), form = document.getElementById('step-editor')
+    if (!box) return
+    const fold = box.querySelector('details'), narrow = oneColumn.matches && form
+    if (narrow) form.before(box)
+    else document.querySelector('.two-col').append(box)
+    fold.open = narrow ? originOpen : true
+    fold.ontoggle = () => { if (oneColumn.matches) originOpen = fold.open }
+  }
+  oneColumn.addEventListener?.('change', placeOrigin)
   // 단계 옮기기와 지우기. 저장을 눌러야 서버에 남는다
   const stepTools = () => {
     const last = draft.outline.length - 1
@@ -257,7 +270,7 @@ if (LIVE) {
             <p class="muted small" id="unsavedNote" ${unsaved ? '' : 'hidden'}>저장하지 않은 내용이 있어요.</p>
             ${step ? '' : messageLine()}
           </section>
-          <section class="card"><h2>원문</h2>
+          <section class="card" id="origin"><details open><summary class="link">원문과 사진 보기</summary><h2>원문</h2>
             <div id="step-page">${sourcePage(doc, step?.locator)}</div>
             <pre id="step-source">${esc(doc.sections.find(section => section.locator === step?.locator)?.text)}</pre>
             <h2>연결한 사진</h2>
@@ -272,7 +285,7 @@ if (LIVE) {
               <p>원문과 같은 글자: ${esc((photoFinding.verified_labels || []).join(', ') || '확인 필요')}</p></div>` :
               photoFinding?.status === 'unavailable' ? '<p>AI가 사진을 확인하지 못했어요. 직접 확인해 주세요.</p>' : ''}
             ${regions.map((_, index) => `<button type="button" class="btn" data-region="${index}">표시 위치 ${index+1}</button>`).join('')}
-          </section>
+          </details></section>
         </div><a class="btn" href="#/${editState.from}">${editState.from === 'preview' ? '미리보기로' : '내용 확인으로'} 돌아가기</a></main>`
     },
     mount() {
@@ -287,6 +300,7 @@ if (LIVE) {
         }).catch(showReviewError)
         return
       }
+      placeOrigin()
       const form = document.getElementById('step-editor')
       function updateDraft() {
         if (!form || !form.isConnected) return

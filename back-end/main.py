@@ -19,6 +19,7 @@ import local_db
 OWN_DATABASE = local_db.start()  # 아래의 store가 데이터베이스에 접속하므로 먼저 켠다
 try:
     import auth
+    import backup
     import courses
     import manuals
     import members
@@ -161,6 +162,8 @@ if __name__ == '__main__':
     if os.environ.get('WISYNC_OPEN') != '0':
         threading.Timer(1.5, webbrowser.open, [opened]).start()
     manuals.start()
+    if OWN_DATABASE:
+        backup.start()
     try:
         uvicorn.run(app, host=status.HOST, port=status.PORT, access_log=False)
     finally:
