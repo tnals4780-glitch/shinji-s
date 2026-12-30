@@ -8,6 +8,7 @@
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import accumulate
 
 from ai.llm.pdf_labels import TORQUE_UNIT, WORK_NAME, heading_name, is_labeled, is_mixed_spec, read_label
@@ -107,6 +108,7 @@ CAUTION_ROWS = 1200  # 주의사항 묶음 한 단계의 글자 수. 화면과 R
 
 # ---- 공정표 ----
 PROCESS_NAME = re.compile(r"(?:공\s*정\s*명|process(?:\s*name)?)\s*[:：]?", re.I)
+ONE_PROCESS = re.compile(r"(?!(?:전|후|앞|뒤|이전|다음|선행|후행|적용|대상|해당|관련|세부|주요|담당|작업)\s*공정).+공정")  # "조립 공정", "1공정". "적용 공정"은 이름표다
 FORM_LABEL = re.compile(
     r"자재|심볼|품\s*명|품\s*번|부품|규\s*격|사양|수\s*량|위\s*치|사진|그림|토크|torque|time|시간|공수|tool|공구|장비|note|비고"
     r"|특이\s*사항|주의|안전|^no\.?$|번호|순번|작\s*업\s*(?:방\s*법|내\s*용|순\s*서|명)|검사|확인|방향|조건", re.I)
@@ -189,6 +191,7 @@ def _column_kind(label):
     return "work" if label.strip().casefold() in WORK_COLUMNS or name in {column.replace(" ", "") for column in WORK_COLUMNS} else ""
 
 
+@lru_cache(4096)
 def _said(value):
     return not is_blank(value) and _compact(value) not in {_compact(word) for word in SKIP} and bool(re.search(r"\w", value))
 
@@ -244,12 +247,18 @@ def _split_table(header, rows, table=None):
     kinds = list(table.kinds) if table else [_column_kind(column) for column in columns]
     if not {"title", "work"}.intersection(kinds):
         return None
-    titled, title, lines, cautions = "title" in kinds, "", [], []
+    titled, title, said, lines, cautions = "title" in kinds, "", {}, [], []
     for row in rows:
         cells = [cell.strip() for cell in row.split("|")]
-        if not table and len(cells) != len(columns):
+        if table:
+            named = table.read(row)
+        elif len(cells) == len(columns):
+            named = zip(columns, kinds, cells)
+        elif row != rows[0]:
+            named = [("", "", cell) for cell in cells]  # 단계 아래에 붙은 "비고 | 신품 사용"
+        else:
             return None
-        for label, kind, cell in table.read(row) if table else zip(columns, kinds, cells):
+        for label, kind, cell in named:
             if kind == "index" or is_blank(cell):
                 continue
             if kind == "caution":
@@ -264,7 +273,11 @@ def _split_table(header, rows, table=None):
             else:
                 if kind == "work" and not titled:
                     title = title or _first_sentence(text)
+                elif kind == "work" or label and SENTENCE.search(text):
+                    said.setdefault(kind, _first_sentence(text))
                 lines.append(f"{label}: {text}" if label else text)
+    if not title and "" in map(str.strip, rows[0].split("|")):  # 작업명 칸을 아래로 합친 행은 작업 문장이 제목이다
+        title = said.get("work") or next(iter(said.values()), "")
     if not title:
         return None
     return Parts(_clean(title), "\n".join(lines) or ("" if cautions else title), "\n".join(cautions))
@@ -479,6 +492,7 @@ def split_rows(rows, *, title="", header="", hint="", warned=(), known=(), table
         parts = _split_table(header, [row for row in rows if "|" in row])
         if parts:
             return parts
+    rows = [" | ".join(filter(None, map(str.strip, row.split("|")))) if "|" in row else row for row in rows]  # 되살린 빈칸은 화면에 보이지 않게 뺀다
     text, pieces = _divided(rows, hint, warned, known)
     content = [piece for piece in pieces if not piece[2]]
     lead = content or pieces or [[0, len(text), False]]
@@ -501,6 +515,9 @@ def read_layout(section, carried=None):
     from ai.llm.pdf_tables import read_tables  # pdf_tables가 이 모듈을 쓰므로 여기서 불러온다.
     lines = section["text"].splitlines()
     blocks = _forms(section, lines)
+    if blocks and section.get("locator", "").endswith(" 이미지 판독"):
+        from ai.llm.pdf_scan_tables import read_process_pairs
+        blocks = read_process_pairs(lines, blocks)
     taken = {row for block in blocks for row in range(block.first, block.last + 1)}
     skipped = [number for number, text in enumerate(lines, 1) if (number not in taken and not _readable_row(text))
                or (number in taken and not _usable(text))]
@@ -521,8 +538,9 @@ def read_layout(section, carried=None):
 
 def carried_tables(sections):
     """{위치: 그 앞의 마지막 표}. 표와 표 사이의 본문은 건너뛴다."""
+    from ai.llm.pdf_grid import spread
     result, last = {}, None
-    for section in sections:
+    for section in map(spread, sections):
         result[section["locator"]] = last
         last = read_layout(section, last).last_table or (last if not section["locator"].endswith("표") else None)
     return result
@@ -945,18 +963,45 @@ def _process_title(cells):
     return (text[named.end():].strip(), cells[1:]) if named and re.search(r"[:：]\s*$", named[0]) else ("", [])
 
 
+def names_columns(rows):
+    """첫 줄이 "공정명 | 작업 시간 | 작업내용 | 공구"처럼 열 이름을 적은 줄인가. 그러면 양식이 아니라 보통 표다.
+
+    셋째 칸부터 모두 이름이고(두 칸뿐이면 둘째 칸이 이름이고), 바로 아랫줄에서 공정명과 같은 자리에 공정의 이름이 적혀 있어야 한다. rows: _table_rows의 행들
+    """
+    from ai.llm.pdf_grid import named  # pdf_grid와 pdf_tables가 이 모듈을 쓰므로 여기서 불러온다.
+    from ai.llm.pdf_tables import _named_work
+
+    def column(text):
+        return (named(text) or _is_label(text)) and not ONE_PROCESS.fullmatch(text)
+
+    (start, end, _), *others = rows[0][1]
+    below = next((cells for _, cells, covered in rows[1:] if cells and start in covered), None)  # 공정명이 두 줄 높이면 그다음 줄부터다
+    if not others or not below or below[0][:2] != (start, end) or INDEX.fullmatch(below[0][2]) or not all(column(text) for *_, text in others[1:] or others):
+        return False
+    name, work = below[0][2], _named_work(below[0][2])
+    titled = _named_work(others[0][2]) and not GENERIC_TITLE.fullmatch(others[0][2])  # "볼트 체결"처럼 양식의 제목일 수 있는 말
+    return (work or not titled) and (work and not titled or not column(name))
+
+
 def _forms(section, lines):
-    if not any(PROCESS_NAME.match(line.strip(" |")) for line in lines):
+    """공정명이 있는 양식의 단계들. 한 표를 읽으며 여러 번 묻고 검토 화면을 열 때마다 다시 읽으므로 기억해 둔다."""
+    if "merged_above" in section or not any(PROCESS_NAME.match(line.strip(" |")) for line in lines):  # 빈칸을 되살린 표(spread)는 양식이 아니다
         return []
+    return list(_read_forms(tuple(lines), section.get("grid") or "", *(tuple(map(tuple, section.get(name, ()))) for name in ("merged_cells", "merged_down"))))
+
+
+@lru_cache(1000)
+def _read_forms(lines, grid, merged_cells, merged_down):
+    section = {"grid": grid, "merged_cells": merged_cells, "merged_down": merged_down}
     grid, widths = _grid(section, lines)
     # 칸 자리를 알면 "공정명: 덮개 조립"처럼 글이 한 칸에만 있어도 표의 행이다.
     table = {number for number, line in enumerate(lines, 1) if "|" in line} if not grid else range(1, len(lines) + 1)
     rows = list(_table_rows(section, lines, grid))
-    starts = [index for index, (number, cells, _) in enumerate(rows) if number in table and _process_title(cells)[0]]
+    starts = [index for index, (number, cells, _) in enumerate(rows) if number in table and _process_title(cells)[0] and not names_columns(rows[index:])]
     if grid:
         starts = _form_starts(rows, lines, starts)
     forms = [_form(rows[start:end], lines, widths) for start, end in zip(starts, [*starts[1:], len(rows)])]
-    return [form for form in forms if form]
+    return tuple(form for form in forms if form)
 
 
 def _form_starts(rows, lines, found):
@@ -1157,17 +1202,22 @@ def parts_of(section, quote, cautions="", carried=None):
     cautions: 이 위치에서 이미 주의사항으로 저장한 글. 근거에 있으면 규칙이 몰라보는 문장이어도 주의사항으로 둔다.
     carried: carried_tables(sections)[위치]. 앞 쪽에서 이어진 표의 열 이름을 안다.
     """
+    from ai.llm.pdf_grid import spread
+    lines, section, spaced = section["text"].splitlines(), spread(section), bool(section.get("grid"))  # lines: 저장된 글의 줄. 줄 번호는 되살린 글과 같다
     layout, plain = read_layout(section, carried), _compact(quote.replace("|", ""))
     known = [line for line in cautions.splitlines() if _compact(line) and _compact(line.replace("|", "")) in plain]
     for block in layout.blocks:
-        if _compact(block.quote.replace("|", "")) == plain:
+        if _compact("".join(lines[block.first - 1:block.last]).replace("|", "")) == plain:
             return block.parts
     # 공정표의 근거는 빈칸을 접어 저장하므로 양쪽을 같은 모양으로 맞춰 자리를 찾는다.
     rows = [row for row in quote.splitlines() if _view(row)] or [quote]
-    views, written = [_clean(_view(row)) for row in rows], _numbered_views(section["text"].splitlines())
+    views, written = [_clean(_view(row)) for row in rows], _numbered_views(lines)
     place = next((index for index in range(len(written) - len(views) + 1)
                   if [text for _, text in written[index:index + len(views)]] == views), None)
     numbers = [number for number, _ in written[place:place + len(views)]] if place is not None else [0] * len(rows)
+    if place is not None and spaced:  # 저장한 근거에는 빈칸이 없으므로 빈칸을 되살린 원문의 행을 쓴다
+        spread_lines = section["text"].splitlines()
+        rows = [spread_lines[number - 1] for number in numbers]
     # 주의사항 묶음이나 공정표의 일부만 고른 근거
     inside = next((block for block in layout.blocks if block.first <= numbers[0] and numbers[-1] <= block.last), None)
     if inside and not inside.parts.detail:
