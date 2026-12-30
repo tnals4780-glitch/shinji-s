@@ -176,6 +176,18 @@ if (LIVE) {
       ${note && unsaved ? `<div class="step-tools">${undo ? `<button class="btn" type="button" id="undo-remove">지운 단계 되돌리기</button>` : ''}
         <button class="btn primary" type="submit" form="step-editor" id="save-top">저장</button></div>` : ''}`
   }
+  // 그림에서 읽은 단계는 원문 쪽 그림을 함께 보여 준다
+  const sourcePage = (doc, locator) => {
+    const page = (locator?.match(/(\d+)쪽/) || [])[1]
+    return fromImage(locator) && page && /\.pdf$/i.test(doc.filename) ? `<div class="source-view"><img class="page-image" src="${Api.pageImage(doc.id, page)}" alt="원문 ${page}쪽"></div>
+      <p class="muted small"><a class="link small" href="${Api.pageImage(doc.id, page)}" target="_blank" rel="noopener">원문 크게 보기 ↗</a> ${IMAGE_NOTE}</p>` : ''
+  }
+  // 제목과 주의사항은 새로 넣은 단계와, 이미지에서 읽은 단계의 "판독 고치기"를 눌렀을 때만 적는다. 서버(reviews.py)도 같은 규칙으로 막는다
+  const canWrite = (step) => !step.id || Boolean(step.fix_reading)
+  const lockNote = (step) => !step.id ? '' : step.fix_reading ? '<p class="notice blue small" id="lock-note">원문 그림과 견줘 제목과 주의사항을 고쳐 주세요. 고치기 전과 후, 고친 사람과 시각이 확인 기록에 남아요.</p>'
+    : step.from_image ? `<p class="muted small" id="lock-note">이미지에서 읽은 제목과 주의사항이에요. 잘못 읽었을 때만 고쳐 주세요.</p>
+      <button class="btn" type="button" id="fix-reading">판독 고치기</button>`
+    : '<p class="muted small" id="lock-note">제목과 주의사항은 원문 글자를 그대로 가져온 것이라 고칠 수 없어요.</p>'
   const openIssues = (step) => step.issues.filter((issue) => !step.holds?.[issue])
   // 있던 작업 설명은 비울 수 없다. 처음부터 비어 있던 단계는 작업 설명이나 주의사항 중 하나만 있으면 된다
   const needsDetail = (doc, step) => Boolean(doc.outline.find((one) => one.id === step.id)?.detail) || !step.caution.trim()
@@ -211,11 +223,13 @@ if (LIVE) {
           </select></label><button class="btn" type="button" id="append-step">단계 추가</button>
             ${step ? stepTools() : ''}
             ${step ? `<form id="step-editor" class="form">
-              <label>작업 제목<input name="title" maxlength="180" value="${esc(step.title)}" required></label>
+              <label>작업 제목<input name="title" maxlength="${canWrite(step) ? 180 : 200}" value="${esc(step.title)}" required aria-describedby="lock-note" ${canWrite(step) ? '' : 'readonly'}></label>
+              ${lockNote(step)}
               <label>작업 설명<textarea name="detail" maxlength="1600" ${needsDetail(doc, step) ? 'required' : ''}>${esc(step.detail)}</textarea></label>
               <p class="muted small" id="detail-note" ${needsDetail(doc, step) ? 'hidden' : ''}>주의사항이 있어서 작업 설명은 비워 두어도 돼요.</p>
+              <p class="muted small">규격 같은 칸을 바꾸면 작업 설명에 한 번 적힌 같은 값도 함께 바뀌어요. 여러 번 적혀 있으면 작업 설명에서 직접 고쳐 주세요.</p>
               ${STEP_FIELDS.map(([name, label]) => name === 'caution'
-                ? `<label>${label}<textarea name="caution" maxlength="4000" aria-describedby="caution-note">${esc(step.caution)}</textarea></label>
+                ? `<label>${label}<textarea name="caution" maxlength="4000" aria-describedby="caution-note lock-note" ${canWrite(step) ? '' : 'readonly'}>${esc(step.caution)}</textarea></label>
                   <p class="notice orange small" id="caution-note" ${cautionDiffers(step) ? '' : 'hidden'}>${CAUTION_NOTE} 그대로 쓰려면 저장할 때 사유를 적어요.</p>`
                 : `<label>${label}<textarea name="${name}" maxlength="4000" class="short">${esc(step[name])}</textarea></label>`).join('')}
               <label>원문 위치<select name="locator" required><option value="">원문 위치 선택</option>
@@ -244,6 +258,7 @@ if (LIVE) {
             ${step ? '' : messageLine()}
           </section>
           <section class="card"><h2>원문</h2>
+            <div id="step-page">${sourcePage(doc, step?.locator)}</div>
             <pre id="step-source">${esc(doc.sections.find(section => section.locator === step?.locator)?.text)}</pre>
             <h2>연결한 사진</h2>
             ${selectedPhoto ? `<div class="vision-image"><img class="page-image" src="${Api.photo(doc.id, selectedPhoto.name)}" alt="매뉴얼에 연결한 사진">
@@ -277,7 +292,9 @@ if (LIVE) {
         if (!form || !form.isConnected) return
         const data = new FormData(form)
         const step = draft.outline[selected]
-        for (const name of ['title', 'detail', 'locator', 'quote', ...STEP_FIELDS.map(([key]) => key)]) step[name] = data.get(name)
+        for (const name of ['title', 'detail', 'locator', 'quote', ...STEP_FIELDS.map(([key]) => key)]) {
+          if (canWrite(step) || !['title', 'caution'].includes(name)) step[name] = data.get(name)
+        }
         if (step.image !== data.get('image')) {
           step.image = data.get('image') || ''
           step.roi = null
@@ -296,7 +313,7 @@ if (LIVE) {
         unsaved = { save: async (leave) => { await save(leave); return !unsaved }, drop: () => { draft = null } }
         const line = document.getElementById('unsavedNote')
         if (line) line.hidden = false
-        if (note === '저장했어요.') { note = ''; document.getElementById('step-note').replaceChildren(); document.getElementById('step-note').removeAttribute('class') }
+        if (note.startsWith('저장했어요.')) { note = ''; document.getElementById('step-note').replaceChildren(); document.getElementById('step-note').removeAttribute('class') }
         message = '' // 고치기 시작하면 '저장했어요'를 지운다
         document.getElementById('edit-message')?.replaceChildren()
         document.getElementById('edit-message')?.removeAttribute('class')
@@ -383,12 +400,23 @@ if (LIVE) {
       if (!form) return
       form.addEventListener('input', touched)
       form.addEventListener('change', touched)
+      // 칸을 고치고 나오면 작업 설명도 바로 바꿔 보여 준다. 규칙은 내용 확인과 같다
+      for (const [name] of STEP_FIELDS) {
+        const box = form.elements[name]
+        let was = box.value
+        box.onchange = () => {
+          form.elements.detail.value = changeField({ detail: form.elements.detail.value, [name]: was }, name, box.value.trim()).detail
+          was = box.value
+        }
+      }
       form.elements.caution.oninput = form.elements.quote.oninput = () => {
         document.getElementById('caution-note').hidden = !cautionDiffers({ caution: form.elements.caution.value, quote: form.elements.quote.value })
         const needed = needsDetail(doc, { ...draft.outline[selected], caution: form.elements.caution.value })
         form.elements.detail.required = needed
         document.getElementById('detail-note').hidden = needed
       }
+      const fix = document.getElementById('fix-reading')
+      if (fix) fix.onclick = () => { updateDraft(); draft.outline[selected].fix_reading = true; redraw(); document.querySelector('#step-editor [name=title]').focus({ preventScroll: true }) }
       form.elements.image.onchange = () => { updateDraft(); redraw() }
       document.querySelectorAll('[data-region]').forEach(button => {
         button.onclick = () => {
@@ -403,6 +431,7 @@ if (LIVE) {
         }
       })
       form.elements.locator.onchange = () => {
+        document.getElementById('step-page').innerHTML = sourcePage(doc, form.elements.locator.value)
         document.getElementById('step-source').textContent =
           doc.sections.find(section => section.locator === form.elements.locator.value)?.text || ''
       }
@@ -465,9 +494,11 @@ if (LIVE) {
         const again = async () => { await save(leave, atTop); if (leave && !unsaved) leave() }
         if (askLeftover(again)) return
         try {
+          const held = draft.solved.some((step) => step.fix_reading && Object.keys(step.holds || {}).length)
           keep(await sendDraft())
-          if (atTop) note = '저장했어요.'
-          message = leave || atTop ? '' : '저장했어요.'
+          const saved = held && heldSteps(draft.outline).length ? '저장했어요. 판독을 고친 단계의 보류는 남아 있어요. 해결했으면 한 번 더 표시하고 저장해 주세요.' : '저장했어요.'
+          if (atTop) note = saved
+          message = leave || atTop ? '' : saved
           failed = false
           if (leave) return
         } catch (err) { fail(err, again) }

@@ -716,6 +716,9 @@ class DividedTest(RagCase):
         self.assertEqual(self.ask("배전반 조립 주의사항은?").answer, "주의: 맨손으로 만지지 않는다.")
         self.manual("펌프 정비", [step("1. 잔압을 뺀다.\n주의: 호스에 얼굴을 가까이하지 않는다."), step("2. 필터를 교환한다.")])
         self.assertEqual(self.ask("펌프 정비 주의사항은?").answer, "주의: 호스에 얼굴을 가까이하지 않는다.")
+        # 문장만 봐서는 주의사항인지 모르는 줄도 위에 "주의사항"이라고 적혀 있으면 함께 답한다.
+        self.manual("밸브 점검", [step("1. 밸브를 잠근다."), step("주의사항\n- 보호구를 착용한다.\n- 장갑을 낀다.")])
+        self.assertEqual(self.ask("밸브 점검 주의사항은?").answer, "- 보호구를 착용한다.\n- 장갑을 낀다.")
 
     def test_other_questions_are_not_lost_behind_the_caution(self):
         """주의사항과 함께 다른 것도 물으면 내용까지 답한다."""

@@ -24,11 +24,13 @@ const askSample = {
     const steps = [
       { step: 1, page: 2, title: '부스바 위치 확인', detail: '판넬 안쪽 ①번 위치에 부스바를 맞춘다.', caution: '' },
       { step: 2, page: 2, title: '볼트 가체결', detail: '볼트 4개를 손으로 먼저 끼운다.', caution: '' },
-      { step: 3, page: 3, title: '토크 체결', detail: 'M10 볼트를 토크 렌치로 조인다.\n토크: 40 N·m', caution: '이미 조인 볼트는 다시 조이지 않는다.' },
-    ].map((one) => ({ ...one, quote: `${one.step}. ${one.detail}${one.caution ? `\n주의: ${one.caution}` : ''}` }))
-    const answer = (text, generated, sources) => ({ status: text ? 'answered' : 'no_evidence', answer: text, generated, approved: manual === 'j6', sources, omitted: [] })
+      { step: 3, page: 3, title: '토크 체결', detail: 'M10 볼트를 토크 렌치로 조인다.\n토크: 40 N·m', caution: '주의: 이미 조인 볼트는 다시 조이지 않는다.' },
+    ].map((one) => ({ ...one, quote: `${one.step}. ${[one.detail, one.caution].filter(Boolean).join('\n')}` }))
+    const answer = (text, generated, sources, cautions_only = false) =>
+      ({ status: text ? 'answered' : 'no_evidence', answer: text, generated, cautions_only, approved: manual === 'j6', sources, omitted: [] })
     if (/순서|방법/.test(question)) return answer(steps.map((one) => one.detail).join('\n'), false, steps)
-    if (/토크|볼트|주의/.test(question)) return answer('M10 볼트는 토크 렌치로 40 N·m로 조입니다. 이미 조인 볼트는 다시 조이지 않습니다.', true, [steps[2]])
+    if (/주의/.test(question)) return answer(steps[2].caution, false, [steps[2]], true)
+    if (/토크|볼트/.test(question)) return answer('M10 볼트는 토크 렌치로 40 N·m로 조입니다.', true, [steps[2]])
     return answer('', false, [])
   },
 }
@@ -45,11 +47,22 @@ const askSources = (talk) => {
     ${talk.sources.length > 3 ? `<details class="ask-all"><summary>출처 ${talk.sources.length}곳 보기</summary><ul>${list}</ul></details>` : `<ul>${list}</ul>`}</div>`
 }
 
+// 주의사항은 AI가 고쳐 쓰지 않는다. 매뉴얼에 적힌 글을 그대로 답 옆에 보여 준다
+const askCaution = (text) => `<p class="notice orange small"><strong>주의사항</strong>\n${esc(text)}</p>`
+// 매뉴얼에 정리된 글을 그대로 보여 줄 때: 단계마다 제목, 내용, 주의사항을 나눠 적는다. 주의사항만 물었으면 내용은 뺀다
+const askStep = (one, cautionsOnly) => {
+  const plain = (text) => text.replace(/\s+/g, '')
+  const detail = cautionsOnly ? '' : one.detail
+  return `<li><span class="muted small">${one.step}단계</span><div>${
+    one.title && !plain(detail || one.caution).includes(plain(one.title)) ? `<p><strong>${esc(one.title)}</strong></p>` : ''}${
+    detail ? `<p>${esc(detail)}</p>` : ''}${one.caution ? askCaution(one.caution) : ''}</div></li>`
+}
+
 const askAnswer = (talk, index) => {
   if (talk.wait) return `<p class="ask-wait"><span class="spin" aria-hidden="true"></span><span>답을 찾고 있어요 <span id="askSeconds" aria-hidden="true"></span></span></p>
     <p class="muted small" id="askSlow" hidden>AI를 켠 뒤 첫 답은 1분 넘게 걸릴 수 있어요. 다른 화면에 다녀와도 돼요.</p>`
   if (talk.error) return `<p class="ask-error">${esc(talk.error)}</p><button class="btn" type="button" data-again="${index}">다시 물어보기</button>`
-  const cautions = [...new Set(talk.sources.map((one) => one.caution).filter((one) => one && !talk.answer.includes(one)))]
+  const cautions = [...new Set(talk.sources.map((one) => one.caution).filter(Boolean))]
   // 아직 확인하지 않은 항목, 원문과 다른 값 (서버의 checks)
   const checks = talk.sources.flatMap((one) => (one.checks || []).map((text) => [one, text]))
   const leftOut = talk.omitted.length ? `<div class="notice orange small"><strong>질문과 관련 있지만 답에 넣지 않은 단계가 있어요.</strong> 원문을 확인해 주세요.
@@ -58,10 +71,8 @@ const askAnswer = (talk, index) => {
   if (talk.status === 'unclear') return `<p>무엇의 순서를 묻는지 찾지 못했어요. "작업 순서 알려줘"처럼 묻거나, 매뉴얼에 적힌 작업 이름을 넣어 주세요.</p>${leftOut}`
   if (talk.status !== 'answered') return `<p>이 매뉴얼에서 답을 찾지 못했어요. 부품이나 작업 이름을 매뉴얼에 적힌 대로 넣어 다시 물어봐 주세요.</p>${leftOut}`
   return `
-    ${!talk.generated && talk.sources.length > 1
-      ? `<ol class="ask-steps">${talk.sources.map((one) => `<li><span class="muted small">${one.step}단계</span><span>${esc(one.detail)}</span></li>`).join('')}</ol>`
-      : `<p class="ask-text">${esc(talk.answer)}</p>`}
-    ${cautions.length ? `<div class="notice orange small"><strong>주의사항</strong>${cautions.map((one) => `<p>${esc(one)}</p>`).join('')}</div>` : ''}
+    ${talk.generated ? `<p class="ask-text">${esc(talk.answer)}</p>${cautions.length ? askCaution(cautions.join('\n')) : ''}`
+      : `<ol class="ask-steps">${talk.sources.map((one) => askStep(one, talk.cautions_only)).join('')}</ol>`}
     ${checks.length ? `<div class="notice orange small ask-checks"><strong>답을 쓰기 전에 원문과 비교해 주세요.</strong><ul>${checks.slice(0, 10).map(([one, text]) => `<li>${one.step}단계: ${esc(text)}</li>`).join('')}</ul>${checks.length > 10 ? `<p>그 밖에 ${checks.length - 10}개가 더 있어요.</p>` : ''}</div>` : ''}
     ${talk.generated ? '' : '<p class="muted small">매뉴얼에 정리된 글을 그대로 보여 드려요.</p>'}
     ${askSources(talk)}

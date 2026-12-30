@@ -131,7 +131,7 @@ ${`
         $('bar').style.width = m.status === 'waiting' ? '60%' : '80%'
         $('progressText').textContent = m.status === 'waiting'
           ? `다 올렸어요. ${m.ahead ? `차례를 기다리는 중 · 앞 순서 ${m.ahead}개` : '곧 변환을 시작해요'}`
-          : '변환 중 · 텍스트와 표를 읽고 있어요.'
+          : `변환 중 · ${m.progress || '텍스트와 표를 읽고 있어요.'}`
         await new Promise((resolve) => setTimeout(resolve, 2000))
         if (!onPage()) return null
         try { m = await Api.manual(m.id); misses = 0 } catch (err) {
@@ -160,7 +160,7 @@ ${`
       form.append('background', 'true')
       form.append('file', picked)
       try {
-        // 올리기는 실제 보낸 양(0~60%), 그 뒤는 대기 중·변환 중 상태를 보여 준다(변환 단계별 진행률은 서버가 알려 주지 않음)
+        // 올리기는 실제 보낸 양(0~60%), 그 뒤는 대기 중·변환 중 상태를 보여 준다(스캔한 쪽은 몇 번째를 읽는지 서버가 progress로 알려 준다)
         const sent = await Api.upload(form, (part) => { sending = { part }; showSending() })
         sending = null
         uploadDraft = {}
@@ -173,7 +173,7 @@ ${`
         if (!m) return
         $('bar').style.width = '100%'
         if (m.status === 'llm_wait') {
-          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI 연결 대기 중이라, AI가 연결되면 작업 단계를 정리해요.`
+          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI를 쓸 수 없어 기다리고 있어요. AI가 켜지면 저절로 이어서 정리해요.`
           return go('/home')
         }
         openJob(m)

@@ -1,0 +1,984 @@
+"""스캔 PDF 시험: 쪽 고르기, 300쪽 한도, 겹침, 실패, 내용 확인과 승인까지. 임시 PostgreSQL과 대역 AI, 합성 PDF만 쓴다.
+
+실행: python -B -m unittest discover -s back-end/tests
+"""
+import csv
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'back-end'), str(ROOT / 'ai'), str(ROOT / 'ai' / 'tests'), str(Path(__file__).parent)]
+from ai.llm.local import DEFAULT_MODEL, OllamaClient  # noqa: E402
+from pg_temp import TempPostgres, find_bin  # noqa: E402
+import scan_pages as draw  # noqa: E402
+from scan_pages import BODY, FULL, STEPS, W, footer, header_table, lines, long_header, number_only, table, tall_header, write_pdf  # noqa: E402
+
+try:
+    from ai.llm import pdf_vision as vision
+except ImportError:  # LLM 담당의 그림 읽기가 아직 없는 QA. 글 시험과 WithoutVisionTest만 돈다
+    vision = None
+
+PHOTO = ('그림', 300, 300, 555, 560)
+SHAPES = [('도형', 50 + column * 50, 120 + row * 30, 80 + column * 50, 135 + row * 30) for row in range(20) for column in range(9)]
+LONG = ['주전원 차단기를 내리고 잠금 장치를 건 다음 잔류 전압이 없는지 측정기로 두 번 확인한다.',
+        '받침대를 작업대 위에 올리고 네 모서리의 고정 구멍이 표시선과 맞는지 눈으로 확인한다.',
+        'M8 볼트 네 개를 손으로 먼저 끼우고 대각선 차례로 토크 렌치를 써서 25 N·m로 조인다.',
+        '조립한 받침을 손으로 흔들어 움직이지 않는지 보고 확인표에 작업자 이름과 시각을 적는다.']
+UNIQUE_HEADER = ['시험용 받침 조립 품질 보증과 시범 작업 지침서 제목 및 적용 범위 안내 표지 자료',
+                 '문서 관리 부서 시험 생산 기술 담당 문서 번호 WI-000-0001 개정 번호 Rev.703 시행 연도 이천이십육',
+                 '배포 부서 시험 교육 실습실과 시험 품질 확인 담당 승인 구분 시범 사용 전용 사본']
+SHORT = ['1. 로봇 전원을 끈다.', '2. 덮개 나사를 푼다.', '3. 벨트를 벗긴다.', '4. 새 벨트를 끼운다.', '5. 덮개를 닫는다.']
+HALF = ('그림', 40, 420, 555, 800)
+# 이름: (쪽들, 그림으로 읽어야 하는 쪽)
+KINDS = {
+    '글만 있는 문서': ([lines(60, *STEPS)] * 2, []),
+    '글자가 없는 스캔': ([[FULL]] * 2, [1, 2]),
+    '쪽 번호만 글자': ([number_only(n) for n in (1, 2, 3)], [1, 2, 3]),
+    '짧은 머리글과 본문 스캔': ([[('글', 40, 20, '시험용 작업지침서 WI-000-0001'), BODY, footer(n)] for n in (1, 2, 3)], [1, 2, 3]),
+    '표 머리글과 본문 스캔': ([[*header_table(n), BODY, footer(n)] for n in (1, 2, 3)], [1, 2, 3]),
+    '표 머리글과 본문 스캔 한 쪽': ([[*header_table(1), BODY, footer(1)]], [1]),
+    '높은 표 머리글과 스캔': ([tall_header(n) for n in (1, 2, 3)], [1, 2, 3]),
+    '높은 표 머리글과 스캔 한 쪽': ([tall_header(1)], [1]),
+    '되풀이되는 긴 표 머리글과 스캔': ([long_header(n) for n in (1, 2, 3)], [1, 2, 3]),
+    '쪽 전체 스캔 위에 표 머리글': ([[FULL, *header_table(n)] for n in (1, 2)], [1, 2]),
+    '머리글이 같은 글 쪽과 스캔 쪽': ([[*header_table(1), *lines(150, *STEPS)], [*header_table(2), BODY]], [2]),
+    '쪽의 일부만 차지하는 스캔': ([[('그림', 36, 254, 576, 382)]], [1]),
+    '띠로 조각난 스캔': ([[*(('그림', 0, y * 84, W, y * 84 + 84) for y in range(10)), footer(1)]], [1]),
+    '글자를 도형으로 바꾼 쪽': ([[*SHAPES, footer(1)]], [1]),
+    '그 쪽에만 있는 긴 머리글과 스캔': ([[*lines(40, *UNIQUE_HEADER), ('그림', 40, 290, 555, 700)]], [1]),
+    '긴 머리글과 바닥글 사이의 스캔': ([[*lines(40, *UNIQUE_HEADER), ('그림', 40, 290, 555, 740), ('글', 40, 800, '시험 생산 기술 담당 부서 보관용 사본, 무단 복사와 외부 반출을 금함')]], [1]),
+    '긴 머리글만 있고 그림이 없는 쪽': ([lines(40, *UNIQUE_HEADER)], []),
+    '번호 붙은 작업 문장과 아래 큰 사진': ([[*lines(40, *(f'{n}. {text}' for n, text in enumerate(LONG, 1))), ('그림', 40, 290, 555, 740)]], []),
+    '작업 문장 두 줄과 아래 큰 사진': ([[*lines(40, *LONG[:2]), ('그림', 40, 290, 555, 740)]], []),
+    '작업 문장 한 줄과 아래 큰 그림': ([[*lines(40, LONG[0]), ('그림', 40, 290, 555, 740)]], [1]),  # 문장이 하나면 머리글과 가를 수 없어 읽는다
+    '짧은 문장 다섯 줄과 반쪽 사진': ([[*lines(60, *SHORT), HALF]], []),
+    '짧은 문장 세 줄과 반쪽 사진': ([[*lines(60, *SHORT[:3]), HALF]], []),
+    '짧은 문장 두 줄과 반쪽 사진': ([[*lines(60, *SHORT[:2]), HALF]], []),
+    '위 사진과 가운데 문장 네 줄': ([[('그림', 40, 60, 555, 400), *lines(430, *SHORT[:4])]], []),
+    '짧은 문장 네 줄과 사진 두 장': ([[*lines(60, *SHORT[:4]), ('그림', 40, 200, 290, 780), ('그림', 300, 200, 555, 780)]], []),
+    '제목 한 줄과 스캔한 표': ([[('글', 40, 30, '3. 배선 작업표'), ('그림', 30, 70, 565, 800)]], [1]),
+    '같은 자리에 되풀이되는 문장 두 줄과 스캔': ([[*lines(40, '1. 보호구를 쓴다.', '2. 전원을 끈다.'), BODY]] * 2, [1, 2]),  # 되풀이되면 머리글이다
+    '이름뿐인 표와 아래 큰 사진': ([[*table(40, 40, [['부품 이름', '규격과 재질', '필요한 수량', '보관 장소']] + [[f'시험용 부품 {n}', '표면 처리 강철', '네 개씩 한 묶음', '두 번째 서랍']
+                                             for n in range(9)]), ('그림', 40, 290, 555, 740)]], [1]),  # 표 머리글과 가를 수 없어 읽는다
+    '글 본문과 작은 사진': ([[*lines(60, *STEPS), PHOTO]], []),
+    '글 본문과 반 넘는 사진': ([[*lines(60, *LONG), ('그림', 40, 300, 555, 790)]], []),
+    '머리글이 같고 글 본문과 반 넘는 사진': ([[*header_table(n), *lines(120, *(f'{chr(0xAC00 + n)} 공정: {t}' for t in LONG)), footer(n),
+                                     ('그림', 40, 230, 555, 790)] for n in (1, 2, 3)], []),
+    '틀이 같고 수치만 다른 공정표': ([[*header_table(n), *table(40, 120, [[f'순서 {row}', '받침 볼트 조임', f'{n + row}.5 N·m', '토크 렌치 사용'] for row in range(1, 21)]),
+                              ('그림', 40, 560, 555, 790)] for n in (1, 2, 3)], []),
+    '사진이 반을 넘고 글이 몇 마디뿐인 쪽': ([[*lines(60, *STEPS), ('그림', 40, 230, 555, 790)]], []),
+    '글 본문과 배경 그림': ([[FULL, *lines(100, *(LONG * 3))]], []),
+    '글자층이 있는 스캔': ([[FULL, *lines(100, *LONG, *STEPS, *LONG, *LONG)]], []),
+    '로고와 짧은 제목': ([[('그림', 40, 30, 120, 60), ('글', 200, 400, '시험 매뉴얼')]], []),
+    '쪽 번호만 있는 빈 쪽': ([[footer(1)]], []),
+}
+
+# 작업 문장 두 줄 아래에 붙인 그림: 이름 → (그림, 읽어야 하는가)
+INSIDE = {
+    '스캔 본문': (draw.scanned_text, True),
+    '스캔 표': (draw.scanned_table, True),
+    '1도 기운 본문': (lambda: draw.tilted(draw.scanned_text(), 1), True),
+    '반대로 기운 표': (lambda: draw.tilted(draw.scanned_table(), -1), True),
+    '흐린 본문': (lambda: draw.blurred(draw.scanned_text(), 1.8), True),
+    '흐리고 기운 표': (lambda: draw.blurred(draw.tilted(draw.scanned_table(), 1), 1.5), True),
+    '회색 바탕 본문': (lambda: draw.scanned_text(190, 50), True),
+    '회색 바탕에 기울고 흐린 본문': (lambda: draw.blurred(draw.tilted(draw.scanned_text(190, 50), -1, 190), 1.2), True),
+    '한 줄': (lambda: draw.few_lines('Verify the scanned calibration value at 6.5 mm.'), True),
+    '두 줄': (lambda: draw.few_lines(*draw.WORDS[:2]), True),
+    '짧은 값 한 줄': (lambda: draw.few_lines('Torque: 18 N-m'), True),
+    '회색 종이 한 줄': (lambda: draw.few_lines(draw.WORDS[0], paper=190), True),
+    '기울고 흐린 두 줄': (lambda: draw.blurred(draw.tilted(draw.few_lines(*draw.WORDS[:2]), 1), 1.5), True),
+    '빈 그림': (lambda: draw.few_lines(), False),
+    '회색 빈 그림': (lambda: draw.few_lines(paper=190), False),
+    '얼룩 하나': (draw.speck, False),
+    '설명 한 줄 붙은 사진': (lambda: draw.captioned(draw.photo(40, 220)), False),
+    '설명 한 줄 붙은 밝은 사진': (lambda: draw.captioned(draw.pale_photo()), False),
+    '설명 한 줄 붙은 도면': (lambda: draw.captioned(draw.drawing(0)), False),
+    '긴 설명이 붙은 원 하나': (lambda: draw.captioned(draw.one_circle(), 'Fig. 3  Seat of the bearing and the ring, seen from the front'), False),
+    '사진': (lambda: draw.photo(40, 220), False),
+    '어두운 사진': (lambda: draw.photo(5, 80), False),
+    '선으로 그린 도면': (lambda: draw.drawing(0), False),
+    '부품 번호와 치수가 흩어진 도면': (lambda: draw.drawing(18), False),
+    '글이 빽빽한 도면': (lambda: draw.drawing(40), False),
+    '글이 아주 빽빽한 도면': (lambda: draw.drawing(90), False),
+    '기운 도면': (lambda: draw.tilted(draw.drawing(18), 1), False),
+    '회로도': (draw.circuit, False),
+    '이름이 줄지은 배선도': (draw.wiring, False),
+    '지그재그': (draw.springs, False),
+    '두세 낱말만 적힌 그림': (draw.few_words, False),
+    '곡선 그래프': (draw.curve, False),
+}
+
+
+def two_lines(image):
+    return [*lines(40, *SHORT[:2]), ('그림', 60, 150, 535, 750, image)]
+
+
+def setUpModule():
+    """서버 모듈은 불러올 때 자료 폴더와 데이터베이스를 연다. 쓰던 자료에 닿지 않게 주소를 먼저 바꾼다."""
+    global courses, llm, manuals, measures, pdf, reviews, store, web
+    if not find_bin():
+        raise unittest.SkipTest('PostgreSQL 서버 도구(initdb)가 없어 시험하지 못함')
+    folder = tempfile.TemporaryDirectory(prefix='wisync-scan-', ignore_cleanup_errors=True)
+    unittest.addModuleCleanup(folder.cleanup)
+    server = TempPostgres(find_bin())
+    unittest.addModuleCleanup(server.stop)
+    server.start()
+    server.psql('postgres', 'postgres', '-c', 'GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE, SET TRUE')
+    server.psql('wisync_owner', 'wisync', '-f', ROOT / 'back-end' / 'tables.sql')
+    address = f"host=127.0.0.1 port={server.port} dbname=wisync user=wisync_app password={server.passwords['wisync_app']}"
+    changed = mock.patch.dict(os.environ, {'WISYNC_DATA_DIR': folder.name, 'WISYNC_CONTENT_DIR': '', 'DATABASE_URL': address,
+                                           'WISYNC_MIGRATION_DATABASE_URL': '', 'WISYNC_OLLAMA_PORT': '1'})  # 실제 AI를 부르지 않는다
+    changed.start()
+    unittest.addModuleCleanup(changed.stop)
+    import courses
+    import llm
+    import main
+    import manuals
+    import pdf
+    import reviews
+    import store
+    from database.db.directory import accounts
+    from values import measures
+    from fastapi.testclient import TestClient
+    unittest.addModuleCleanup(main.local_db.lock.close)  # 열려 있으면 임시 폴더가 지워지지 않는다
+    unittest.addModuleCleanup(store.pool.close)
+    with server.connect('wisync_owner') as db:
+        accounts.create_admin(db, 'reviewer', 'Test-Only-1234')
+        db.execute('UPDATE wisync.user_accounts SET must_change_password=false')
+    web = TestClient(main.app, base_url='http://localhost')
+    done = web.post('/api/login', json={'username': 'reviewer', 'password': 'Test-Only-1234'})
+    assert done.is_success, done.text
+
+
+def reply(content, reason='stop'):
+    return httpx.Response(200, json={'done': True, 'done_reason': reason, 'message': {
+        'role': 'assistant', 'content': content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)}})
+
+
+class StandIn:
+    """대역 AI. 그림은 answers의 {쪽: 줄 목록 또는 실패 이름}대로 답하고, 단계는 번호마다 하나로 묶는다."""
+
+    def __init__(self, answers=None, default=()):
+        self.answers, self.default, self.read, self.seen = answers or {}, default, [], lambda page: None
+
+    def __call__(self, request):
+        if request.url.path == '/api/tags':
+            return httpx.Response(200, json={'models': [{'name': DEFAULT_MODEL}]})
+        message = json.loads(request.content)['messages'][1]
+        data = json.loads(message['content'])
+        if message.get('images'):
+            return self.image(data['page'])
+        if 'pairs' in data:
+            return reply({'conflicts': [], 'references': []})
+        if 'titles' in data:
+            return reply({'machines': []})
+        if isinstance(data.get('left'), dict):
+            return reply({f'{side}_{part}': '없음' for side in ('left', 'right') for part in ('object', 'item', 'when')} | dict.fromkeys(('object_same', 'item_same', 'when_same'), True))
+        if 'left' in data:
+            return reply({'left_part': '가', 'right_part': '나', 'answer': 'same'})
+        ids, starts = [row['id'] for row in data['lines']], data.get('numbered_line_ids') or [row['id'] for row in data['lines'] if row['text'][0] in 'ⅠⅡⅢⅣ'] or [data['lines'][0]['id']]
+        ends = [ids[ids.index(start) - 1] for start in starts[1:]] + ids[-1:]
+        return reply({'steps': [{'first': first, 'last': last, 'facts': None} for first, last in zip(starts, ends)]})
+
+    def image(self, page):
+        self.read.append(page)
+        self.seen(page)
+        answer = self.answers.get(page, self.default)
+        if answer == '시간 초과':
+            raise httpx.ReadTimeout('늦음')
+        if answer == '꺼짐':
+            raise httpx.ConnectError('꺼짐')
+        if answer == '너무 긴 답':
+            return reply('{"lines": ["1. 볼트를', 'length')
+        if answer == '줄이 너무 많음':
+            return reply({'lines': [f'{n}행' for n in range(200)]})
+        if answer == '빈 응답':
+            return reply('')
+        return reply({'lines': answer})
+
+
+SCAN = ['1. 받침대를 작업대 위에 올린다.', '2. M8 볼트를 25 N·m로 조인다.', '주의: 전원을 켜지 않는다.']
+
+
+class ScanCase(unittest.TestCase):
+    def setUp(self):
+        self.ai = StandIn(default=SCAN)
+        if vision:
+            self.enterContext(mock.patch.object(vision, 'page_image', return_value=b'jpeg'))  # 그리기는 RenderTest에서 본다
+        self.enterContext(mock.patch.object(llm.module, 'client', lambda: OllamaClient(transport=httpx.MockTransport(lambda r: self.ai(r)))))
+
+    def upload(self, pages, convert=True):
+        source = pages if isinstance(pages, bytes) else write_pdf(pages)
+        done = web.post('/api/manuals', data={'process': '시험용 받침 조립', 'version': '1', 'revision_date': '2026-12-01'},
+                        files={'file': ('manual.pdf', source, 'application/pdf')})
+        self.assertTrue(done.is_success, done.text)
+        self.key = done.json()['id']
+        return self.convert() if convert else self.get()
+
+    def convert(self):
+        while manuals.convert_next():
+            pass
+        return self.get()
+
+    def get(self):
+        return web.get(f'/api/manuals/{self.key}').json()
+
+    def put(self, doc, steps, **more):
+        return web.put(f'/api/manuals/{self.key}/review', json={'revision': doc['revision'], 'steps': steps, **more})
+
+    def saved(self, doc, steps, **more):
+        done = self.put(doc, steps, **more)
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(done.json(), self.get())  # 다시 열어도 같다
+        return done.json()
+
+    def fixed(self, doc, steps, **more):
+        """사유를 묻는 값에는 사유를 적어 저장한다."""
+        asked = self.put(doc, steps, **more)
+        if asked.status_code == 422:
+            for one in asked.json()['mismatches']:
+                steps[one['step'] - 1]['confirmed'][one['value']] = '원문 그림 기준'
+            return self.saved(doc, steps, **more)
+        self.assertEqual(asked.status_code, 200, asked.text)
+        return self.get()
+
+    def log(self):
+        return list(csv.DictReader(io.StringIO(web.get(f'/api/manuals/{self.key}/review-log.csv').text.lstrip('\ufeff'))))
+
+    def refused(self, doc, index, why, **changes):
+        """단계 하나를 바꾼 요청이 거절되고, 저장된 값과 이력이 그대로인지 본다."""
+        steps, log = json.loads(json.dumps(doc['outline'])), self.log()
+        steps[index].update(changes)
+        done = self.put(doc, steps)
+        self.assertIn(done.status_code, (400, 409), done.text)
+        self.assertIn(why, done.json()['detail'])
+        self.assertEqual((self.get(), self.log()), (doc, log))
+
+    def texts(self, doc, page):
+        return {section['locator'].removeprefix(f'PDF {page}쪽').strip(): section['text']
+                for section in doc['sections'] if section['locator'].startswith(f'PDF {page}쪽')}
+
+
+class ChooseTest(unittest.TestCase):
+    def test_picks_scans_and_leaves_text_pages(self):
+        for name, (pages, wanted) in KINDS.items():
+            with self.subTest(name):
+                found = list(pdf.read_pages(write_pdf(pages)))
+                pdf.mark_scans(found)
+                self.assertEqual([page['page'] for page in found if page['scan']], wanted)
+
+    def test_looks_inside_the_picture_under_two_sentences(self):
+        for name, (make, wanted) in INSIDE.items():
+            with self.subTest(name):
+                found = list(pdf.read_pages(write_pdf([two_lines(make())])))
+                pdf.mark_scans(found)
+                self.assertEqual(found[0]['scan'], wanted)
+
+    def test_other_pages_are_not_looked_into(self):
+        """작업 문장이 하나뿐이거나 본문이 충분한 쪽의 결과는 그림 안을 보지 않고 정한다."""
+        image = draw.scanned_text()
+        for wanted, page in ((True, [*lines(40, SHORT[0]), ('그림', 60, 150, 535, 750, image)]), (True, [('그림', 0, 0, W, 842, image)]),
+                             (False, [*lines(300, *(LONG * 2)), ('그림', 60, 500, 535, 800, image)]), (False, lines(60, *STEPS))):
+            with mock.patch.object(pdf, 'written_picture', side_effect=AssertionError) as looked:
+                found = list(pdf.read_pages(write_pdf([page])))
+            pdf.mark_scans(found)
+            self.assertEqual((found[0]['scan'], looked.call_count), (wanted, 0))
+
+    def test_text_layer_over_the_picture_is_not_counted(self):
+        """글자층의 글은 이미 꺼냈으므로 그림의 글줄로 세지 않는다."""
+        source = write_pdf([two_lines(draw.scanned_text())])
+        with pdf.pdfplumber.open(io.BytesIO(source)) as document:
+            page = document.pages[0]
+            self.assertTrue(pdf.written_picture(source, page))
+            cover = [{'x0': 60, 'x1': 535, 'top': 150, 'bottom': 750}]
+            with mock.patch.object(type(page), 'chars', cover):
+                self.assertFalse(pdf.written_picture(source, page))
+
+    def test_page_that_cannot_be_drawn_is_left_as_text(self):
+        with mock.patch.object(pdf, 'written_picture', side_effect=ValueError), self.assertLogs(level='ERROR'):
+            found = list(pdf.read_pages(write_pdf([two_lines(draw.scanned_text())])))
+        pdf.mark_scans(found)
+        self.assertFalse(found[0]['scan'])
+
+    def test_page_that_cannot_be_parsed_is_read_as_picture(self):
+        with mock.patch.object(pdf, 'read_page', side_effect=ValueError):
+            found = list(pdf.read_pages(write_pdf([lines(60, *STEPS)])))
+        pdf.mark_scans(found)
+        self.assertTrue(found[0]['scan'])
+
+    def test_page_ranges(self):
+        self.assertEqual(manuals.page_ranges([1, 2, 3, 7, 9, 10]), '1~3, 7, 9~10쪽')
+        self.assertEqual(manuals.page_ranges([1, 3, 5, 6, 7], 2), '1, 3쪽 외 3쪽')
+
+
+class TextTest(ScanCase):
+    def test_text_pdf_is_kept_as_it_was(self):
+        doc = self.upload([lines(60, *STEPS[:2]), lines(60, *STEPS[2:])])
+        self.assertEqual((self.ai.read, doc['error']), ([], ''))
+        self.assertEqual([section['locator'] for section in doc['sections']], ['PDF 1쪽', 'PDF 2쪽'])
+        self.assertEqual(doc['sections'][0]['text'], '\n'.join(STEPS[:2]))
+        self.assertFalse(any('이미지' in issue for step in doc['outline'] for issue in step['issues']))
+
+    def test_many_text_pages_with_pictures_get_one_notice(self):
+        doc = self.upload([[*lines(60, *(f'{chr(0xAC00 + n)} 공정: {text}' for text in LONG)), PHOTO] for n in range(1, 41)])
+        self.assertEqual(self.ai.read, [])
+        notices = [line for line in doc['error'].split('\n') if '그림 속 글자는 읽지 않았어요' in line]
+        self.assertEqual(len(notices), 1)
+        self.assertIn('1~40쪽', notices[0])
+        self.assertFalse(any('이미지 판독' in section['locator'] for section in doc['sections']))
+
+
+class WithoutVisionTest(ScanCase):
+    """LLM 담당의 그림 읽기가 아직 없는 QA. 이 묶음은 pdf_vision.py가 없는 AI에서도 돌아야 한다."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(llm, 'vision', None, create=True))
+
+    def test_mixed_pdf_keeps_text_and_names_the_unread_page(self):
+        doc = self.upload([lines(60, *STEPS), [BODY]])
+        self.assertIn(doc['status'], ('draft', 'needs_review'))
+        self.assertIn('그림에서 글자를 읽지 못한 쪽: 2쪽', doc['error'])
+        self.assertTrue(doc['outline'])
+        self.assertEqual(self.ai.read, [])
+
+    def test_text_pdf_is_the_same(self):
+        self.assertEqual(self.upload([lines(60, *STEPS)])['error'], '')
+
+    def test_scan_only_is_refused_as_before(self):
+        doc = self.upload([[FULL]] * 2)
+        self.assertEqual((doc['status'], doc['error']), ('unreadable', '글자를 읽을 수 없는 스캔본이에요. 텍스트형 PDF로 다시 올려 주세요.'))
+
+
+class ImageCase(ScanCase):
+    def setUp(self):
+        super().setUp()
+        if not vision:
+            self.skipTest('LLM 담당의 그림 읽기(pdf_vision.py)가 없음')
+
+
+class ReadTest(ImageCase):
+    def test_scan_only(self):
+        doc = self.upload([[FULL], [FULL]])
+        self.assertEqual(self.ai.read, [1, 2])
+        self.assertEqual(self.texts(doc, 1), {'': '', '이미지 판독': '\n'.join(SCAN)})
+        self.assertEqual({step['locator'] for step in doc['outline']}, {'PDF 1쪽 이미지 판독', 'PDF 2쪽 이미지 판독'})
+        for step in doc['outline']:
+            self.assertEqual(len([issue for issue in step['issues'] if '이미지에서 읽은' in issue]), 1)
+            self.assertEqual(step['holds'], {})
+        bolt = next(step for step in doc['outline'] if '25' in step['detail'])
+        self.assertIn('이미지에서 읽은 수치를 원본과 대조하세요: 25 N·m', bolt['issues'])
+
+    def test_header_only_scan_is_read(self):
+        doc = self.upload([[*header_table(n), BODY, footer(n)] for n in (1, 2)])
+        self.assertEqual(self.ai.read, [1, 2])
+        self.assertIn('이미지 판독', self.texts(doc, 2))
+        self.assertIn('WI-000-0001', self.texts(doc, 2)['1번 표'])  # 머리글도 그대로 남는다
+
+    def test_mixed_page_has_each_row_once(self):
+        native = ['1. 간격재를 끼운다.', '토크: 12.5 N·m']
+        self.ai.answers[1] = ['1. 간격재를  끼운다', '토크 | 12.5 N·m', '1. 간격재를 끼운다. 토크: 12.5 N·m', '간격: 2.5 mm', '간격: 2.5 mm',
+                              '토크: 2.5 N·m']
+        doc = self.upload([[*lines(60, *native), BODY]])
+        self.assertEqual(self.texts(doc, 1), {'': '\n'.join(native), '이미지 판독': '간격: 2.5 mm\n토크: 2.5 N·m'})
+        self.assertEqual(sum('간격재를 끼운다' in step['quote'] for step in doc['outline']), 1)
+
+    def test_rows_with_different_cells_or_values_are_both_kept(self):
+        for native, seen, kept in (('게이지 | 12.5 | mm', '게이지 | 2.5 | mm', True), ('핀 | 12.5 | mm', '핀 |  | mm', True),
+                                   ('가 | 1 | 23', '가 | 12 | 3', True), ('핀 | 3 | 나', '나 | 3 | 핀', True),
+                                   ('게이지 12.5 mm', '게이지 | 12.5 | mm', False), ('가 | 3', '가 | [병합] | 3', False),
+                                   ('AB | C | 2.5 mm', 'A | BC | 2.5 mm', True), ('A | BC | 2.5 mm', 'A | BC | | 2.5 mm', False),
+                                   ('ABC 2.5 mm', 'A | BC | 2.5 mm', False), ('AB | C | 2.5 mm', 'ABC 2.5 mm', False),
+                                   ('핀 | 3\n볼트 | 4', '핀 | 3 | 볼트 | 4', False), ('핀 | 3\n볼트 | 4', '핀 | 3 볼트 | 4', False),
+                                   ('핀 | 3\n볼트 | 4', '핀 3 | 볼트 | 4', True), ('길이: | 3.', '길이 | 3', False)):
+            with self.subTest(seen):
+                self.assertEqual(manuals.new_rows([seen], native), [seen] if kept else [])
+
+    def test_all_repeated_rows_give_no_notice(self):
+        self.ai.answers[1] = STEPS[:1]
+        doc = self.upload([[*lines(60, *STEPS[:1]), BODY]])
+        self.assertEqual((self.ai.read, doc['error']), ([1], ''))
+        self.assertEqual(len(doc['outline']), 1)
+
+    def test_text_pages_with_photos_are_told_not_read(self):
+        """문장이 둘 이상 글자로 있으면 그림을 읽지 않는다. 그림에만 있는 값은 사람이 보도록 반드시 알린다."""
+        names = [name for name, (pages, want) in KINDS.items() if name.startswith(('짧은 문장', '위 사진', '작업 문장 두', '사진이 반을')) and not want]
+        self.assertEqual(len(names), 7)
+        for name in names:
+            with self.subTest(name):
+                doc = self.upload(KINDS[name][0])
+                self.assertEqual(self.ai.read, [])
+                self.assertIn('그림이 있는 쪽: 1쪽.', doc['error'])
+                self.assertIn('그림에만 있는 값이 있는지 원문에서 확인해 주세요.', doc['error'])
+
+    def test_scan_under_two_sentences_is_read_and_photo_is_told(self):
+        self.ai.answers[1] = [SHORT[1], '3. 간격 6.5 mm를 확인한다.']
+        doc = self.upload([two_lines(draw.scanned_text()), [*lines(40, *SHORT[2:4]), ('그림', 60, 150, 535, 750, draw.photo(40, 220))]])
+        self.assertEqual(self.ai.read, [1])
+        self.assertEqual(self.texts(doc, 1), {'': '\n'.join(SHORT[:2]), '이미지 판독': '3. 간격 6.5 mm를 확인한다.'})  # 원래 글은 남고 겹친 행은 더하지 않는다
+        self.assertIn('그림이 있는 쪽: 2쪽.', doc['error'])
+        self.assertEqual([step['from_image'] for step in doc['outline'] if '6.5 mm' in step['quote']], [True])
+
+    def test_one_scanned_line_under_two_sentences_is_read(self):
+        self.ai.answers[1] = ['3. 교정 값 6.5 mm를 확인한다.']
+        doc = self.upload([two_lines(draw.few_lines('Verify the scanned calibration value at 6.5 mm.')), [*lines(40, *SHORT[2:4]), ('그림', 60, 150, 535, 750, draw.few_lines())]])
+        self.assertEqual(self.ai.read, [1])
+        self.assertEqual([step['from_image'] for step in doc['outline'] if '6.5 mm' in step['quote']], [True])
+
+    def test_progress_tells_which_page(self):
+        seen = []
+        self.ai.seen = lambda page: seen.append((self.get()['progress'], self.get()['status']))
+        doc = self.upload([lines(60, *STEPS), [FULL], [FULL]])
+        self.assertEqual(seen, [('스캔한 쪽을 읽는 중 · 2쪽 가운데 1번째 (원문 2쪽)', 'converting'),
+                                ('스캔한 쪽을 읽는 중 · 2쪽 가운데 2번째 (원문 3쪽)', 'converting')])
+        self.assertEqual((doc['progress'], manuals.progress), ('', {}))
+
+    def test_scans_read_after_ai_is_connected(self):
+        with mock.patch.object(llm, 'module', None):
+            doc = self.upload([lines(60, *STEPS), [FULL]])
+            self.assertEqual(doc['status'], 'llm_wait')
+        doc = self.convert()
+        self.assertEqual(self.ai.read, [2])
+        self.assertIn('이미지 판독', self.texts(doc, 2))
+        self.assertEqual(doc['error'], '')
+
+    def test_deleting_stops_reading(self):
+        self.ai.seen = lambda page: web.delete(f'/api/manuals/{self.key}')
+        self.upload([[FULL]] * 5, convert=False)
+        while manuals.convert_next():
+            pass
+        self.assertEqual(self.ai.read, [1])
+
+
+class LimitTest(ImageCase):
+    """대상의 차례로 300쪽까지. 앞쪽 하나가 실패해도 301번째는 부르지 않는다."""
+
+    def check(self, count):
+        self.ai.default = ['1. 볼트를 조인다.']
+        self.ai.answers = {7: '시간 초과'}
+        text = {n: lines(60, f'{n}. 글로 적은 단계를 한다.') for n in (1, 101, 202)}  # 대상이 아닌 쪽
+        pages, scans = [], 0
+        while scans < count:
+            page = text.get(len(pages) + 1)
+            scans += page is None
+            pages.append(page or [FULL])
+        pages.append(lines(60, '9. 마지막 글 쪽이다.'))
+        targets = [n for n in range(1, len(pages)) if n not in text]
+        doc = self.upload(pages)
+        self.assertEqual(self.ai.read, targets[:300])
+        self.assertIn('그림에서 글자를 읽지 못한 쪽: 7쪽. 답이 너무 오래 걸려', doc['error'])
+        self.assertEqual(self.texts(doc, len(pages))[''], '9. 마지막 글 쪽이다.')
+        over = f'그림에서 글자를 읽지 못한 쪽: {targets[-1]}쪽. 그림으로 읽는 것은 문서 하나에 300쪽까지예요.'
+        (self.assertIn if count > 300 else self.assertNotIn)(over, doc['error'])
+        self.assertEqual('300쪽까지' in doc['error'], count > 300)
+
+    def test_299(self):
+        self.check(299)
+
+    def test_300(self):
+        self.check(300)
+
+    def test_301(self):
+        self.check(301)
+
+
+class FailureTest(ImageCase):
+    def test_other_pages_survive_and_reasons_are_shown(self):
+        self.ai.answers = {2: '시간 초과', 3: '너무 긴 답', 4: '줄이 너무 많음', 5: '빈 응답', 6: [], 7: ['[판독불가]'], 8: ['2. 핀을 끼운다.', '간격 | [판독불가]'],
+                           9: ['3. 덮개를 닫는다.', '가' * 1001]}
+        doc = self.upload([[FULL]] * 10)
+        self.assertEqual(self.ai.read, list(range(1, 11)))
+        for pages, why in (('2쪽', '오래 걸려'), ('3쪽', '중간에 끊겼어요'), ('4쪽', '줄이 너무 많아요'), ('5쪽', '빈 답'), ('6~7쪽', '글자를 찾지 못했어요')):
+            self.assertRegex(doc['error'], f'그림에서 글자를 읽지 못한 쪽: {pages}\\. [^\n]*{why}')
+        self.assertIn('일부 글자를 알아보지 못한 쪽: 7~8쪽', doc['error'])
+        self.assertIn('한 줄이 너무 길어 뺀 글이 있는 쪽: 9쪽', doc['error'])
+        self.assertEqual({step['locator'].split('쪽')[0] for step in doc['outline']}, {'PDF 1', 'PDF 8', 'PDF 9', 'PDF 10'})
+        self.assertEqual(doc['status'], 'needs_review')
+
+    def test_render_failure_is_one_page_only(self):
+        with mock.patch.object(vision, 'page_image', side_effect=[None, RuntimeError('깨짐'), b'jpeg']):
+            doc = self.upload([[FULL]] * 3)
+        self.assertIn('그림에서 글자를 읽지 못한 쪽: 1~2쪽. 쪽을 그림으로 바꾸지 못했어요.', doc['error'])
+        self.assertEqual(self.ai.read, [3])
+
+    def test_all_failed_tells_why_and_retry_starts_clean(self):
+        for name, pages in {'글자 없음': [[FULL]] * 2, '머리글만': [[*header_table(n), BODY] for n in (1, 2)]}.items():
+            with self.subTest(name):
+                self.ai = StandIn(default='시간 초과')
+                doc = self.upload(pages)
+                self.assertEqual(doc['status'], 'unreadable')
+                self.assertIn('스캔한 쪽에서 글자를 읽지 못했어요. 답이 너무 오래 걸려', doc['error'])
+                self.ai = StandIn(default=SCAN)
+                self.assertEqual(web.post(f'/api/manuals/{self.key}/retry').status_code, 200)
+                doc = self.convert()
+                self.assertEqual(doc['status'], 'needs_review')
+                self.assertNotIn('읽지 못', doc['error'])  # 지난 실패 안내가 남지 않는다
+                self.assertEqual(sum(section['locator'] == 'PDF 1쪽 이미지 판독' for section in doc['sections']), 1)
+
+    def test_no_steps_also_tells_the_unread_pages(self):
+        self.ai.answers[2] = '시간 초과'
+        doc = self.upload([[('글', 40, 60, '시험 매뉴얼')], [FULL]])
+        self.assertEqual(doc['status'], 'unreadable')
+        self.assertIn('작업 단계를 찾지 못했습니다', doc['error'])
+        self.assertIn('그림에서 글자를 읽지 못한 쪽: 2쪽. 답이 너무 오래 걸려', doc['error'])
+
+    def test_empty_answer_on_a_text_page_is_not_a_failure(self):
+        self.ai.answers[2] = []
+        doc = self.upload([lines(60, *STEPS), [*lines(60, '5. 결과를 적는다.'), BODY]])
+        self.assertIn('그림에서 새로 읽은 글이 없는 쪽: 2쪽', doc['error'])
+        self.assertNotIn('읽지 못한', doc['error'])
+
+    def test_ai_off_says_the_same_as_for_a_text_pdf(self):
+        self.ai = StandIn(default='꺼짐')
+        with mock.patch.object(StandIn, '__call__', lambda ai, request: ai.image(0)), mock.patch.object(manuals, 'wait_for_ai', return_value=False):
+            text = self.upload([lines(60, *STEPS)])
+            scan = self.upload([[FULL]] * 5)
+        self.assertEqual((scan['status'], scan['error']), (text['status'], text['error']))
+        self.assertEqual(scan['status'], 'llm_wait')
+        self.assertEqual(self.ai.read.count(0), len(self.ai.read))
+        self.ai = StandIn(default=SCAN)  # 켜지면 둘 다 이어서 정리한다
+        self.assertEqual((self.convert()['status'], self.ai.read), ('needs_review', [1, 2, 3, 4, 5]))
+
+    def test_ai_off_stops_at_the_first_page(self):
+        self.ai = StandIn(default='꺼짐')
+        self.assertEqual(self.upload([[FULL]] * 5)['status'], 'unreadable')
+        self.assertEqual(self.ai.read, [1])
+
+
+class ReviewTest(ImageCase):
+    def test_misread_values_fixed_reopened_and_fixed_again(self):
+        """판독이 틀린 제목, 주의사항, 규격을 고쳐 저장하고, 다시 열어 또 고친 뒤 승인한다."""
+        self.ai.answers[1] = ['1. 모형 잠금퓐 확인 8.5 mm', '주의: 전원을 켠다.', '2. 덮개를 닫는다.']
+        doc = self.upload([[FULL]])
+        first, second = doc['outline']
+        read = first['quote']
+        image = next(issue for issue in first['issues'] if '이미지에서 읽은 수치' in issue)
+        self.assertEqual(self.put(doc, doc['outline'], approve=True).status_code, 409)  # 확인하기 전에는 승인되지 않는다
+
+        # 수치 항목을 보류하고 제목과 주의사항을 고친다. 원문에 없는 글이라 사유를 받는다
+        first['holds'] = {image: '도면 담당자 확인'}
+        first.update(title='모형 잠금핀 확인', caution='주의: 전원을 켜지 않는다.', fix_reading=True)
+        asked = self.put(doc, [first, second])
+        self.assertEqual((asked.status_code, asked.json()['code']), (422, 'source_mismatch'))
+        first['confirmed'] = {one['value']: '원문 그림 기준' for one in asked.json()['mismatches']}
+        doc = self.saved(doc, [first, second])
+        first, second = doc['outline']
+        self.assertEqual((first['title'], first['caution'], first['holds']), ('모형 잠금핀 확인', '주의: 전원을 켜지 않는다.', {image: '도면 담당자 확인'}))
+        self.assertEqual(first['quote'], read)  # AI가 읽은 글은 그대로 남아 고친 내용과 구분된다
+        self.assertTrue(any(courses.NUMERIC.search(f"{first['title']} {issue}") for issue in first['holds']))  # 보류한 수치는 게시를 막는다
+
+        # 다른 단계를 고쳐도 보류가 남는다
+        second['tool'] = '손'
+        doc = self.fixed(doc, [first, second])
+        first, second = doc['outline']
+        self.assertEqual(first['holds'], {image: '도면 담당자 확인'})
+
+        # 수치를 고치고 그 항목만 푼다. 다시 열어 한 번 더 고친다
+        for wrong, right in (('8.5', '4.5'), ('4.5', '3.5')):
+            first['detail'], first['spec'] = first['detail'].replace(wrong, right), f'{right} mm'
+            first['issues'] = [issue for issue in first['issues'] if issue != image]
+            first['holds'] = {}
+            doc = self.fixed(doc, [first, second])
+            first, second = doc['outline']
+            self.assertEqual((first['spec'], first['title'], first['caution']), (f'{right} mm', '모형 잠금핀 확인', '주의: 전원을 켜지 않는다.'))
+        old = {**doc, 'revision': doc['revision'] - 1}
+        self.assertEqual(self.put(old, doc['outline']).status_code, 409)
+
+        for step in doc['outline']:
+            step['confirmed'].update({issue: '원문 그림과 비교함' for issue in step['issues']})
+            step['issues'] = []
+        doc = self.fixed(doc, doc['outline'], approve=True)
+        self.assertEqual(doc['status'], 'approved')
+        log = self.log()
+        self.assertIn(('수정', '규격', '4.5 mm', '3.5 mm'), [(row['한 일'], row['항목'], row['전 값'], row['새 값']) for row in log])
+        self.assertIn(('보류', image, '도면 담당자 확인'), [(row['한 일'], row['항목'], row['사유']) for row in log])
+
+
+class HoldTest(ImageCase):
+    """그림에서 읽은 수치를 보류하면 모르는 단위라도 게시를 막는다. 승인, 자료 만들기, 점검, 게시는 서버의 진짜 경로다."""
+    NUMBERS = ('45 N', '5 kN', '60 dB', '200 Ω', '50 lx', '3.5 mm', '12 V', '60도',
+               '45 [N]', '45(N)', '75 %RH', '3 인치', '5 톤', '5 킬로뉴턴', '3 메가파스칼', '220 볼트', '1/2"', '15˚', '1500 min⁻¹', '3 inches', '7 psig', 'pH 7',
+               'HRC 60', 'Ra ≤ 1.6', 'rpm 1500', 'N·m 40', '섭씨 30', 'φ10', '3 rev/min', '10 s⁻¹')
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(llm, 'can_generate', True))
+        self.enterContext(mock.patch.object(llm.module, 'make_content', self.content, create=True))
+
+    @staticmethod
+    def content(manual, steps, path, progress):
+        Path(path).write_bytes(bytes.fromhex('0000000866726565'))
+        return {'scenes': [{'no': step['no'], 'start': at, 'end': at + 1} for at, step in enumerate(steps)], 'seconds': len(steps),
+                'quiz': [{'prompt': '무엇을 쓰나요?', 'choices': ['시험용 표시', '파란 상자'], 'correct': 0, 'step': steps[0]['no'], 'explanation': '시험용'}]}
+
+    def read(self, text):
+        self.ai.answers[2] = [f'2. {text}']
+        doc = self.upload([lines(60, '1. 받침대를 작업대 위에 올린다.'), [FULL]])
+        self.assertEqual([step['from_image'] for step in doc['outline']], [False, True])
+        return doc
+
+    def published(self, doc, hold, old_issue=None):
+        """그림 단계를 보류하거나 확인해 승인하고 만든 뒤 (보류 점검을 통과했는가, 게시 응답)을 돌려준다."""
+        first, second = doc['outline']
+        first.update(issues=[], confirmed={issue: '맞음' for issue in first['issues']})
+        if old_issue:  # 고치기 전에 일반 문구로 저장된 단계
+            stored = store.one('SELECT outline FROM wisync.manuals WHERE manual_id=%s', (self.key,))['outline']
+            stored[1]['issues'] = second['issues'] = [old_issue]
+            store.execute('UPDATE wisync.manuals SET outline=%s WHERE manual_id=%s', (store.as_json(stored), self.key))
+        if hold:
+            second['holds'] = {issue: '도면 확인' for issue in second['issues']}
+        else:
+            second.update(issues=[], confirmed={issue: '원문 그림과 비교함' for issue in second['issues']})
+        doc = self.fixed(doc, doc['outline'], approve=True, without_held=hold)
+        self.assertEqual(doc['status'], 'approved')
+        made = web.post(f'/api/manuals/{self.key}/generate')
+        self.assertTrue(made.is_success, made.text)
+        while courses.make_next():
+            pass
+        checks = {one['id']: one['ok'] for one in web.get(f"/api/courses/{made.json()['id']}/checks").json()['checks']}
+        done = web.post(f"/api/courses/{made.json()['id']}/publish", json={'same_name': 'keep'})
+        self.assertEqual({name for name, ok in checks.items() if not ok}, set() if checks['holds'] else {'holds'})
+        return checks['holds'], done.status_code
+
+    def test_held_numbers_stop_publishing(self):
+        for number in self.NUMBERS:
+            with self.subTest(number):
+                doc = self.read(f'손잡이를 {number}에 맞춘다.')
+                self.assertTrue(any('이미지에서 읽은 수치' in issue and re.search(r'\d+', number)[0] in issue for issue in doc['outline'][1]['issues']), doc['outline'][1]['issues'])
+                self.assertEqual(self.published(doc, True), (False, 409))
+
+    def test_confirmed_numbers_are_published(self):
+        for number in self.NUMBERS:
+            with self.subTest(number):
+                self.assertEqual(self.published(self.read(f'손잡이를 {number}에 맞춘다.'), False), (True, 200))
+
+    def test_hold_saved_with_the_old_words_is_stopped_too(self):
+        for text, wanted in (('손잡이를 45 N으로 누른다.', (False, 409)), ('손잡이를 끝까지 누른다.', (True, 200))):
+            with self.subTest(text):
+                self.assertEqual(self.published(self.read(text), True, vision.IMAGE_REVIEW_ISSUE), wanted)
+
+    def test_numbers_without_a_unit_are_as_before(self):
+        for text in ('고리 4개를 건다.', '3쪽 그림을 본다.', '6번 단자를 잇는다.', '2 LED를 본다.', '스위치 "1"을 누른다.', '6각 볼트를 끼운다.',
+                     'HV 3호기를 끈다.', 'HB 2번 통을 연다.', 'A 3 용지를 넣는다.', 'SUS 304 판을 놓는다.'):
+            with self.subTest(text):
+                doc = self.read(text)
+                self.assertIn(vision.IMAGE_REVIEW_ISSUE, doc['outline'][1]['issues'])
+                self.assertEqual(self.published(doc, True), (True, 200))
+
+    def test_text_steps_are_as_before(self):
+        """글자로 읽은 단계의 보류는 전처럼 제목과 문구로만 본다."""
+        step = {**{name: '' for name in ('part', 'tool', 'spec', 'condition', 'direction', 'caution')}, 'title': '손잡이를 45 N으로 누른다.', 'detail': '손잡이를 45 N으로 누른다.',
+                'quote': '손잡이를 45 N으로 누른다.', 'issues': ['작업 순서를 확인하세요.'], 'holds': {'작업 순서를 확인하세요.': '확인 중'}, 'confirmed': {}, 'no': 2}
+        for locator, wanted in (('PDF 2쪽', True), ('PDF 2쪽 이미지 판독', False)):
+            row = {'id': 0, 'manual': 0, 'revision': 1, 'status': 'review', 'error': ''}
+            with mock.patch.object(courses, 'approved_steps', return_value=([], [{**step, 'locator': locator}])), \
+                    mock.patch.object(courses, 'body_of', return_value={}), mock.patch.object(courses, 'video_path', return_value=None), \
+                    mock.patch.object(store, 'one', return_value={'status': 'approved', 'revision': 1}):
+                self.assertEqual({one['id']: one['ok'] for one in courses.run_checks(row)['checks']}['holds'], wanted)
+
+    def test_what_counts_as_a_number(self):
+        def found(text):
+            return measures({**{name: '' for name in ('part', 'tool', 'spec', 'condition', 'direction', 'caution')}, 'title': text, 'detail': '', 'quote': text})
+        for text in ('45N', '5kN으로 누른다', '200 \u2126', '30 ㎛', '10 ㏀', '힘 | 45 | N', '하중(kN) | 5', '10-20 kN', '-5 dB', '5 kgf/cm²', '60도에서', '볼트 M8을 45 N으로',
+                     '45 (N)', '45 [kN]', '45 (N·m)', '45 [kgf/cm²]', '1500 (r/min)', '힘 45 | [N]', '목표 45 (N)', '75% RH', '3인치를', '3 피트', '5톤으로', '5 킬로그램', '5 킬로와트', '3 마이크로미터', '2 기압',
+                     '3 파운드', '3 갤런', '3 칼로리', '3 루멘', '3 제곱미터', '높이 | 3 | 인치', '1-1/2" 관', '30"', '1/2” 관', '"준비"를 누르고 1/2" 관', '스위치 "1"과 30" 관', '15˚로',
+                     '1500 min-1', '20 liters', '5 tons', 'pH: 6.5', 'pH7', '24볼트로', '단자 220 볼트',
+                     'HRC60', 'HRC 58~62', '경도 | HRC | 60', '경도(HRC) 60', 'HBW 200', 'Hv 500', '쇼어 A 70', 'Shore D 50', 'Ra1.6', 'Ra=3.2', 'Rmax 12.5', 'RPM: 1500', '회전수 rpm | 1500', 'MPa 0.5', 'mm 10', '영하 5',
+                     'Ø10 구멍', 'φ10 볼트', '300 룩스', '50 프로만', '3 줄/초로', '5 h⁻¹'):
+            self.assertTrue(found(text), text)
+        self.assertEqual([found(text) for text in ('경도(HRC) 60', '경도 [HRC]: 60', '힘 45 [N]')], [['HRC 60'], ['HRC: 60'], ['45 [N]']])  # 확인 문구에 괄호 한쪽만 남지 않는다
+        for text in ('4. 볼트를 조인다.', '볼트 M8 4개', '4 M3 나사', 'WI-000-0001 Rev.3', '1. LED 확인', '① LED를 본다', '2 PCS', 'M8x20 볼트', 'A4 용지',
+                     '볼트 4개', 'M8 볼트', '6각 볼트', '3번 볼트', 'M8 × 20 볼트', '2 | 볼트 | 4', '그림 5 볼트', '2 | 인치 렌치 | 1', '3 | 톤백 | 1', '4. 인치 나사', '그림 5(A)', '표 3 (N)',
+                     '볼트 4 (EA)', '4 (개)', '10 (분)', '2 (예비)', '스위치 "1"을', '스위치 “1”을', "스위치 '1'을", '"LED 2", "LED 3"', '스위치 1 "켜짐"', '3개 "정상"', '2차 조임', '3호기', '2층', '2시간', '2026-12-29', 'WI-31-07', 'PH 2 드라이버',
+                     'HV 30호기', 'HB 2번 통', 'A 3 용지', 'R3 단추', 'SUS 304', 'KS B 1002', 'RS-232', 'CH 2', 'HR 3', 'HMI 2', 'HRC 표를 1장', '단위 mm²', '3 프로그램', '3 프로파일'):
+            self.assertEqual(found(text), [], text)
+
+
+class LockTest(ScanCase):
+    """글자로 읽은 단계의 제목과 주의사항은 화면을 거치지 않은 요청으로도 바뀌지 않는다. 그림 읽기가 없는 AI에서도 돈다."""
+
+    def test_text_title_and_caution_are_refused(self):
+        doc = self.upload([lines(60, *STEPS, '주의: 전원을 켜지 않는다.')])
+        for key in ('title', 'caution'):
+            for flag in ({}, {'fix_reading': True}, {'fix_reading': True, 'from_image': True}):
+                with self.subTest(key=key, flag=flag):
+                    self.refused(doc, -1, '원문 글자를 그대로 가져온', **{key: '바꾼 글'}, **flag)
+
+    def test_text_step_other_fields_are_saved_as_before(self):
+        doc = self.upload([lines(60, *STEPS)])
+        title, detail = doc['outline'][0]['title'], doc['outline'][0]['detail']
+        doc['outline'][0].update(detail=detail + ' 두 번 확인한다.', spec='M8', tool='렌치')
+        doc = self.fixed(doc, doc['outline'])
+        self.assertEqual([doc['outline'][0][key] for key in ('title', 'detail', 'spec', 'tool')], [title, detail + ' 두 번 확인한다.', 'M8', '렌치'])
+        self.assertEqual([row['항목'] for row in self.log() if row['한 일'] == '수정'], ['작업 설명', '공구', '규격'])
+
+    def test_added_step_writes_its_own_title(self):
+        doc = self.upload([lines(60, *STEPS)])
+        new = {'title': '관리자가 적은 제목', 'detail': STEPS[0], 'caution': '관리자가 적은 주의', 'quote': STEPS[0][:8], 'locator': 'PDF 1쪽'}
+        doc = self.fixed(doc, [{**new, 'confirmed': {}}, *doc['outline']])
+        self.assertEqual((doc['outline'][0]['title'], doc['outline'][0]['caution']), (new['title'], new['caution']))
+        self.refused(doc, 0, '원문 글자를 그대로 가져온', title='나중에 바꾼 제목')
+
+    # ---- 지우고 다시 더하기 ----
+    TEXT = ['1. 받침대를 올린다.', '공구: 렌치', '2. 볼트를 끼운다.', '공구: 렌치', '3. 덮개를 닫는다.', '주의: 손을 넣지 않는다.', '비고: 두 사람이 한다.', '4. 표를 적는다.']
+
+    def new(self, step, **changes):
+        return {**step, 'id': 0, 'confirmed': {}, 'issues': [], 'holds': {}, **changes}
+
+    def again(self, doc, step, *words, removed=()):
+        """단계를 더하는 요청이 거절되고, 저장된 값과 이력이 그대로인지 본다."""
+        log, gone = self.log(), {one['id'] for one in removed}
+        done = self.put(doc, [*(one for one in doc['outline'] if one['id'] not in gone), step], removed=list(removed))
+        self.assertEqual(done.status_code, 400, done.text)
+        for word in words:
+            self.assertIn(word, done.json()['detail'])
+        self.assertEqual((self.get(), self.log()), (doc, log))
+
+    def test_deleted_text_step_cannot_return_with_other_words(self):
+        doc = self.upload([lines(40, *self.TEXT)])
+        third = doc['outline'][2]
+        self.assertEqual(third['locator'], 'PDF 1쪽')
+        original = f"제목은 「{third['title']}」"
+        cut = [{'id': 3, 'reason': '제목 정리'}]
+        rows = third['quote'].split('\n')
+        changes = [dict(title='바꾼 제목'), dict(caution='바꾼 주의'), dict(caution='새 주의' if not third['caution'] else ''),
+                   dict(title='바꾼 제목', quote=third['quote'][:-1]), dict(title='바꾼 제목', quote=rows[0]), dict(title='바꾼 제목', quote=rows[-1]),
+                   dict(title='바꾼 제목', quote=rows[0][3:6]), dict(title='바꾼 제목', quote='  '.join(rows)),
+                   dict(title='바꾼 제목', quote='\n'.join(self.TEXT[3:5])), dict(title='바꾼 제목', quote='\n'.join([rows[-1], self.TEXT[-1]]))]
+        for change in changes:
+            with self.subTest('한 번에', change=change):
+                self.again(doc, self.new(third, **change), '지운 단계와 같은 원문', original, removed=cut)
+        doc = self.fixed(doc, [one for one in doc['outline'] if one['id'] != 3], removed=cut)
+        self.assertEqual(len(doc['outline']), 3)  # 지우기만 하는 것은 된다
+        for change in changes:
+            with self.subTest('나중에', change=change):
+                self.again(doc, self.new(third, **change), '지운 단계와 같은 원문', original)
+        # 다른 것을 저장한 뒤에도 막는다
+        doc['outline'][0]['tool'] = '손'
+        doc = self.fixed(doc, doc['outline'])
+        self.again(doc, self.new(third, title='바꾼 제목'), original)
+
+    def test_other_orders_do_not_open_the_same_way(self):
+        doc = self.upload([lines(40, *self.TEXT)])
+        third = doc['outline'][2]
+        cut = [{'id': 3, 'reason': '정리'}]
+        # 먼저 다른 제목으로 더하고 원래 단계를 나중에 지운다
+        added = self.fixed(doc, [*doc['outline'], self.new(third, title='바꾼 제목')])
+        done = self.put(added, [one for one in added['outline'] if one['id'] != 3], removed=cut)
+        self.assertEqual(done.status_code, 400, done.text)
+        self.assertIn('같은 원문', done.json()['detail'])
+        # 더한 단계를 먼저 지우면 된다
+        doc = self.fixed(added, added['outline'][:-1], removed=[{'id': 5, 'reason': '겹침'}])
+        # 다른 근거로 더한 뒤 근거를 지운 단계의 글로 옮긴다
+        doc = self.fixed(doc, [*(one for one in doc['outline'] if one['id'] != 3), self.new(third, title='따로 적은 제목', caution='', quote=self.TEXT[1] + self.TEXT[2])], removed=cut)
+        moved = json.loads(json.dumps(doc['outline']))
+        moved[-1]['quote'] = third['quote']
+        done = self.put(doc, moved)
+        self.assertEqual(done.status_code, 400, done.text)
+        self.assertIn('같은 원문', done.json()['detail'])
+        self.assertEqual(self.get(), doc)
+
+    def test_moving_the_source_before_deleting_is_refused(self):
+        doc = self.upload([lines(40, *self.TEXT)])
+        third = json.loads(json.dumps(doc['outline'][2]))
+        doc['outline'][2]['quote'] = self.TEXT[-1]
+        doc = self.fixed(doc, doc['outline'])
+        doc = self.fixed(doc, [one for one in doc['outline'] if one['id'] != 3], removed=[{'id': 3, 'reason': '정리'}])
+        self.again(doc, self.new(third, title='바꾼 제목'), '같은 원문')
+
+    def test_same_title_twice_does_not_release_the_original(self):
+        doc = self.upload([lines(40, *self.TEXT)])
+        third = doc['outline'][2]
+        doc = self.fixed(doc, [*doc['outline'], self.new(third)])
+        doc = self.fixed(doc, [one for one in doc['outline'] if one['id'] not in (3, 5)], removed=[{'id': 3, 'reason': '정리'}, {'id': 5, 'reason': '정리'}])
+        self.again(doc, self.new(third, title='바꾼 제목'), '같은 원문')
+
+    def test_deleted_step_comes_back_with_its_own_words(self):
+        for once in (True, False):
+            with self.subTest(once=once):
+                doc = self.upload([lines(40, *self.TEXT)])
+                third = doc['outline'][2]
+                cut, rest = [{'id': 3, 'reason': '잘못 지움'}], [one for one in doc['outline'] if one['id'] != 3]
+                back = self.new(third, detail=third['detail'] + ' 천천히 한다.')
+                if once:
+                    doc = self.fixed(doc, [*rest[:2], back, *rest[2:]], removed=cut)
+                else:
+                    doc = self.fixed(doc, rest, removed=cut)
+                    doc = self.fixed(doc, [*doc['outline'][:2], back, *doc['outline'][2:]])
+                step = doc['outline'][2]
+                self.assertEqual([step[key] for key in ('title', 'caution', 'quote', 'detail')], [third['title'], third['caution'], third['quote'], back['detail']])
+                step['tool'] = '손'  # 되살린 뒤에도 나머지 칸은 고친다
+                doc = self.fixed(doc, doc['outline'])
+                gone, back = (next(row for row in self.log() if word in (row['한 일'], row['항목'])) for word in ('단계 지우기', '단계 추가'))
+                self.assertEqual(gone['사유'], '잘못 지움')
+                for text in (gone['전 값'], back['새 값']):
+                    self.assertIn(f"제목: {third['title']}", text)
+                    if third['caution']:  # 예전 AI는 이 칸을 채우지 않는다
+                        self.assertIn(f"주의사항: {third['caution']}", text)
+
+    def test_other_sources_can_be_added_after_deleting(self):
+        doc = self.upload([lines(40, *self.TEXT), lines(40, *self.TEXT)])
+        third = doc['outline'][2]
+        doc = self.fixed(doc, [one for one in doc['outline'] if one['id'] != 3], removed=[{'id': 3, 'reason': '정리'}])
+        for quote, locator in ((self.TEXT[0], 'PDF 1쪽'), ('\n'.join(self.TEXT[:2]), 'PDF 1쪽'), (third['quote'], 'PDF 2쪽')):  # 남은 단계의 글, 다른 쪽의 같은 글
+            doc = self.fixed(doc, [*doc['outline'], self.new(third, title='따로 적은 제목', caution='', quote=quote, locator=locator)])
+        self.assertEqual([one['title'] for one in doc['outline'][-3:]], ['따로 적은 제목'] * 3)
+
+    def test_typo_in_an_added_step_can_be_replaced(self):
+        """AI가 만든 단계가 아니라 관리자가 새 근거로 더한 단계는, 지우고 제목을 다시 적을 수 있다."""
+        doc = self.upload([lines(40, '머리말 글이다', '여기에도 글이 있다', *self.TEXT)])
+        free = next(line for line in ('머리말 글이다', '여기에도 글이 있다') if not any(line in one['quote'] for one in doc['outline']))
+        new = {'title': '오타 제몯', 'detail': free, 'caution': '적은 주의', 'quote': free, 'locator': 'PDF 1쪽'}
+        doc = self.fixed(doc, [*doc['outline'], {**new, 'confirmed': {}}])
+        self.assertIn('주의사항: 적은 주의', next(row for row in self.log() if row['한 일'] == '단계 추가')['새 값'])
+        doc = self.fixed(doc, doc['outline'][:-1], removed=[{'id': len(doc['outline']), 'reason': '오타'}])
+        doc = self.fixed(doc, [*doc['outline'], {**new, 'title': '오타 제목', 'confirmed': {}}])
+        self.assertEqual(doc['outline'][-1]['title'], '오타 제목')
+
+    def test_quote_must_have_letters(self):
+        doc = self.upload([lines(40, *self.TEXT)])
+        self.again(doc, self.new(doc['outline'][0], title='바꾼 제목', quote='|'), '원문 근거')
+
+    def test_provenance_rules(self):
+        sections = [{'locator': 'PDF 1쪽', 'text': '볼트를 조인다.'}, {'locator': 'PDF 1쪽 1번 표', 'text': '토크 | 12 N·m'},
+                    {'locator': 'PDF 1쪽 이미지 판독', 'text': '볼트를 조인다. 핀을 끼운다.'}, {'locator': 'PDF 11쪽', 'text': '핀을 끼운다.'}]
+        for locator, quote, wanted in (('PDF 1쪽', '볼트를 조인다.', False), ('PDF 1쪽 이미지 판독', '핀을 끼운다.', True),
+                                       ('PDF 1쪽 이미지 판독', '볼트를  조인다.', False), ('PDF 1쪽 이미지 판독', '토크 12 N·m', False),
+                                       ('PDF 1쪽 이미지 판독', '|', False)):
+            with self.subTest(locator=locator, quote=quote):
+                self.assertIs(manuals.read_from_image({'locator': locator, 'quote': quote}, sections), wanted)
+
+
+class FixReadingTest(ImageCase):
+    """그림에서 읽은 단계만, 판독 고치기로 보낼 때만 제목과 주의사항이 바뀐다."""
+
+    def mixed(self):
+        """1쪽은 글자 단계 하나, 2쪽에는 글자 단계 하나와 그림 단계 둘이 섞여 있다."""
+        self.ai.answers[2] = ['8. 모형 잠금퓐 확인', '주의: 85도에서 만지지 않는다.', '9. 덮개를 닫는다.']
+        doc = self.upload([lines(60, '1. 간격재를 끼운다.'), [*lines(60, '2. 판을 놓는다.'), BODY]])
+        self.assertEqual([step['from_image'] for step in doc['outline']], [False, False, True, True])
+        return doc
+
+    def test_mixed_page_allows_only_the_image_step(self):
+        doc = self.mixed()
+        for text in (0, 1):  # 그림 단계와 다른 쪽, 같은 쪽
+            self.refused(doc, text, '원문 글자를 그대로 가져온', title='바꾼 제목', fix_reading=True)
+            self.refused(doc, text, '원문 글자를 그대로 가져온', caution='바꾼 주의', fix_reading=True)
+        for change in ({'title': '8. 모형 잠금핀 확인'}, {'caution': '주의: 35도에서 만지지 않는다.'}, {'caution': ''}):
+            self.refused(doc, 2, '판독 고치기', **change)
+        # 그림 단계를 고치면서 글자 단계도 바꾸면 모두 저장하지 않는다
+        both = json.loads(json.dumps(doc['outline']))
+        both[2].update(title='8. 모형 잠금핀 확인', fix_reading=True)
+        both[0]['title'] = '바꾼 제목'
+        self.assertEqual(self.put(doc, both).status_code, 400)
+        self.assertEqual(self.get(), doc)
+
+    def test_changing_the_source_does_not_open_the_lock(self):
+        doc = self.mixed()
+        text, image = doc['outline'][1], doc['outline'][2]
+        source = {'locator': image['locator'], 'quote': image['quote']}
+        for change in (source, {**source, 'title': image['title'], 'fix_reading': True}, {**source, 'from_image': True, 'fix_reading': True, 'title': '바꾼 제목'},
+                       {'locator': image['locator'], 'title': '바꾼 제목', 'fix_reading': True}):
+            self.refused(doc, 0, '', **change)
+            self.refused(doc, 1, '', **change)
+        self.refused(doc, 0, '', id=3, **source, title='바꾼 제목', fix_reading=True)  # 다른 단계의 번호를 쓴다
+        self.refused(doc, 2, '사이에서 바꿀 수 없어요', locator=text['locator'], quote=text['quote'])
+        self.refused(doc, 2, '함께 바꿀 수 없어요', quote=image['quote'][:6], title='8. 모형 잠금핀 확인', fix_reading=True)
+        swapped = json.loads(json.dumps(doc['outline']))
+        swapped[0]['id'], swapped[2]['id'] = 3, 1
+        swapped[0]['fix_reading'] = swapped[2]['fix_reading'] = True
+        self.assertEqual(self.put(doc, swapped).status_code, 400)
+        self.assertEqual((self.get(), self.log()), (doc, []))
+
+    def test_fix_reopen_fix_again_keeps_history_and_first_reading(self):
+        doc = self.mixed()
+        first, source = doc['outline'][2], doc['sections']
+        original = store.one('SELECT source_path FROM wisync.manuals WHERE manual_id=%s', (self.key,))['source_path']
+        before = (store.FILES / original).read_bytes()
+        image = next(issue for issue in first['issues'] if '이미지에서 읽은' in issue)
+        doc['outline'][2]['holds'] = {image: '도면 확인'}
+        doc = self.saved(doc, doc['outline'])
+        values = [(first['title'], first['caution'])]
+        for title, caution in (('8. 모형 잠금핀 확인', '주의: 35도에서 만지지 않는다.'), ('8. 모형 잠금 핀 확인', '주의: 45도에서 만지지 않는다.')):
+            doc['outline'][2].update(title=title, caution=caution, fix_reading=True, holds={}, issues=[])  # 보류와 항목을 빠뜨리고 보내도 남는다
+            doc = self.fixed(doc, doc['outline'])
+            values.append((title, caution))
+            step = doc['outline'][2]
+            self.assertEqual((step['title'], step['caution'], step['quote'], step['holds']), (title, caution, first['quote'], {image: '도면 확인'}))
+            self.assertNotIn('fix_reading', step)  # 다음에 고칠 때 다시 골라야 한다
+            self.assertEqual([bool(one['holds']) for one in doc['outline']], [False, False, True, False])
+        self.refused(doc, 2, '판독 고치기', title='표시 없이 바꾼 제목')
+        self.assertEqual(doc['sections'], source)
+        self.assertEqual((store.FILES / original).read_bytes(), before)
+        log = [row for row in self.log() if row['한 일'] == '수정']
+        self.assertEqual([(row['항목'], row['전 값'], row['새 값']) for row in log],
+                         [one for old, new in zip(values, values[1:]) for one in (('제목', old[0], new[0]), ('주의사항', old[1], new[1]))])
+        for row in log:
+            self.assertEqual((row['담당자'], row['단계'], row['사유'], row['원문 위치']), ('reviewer', '3', '이미지 판독 오류 정정', 'PDF 2쪽 이미지 판독'))
+            self.assertRegex(row['일시'], r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$')
+
+    def test_fix_still_works_after_deleting_a_text_step(self):
+        doc = self.mixed()
+        doc = self.fixed(doc, doc['outline'][1:], removed=[{'id': 1, 'reason': '정리'}])
+        doc['outline'][1].update(title='8. 모형 잠금핀 확인', caution='주의: 35도에서 만지지 않는다.', fix_reading=True)
+        doc = self.fixed(doc, doc['outline'])
+        self.assertEqual((doc['outline'][1]['title'], doc['outline'][1]['caution']), ('8. 모형 잠금핀 확인', '주의: 35도에서 만지지 않는다.'))
+
+    def test_order_and_holds_survive_deleting(self):
+        doc = self.mixed()
+        image = doc['outline'][2]
+        image['holds'] = {image['issues'][0]: '확인 중'}
+        doc = self.fixed(doc, doc['outline'])
+        held, rest = doc['outline'][2], doc['outline'][1:]
+        doc = self.fixed(doc, rest[::-1], removed=[{'id': 1, 'reason': '정리'}])
+        self.assertEqual([one['title'] for one in doc['outline']], [one['title'] for one in rest[::-1]])
+        self.assertEqual([one['holds'] for one in doc['outline']], [{}, held['holds'], {}])
+        self.assertIn('확인 중', [row['사유'] for row in self.log() if row['한 일'] == '보류'])
+
+    def test_roman_numbers_become_steps(self):
+        self.ai.answers[2] = ['Ⅲ. 덮개를 닫는다.', 'Ⅳ. 표를 적는다.']
+        doc = self.upload([lines(60, 'Ⅰ. 받침대를 올린다.', 'Ⅱ. 볼트를 끼운다.'), [FULL]])
+        self.assertIn(doc['status'], ('draft', 'needs_review'), doc['error'])
+        self.assertEqual([(step['quote'], step['from_image']) for step in doc['outline']],
+                         [('Ⅰ. 받침대를 올린다.', False), ('Ⅱ. 볼트를 끼운다.', False), ('Ⅲ. 덮개를 닫는다.', True), ('Ⅳ. 표를 적는다.', True)])
+
+    def test_only_an_admin_can_fix(self):
+        doc = self.mixed()
+        doc['outline'][2].update(title='8. 모형 잠금핀 확인', fix_reading=True)
+        body = {'revision': doc['revision'], 'steps': doc['outline']}
+        nobody = type(web)(web.app, base_url='http://localhost')
+        self.assertEqual(nobody.put(f'/api/manuals/{self.key}/review', json=body).status_code, 401)
+        done = web.post('/api/members/add', json={'number': 'E-1001', 'name': '시험 직원', 'department': '시험반'})
+        self.assertTrue(done.is_success, done.text)
+        self.assertTrue(nobody.post('/api/signup', json={'number': 'E-1001', 'password': 'Test-Only-5678', 'agree': True}).is_success)
+        nobody.post('/api/login', json={'username': 'E-1001', 'password': 'Test-Only-5678'})
+        self.assertEqual(nobody.get('/api/session').json()['role'], 'learner')
+        self.assertEqual(nobody.put(f'/api/manuals/{self.key}/review', json=body).status_code, 403)
+        self.assertNotEqual(self.get()['outline'][2]['title'], '8. 모형 잠금핀 확인')
+        self.assertEqual(self.log(), [])
+
+
+class RenderTest(unittest.TestCase):
+    def test_one_pdfium_lock(self):
+        if not vision:
+            self.skipTest('LLM 담당의 그림 읽기(pdf_vision.py)가 없음')
+        self.assertIs(pdf.pdfium_lock, vision.PDFIUM_LOCK)
+
+    def test_page_pictures_for_the_screen(self):
+        source = write_pdf([[FULL], lines(60, *STEPS)])
+        self.assertEqual(pdf.page_image(source, 1)[:2], b'\xff\xd8')
+        self.assertIsNone(pdf.page_image(source, 3))
+
+
+if __name__ == '__main__':
+    unittest.main()

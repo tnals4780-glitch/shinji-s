@@ -14,7 +14,7 @@ from unicodedata import normalize
 from pydantic import BaseModel, Field
 
 from ai.llm.local import LocalModelError
-from ai.llm.pdf_parts import CAUTION_LABEL, split_cautions
+from ai.llm.pdf_parts import CAUTION_LABEL, parts_of, split_cautions
 from ai.llm.pdf_retrieval import (
     ANSWER_PROMPT, CAUTION_ASKED, CAUTION_FILLER, CAUTION_WORDS, CONDITION_WORDS, EXPLICIT_NUMBER, MODEL_DIRECTIVE, ORDER_WORDS,
     ORIENTATION, OUTLINE_FIELDS, TITLE_NUMBER, TORQUE_UNIT, TORQUE_VALUE, UNREADABLE_GLYPHS, VALUE_UNIT, WORD, _check_context, _compact, _is_spec,
@@ -125,13 +125,14 @@ class RagAnswer:
     older: list
     choices: list  # choose_document일 때 고를 문서
     retrieval: str = 'keyword'
+    cautions_only: bool = False  # 주의사항만 물어서 answer에 주의사항만 적었다
 
 
 @dataclass(frozen=True)
 class _Step:
     document: dict
     number: int  # 화면의 "n단계"와 같은 번호
-    saved: dict  # DB에 저장된 단계. 내용에 섞인 주의사항만 따로 떼어 둔다(_divided)
+    saved: dict  # DB에 저장된 단계. 내용에 섞인 주의사항만 따로 떼어 둔다(divided)
     record: dict  # 모델에 보내는 칸
     title: str  # 화면에 보일 제목. 제목은 고칠 수 없으므로, 고친 내용과 값이 어긋나면 내용의 앞부분
     barred: str  # 근거로 쓰지 않는 이유. 쓸 수 있으면 빈 글자
@@ -168,18 +169,27 @@ def _load(connect, account_id, manual_id, approved_only):
         name = _index(row["title"])
         for number, saved in enumerate(row["outline"], 1):
             if isinstance(saved, dict):
-                steps.append(_step(document, number, _divided(saved), name))
+                steps.append(_step(document, number, divided(saved), name))
     return list(documents.values()), older, steps
 
 
-def _divided(saved):
-    """예전에 저장한 단계는 내용에 주의사항이 섞여 있다. 분석과 같은 규칙으로 나눠, 답에서도 주의사항을 원문 그대로 둔다."""
-    detail, caution = (saved[key] if isinstance(saved.get(key), str) else "" for key in ("detail", "caution"))
+def divided(saved, section=None):
+    """예전에 저장한 단계는 내용이 원문 근거 그대로라 제목과 주의사항이 섞여 있다. 분석과 같은 규칙으로 나눠, 답에서도 주의사항을 원문 그대로 둔다.
+
+    section은 그 위치의 원문 전체다. 있으면 근거 밖에 있는 "주의사항" 제목도 알아본다.
+    """
+    title, detail, quote, caution = (saved[key] if isinstance(saved.get(key), str) else "" for key in ("title", "detail", "quote", "caution"))
     content, found = split_cautions(detail, caution)
-    if not found:
+    # 사람이 고치지 않은 내용은 새로 분석할 때와 똑같이 나눈다. 표는 칸 너비를 저장하지 않은 문서가 있어 주의 문장만 떼어 낸다.
+    if "|" not in quote and _compact(quote) and _compact(detail) == _compact(quote):
+        parts = parts_of(section or {"text": quote}, quote, caution)
+        if _compact(parts.title) == _compact(title):
+            content, found = parts.detail, parts.caution
+    if not found and content == detail:
         return saved
-    kept = [] if _compact(caution) in _compact(found) else [caution.strip()]
-    return {**saved, "detail": content, "caution": "\n".join([*kept, found])}
+    sentences = re.split(r"\n|(?<=[.!?])\s+", caution)
+    kept = [] if all(_compact(one) in _compact(found) for one in sentences) else [caution.strip()]
+    return {**saved, "detail": content, "caution": "\n".join(filter(None, [*kept, found]))}
 
 
 def _step(document, number, saved, name):
@@ -445,16 +455,16 @@ def ask(connect, client, *, account_id, question, manual_id=None, approved_only=
     """본인 문서 전체(manual_id를 주면 그 문서)에서 근거를 찾아 답한다. 답과 함께 sources를 반드시 보여 준다."""
     found, omitted, documents, older, whole, choices = _find(connect, account_id, question, manual_id, approved_only, hybrid)
 
-    def result(status, answer="", generated=False, sources=()):
+    def result(status, answer="", generated=False, sources=(), cautions_only=False):
         return RagAnswer(status, answer, generated, [_source(step) for step in sources], omitted, documents, older, choices,
-                         hybrid.mode if hybrid else 'keyword')
+                         hybrid.mode if hybrid else 'keyword', cautions_only)
 
     if choices:
         return result("choose_document")
     only_caution = _asks_caution(_plan(question), question)[1]
     if whole:
         stored = _stored_cautions if only_caution else _stored_text
-        return result("answered", stored(found), sources=found) if found else result("no_evidence")
+        return result("answered", stored(found), sources=found, cautions_only=only_caution) if found else result("no_evidence")
 
     sent, size = [], 0
     for step in found:
@@ -482,7 +492,7 @@ def ask(connect, client, *, account_id, question, manual_id=None, approved_only=
         titles = {(step.document["manual_id"], step.title) for step in chosen}
         warned = [step for step in sent if (step.document["manual_id"], step.title) in titles and _caution(step)]
         if warned:
-            return result("answered", _stored_cautions(warned), sources=warned)
+            return result("answered", _stored_cautions(warned), sources=warned, cautions_only=True)
     answer = " ".join(reply.answer.split())
     if _supported(answer, question, chosen):
         # 주의사항은 모델이 고쳐 쓰지 않도록 저장된 글을 그대로 붙인다.
