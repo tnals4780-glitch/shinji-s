@@ -1,10 +1,11 @@
-"""서버 상태(저장 공간, 데이터베이스, LLM 연결, 접속 주소)와 다른 PC에서 접속할 주소. 화면은 admin.js의 서버 상태."""
+"""서버 상태(저장 공간, 데이터베이스, 자동 백업, LLM 연결, 접속 주소)와 다른 PC에서 접속할 주소. 화면은 admin.js의 서버 상태."""
 import os
 import socket
 import time
 
 from fastapi import APIRouter, Depends
 
+import backup
 import llm
 import local_db
 import questions
@@ -57,5 +58,6 @@ def status(admin=Depends(admin_user)):
                                    WHERE w.deleted_at IS NULL AND m.status IN ('waiting', 'converting')) AS manuals,
                                   (SELECT count(*) FROM wisync.generations WHERE status IN ('waiting', 'generating')) AS courses""")
     return {'checked': time.time(), 'disk': {**store.disk(), 'files': files_size(), 'busy': store.BUSY, 'full': store.FULL},
-            'database': database, 'llm': {'connected': bool(llm.module), 'problem': questions.ai_note() if llm.module else '',
+            'database': database, 'backup': backup.state() if local_db.running else None,
+            'llm': {'connected': bool(llm.module), 'problem': questions.ai_note() if llm.module else '',
                                          'content': llm.can_generate, **waiting}, 'addresses': network_addresses()}

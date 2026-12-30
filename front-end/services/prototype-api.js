@@ -128,7 +128,8 @@ function issueType(text) {
   // 옮겨 적은 원문에 다른 분류의 낱말이 있어도 AI 검수가 적은 분류를 따른다
   const finding = text.match(/^AI 검수: (값이 없음|값이 다름)(?: · |$)/)
   if (finding) return finding[1]
-  if (/이름|명칭|용어/.test(text)) return '이름이 다름'
+  if (/이름(?!표)|명칭|용어/.test(text)) // '규격 이름표에…'는 이름이 다르다는 뜻이 아니다
+    return '이름이 다름'
   if (/다릅니다|달라|여러 개|서로/.test(text)) return '값이 다름'
   if (/없습니다|없어|비어|빠/.test(text)) return '값이 없음'
   return '뜻이 애매함'

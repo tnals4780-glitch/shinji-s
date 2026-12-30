@@ -454,7 +454,7 @@ Pages['/pkg/quiz'] = {
     const title = qz.mode === 'pre' ? '사전 평가' : qz.mode === 'retry' ? `틀린 문제 다시 풀기${LIVE || lesson ? '' : ' (같은 단계 다른 문제)'}` : '퀴즈'
     return `
       ${pkgHeader(lesson ? esc(lesson.version) : '부스바 체결')}
-      <main class="page worker">
+      <main class="page worker solving">
         ${qz.mode === 'pre' ? '<div class="learn-steps"><span class="now">사전 평가</span></div>' : learnSteps('quiz')}
         <div class="quiz card">
           <div class="row-between"><strong>${title}</strong>
