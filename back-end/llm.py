@@ -155,11 +155,20 @@ def is_on():
     return True
 
 
+def place_of(section):
+    """기억해 둘 수 있게 글자열로만 적은 section: (위치, 글, 표의 칸 자리)"""
+    return section['locator'], section['text'], section.get('grid', '')
+
+
+def section_of(locator, text, grid=''):
+    return {'locator': locator, 'text': text, **({'grid': grid} if grid else {})}
+
+
 @lru_cache(5000)
-def cut(title, detail, quote, caution, locator, text):
+def cut(title, detail, quote, caution, locator, text, grid=''):
     """단계의 (내용, 주의사항)을 AI 매뉴얼 도우미와 같은 규칙으로 나눈다. 검토 화면을 열고 저장할 때마다 모든 단계를 쓰므로 기억해 둔다."""
     step = {'title': title, 'detail': detail, 'quote': quote, 'caution': caution}
-    split, source = rag.divided(step, text and {'locator': locator, 'text': text}), flat(quote + caution)
+    split, source = rag.divided(step, text and section_of(locator, text, grid)), flat(quote + caution)
     # 원문에 없는 문장은 사람이 내용에 적은 것이라 옮기지 않는다
     same = all(flat(line) in source for line in split['caution'].splitlines())
     return (split['detail'], split['caution']) if same else (detail, caution)
@@ -169,17 +178,17 @@ def divided(outline, sections):
     """예전에 정리한 단계는 내용에 제목과 주의사항이 섞여 있다. 저장된 글은 두고, 읽을 때 나눈다."""
     if not hasattr(rag, 'divided'):
         return outline
-    texts, result = {section['locator']: section['text'] for section in sections}, []
+    places, result = {section['locator']: place_of(section) for section in sections}, []
     for step in outline:
-        detail, caution = cut(*(step[key] for key in ('title', 'detail', 'quote', 'caution', 'locator')), texts.get(step['locator']))
+        detail, caution = cut(*(step[key] for key in ('title', 'detail', 'quote', 'caution')), *places.get(step['locator'], (step['locator'], None)))
         result.append({**step, 'detail': detail, 'caution': caution})
     return result
 
 
 @lru_cache(8)
 def carried_in(*places):
-    """{위치: 앞 쪽에서 이어진 표}. 문서 전체를 읽어야 해서 긴 문서는 1초쯤 걸린다. places는 (위치, 글)들."""
-    return pdf_parts.carried_tables([{'locator': locator, 'text': text} for locator, text in places])
+    """{위치: 앞 쪽에서 이어진 표}. 문서 전체를 읽어야 해서 긴 문서는 1초쯤 걸린다. places는 place_of들."""
+    return pdf_parts.carried_tables([section_of(*place) for place in places])
 
 
 def source_of(sections):
@@ -191,7 +200,7 @@ def source_of(sections):
         if not section or not hasattr(pdf_parts, 'carried_tables'):
             return None
         if not carried:  # 쓰지 않을 때도 있어 처음 쓸 때 찾는다
-            carried.update(carried_in(*((one['locator'], one['text']) for one in sections)))
+            carried.update(carried_in(*map(place_of, sections)))
         return pdf_parts.parts_of(section, step['quote'], step['caution'], carried=carried[step['locator']])
 
     return source
