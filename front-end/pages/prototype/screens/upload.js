@@ -115,7 +115,7 @@ ${`
     check()
     // AI가 꺼져 있으면 올리기 전에 알린다
     if (LIVE) Api.llm().then(({ problem }) => {
-      if (problem && $('aiNote')) $('aiNote').innerHTML = '<div class="notice orange small" role="status"><strong>지금은 AI를 쓸 수 없어요.</strong> 올린 PDF는 저장되지만 내용 정리는 되지 않아요. AI를 켠 뒤 매뉴얼 변환에서 "다시 시도"를 누르면 이어서 정리해요.</div>'
+      if (problem && $('aiNote')) $('aiNote').innerHTML = '<div class="notice orange small" role="status"><strong>지금은 AI를 쓸 수 없어요.</strong> 올린 PDF는 저장해 두고, AI가 켜지면 저절로 이어서 정리해요.</div>'
     }, () => {})
     $('file').onchange = (e) => pickFile(e.target.files[0])
     $('drop').ondragover = (e) => e.preventDefault()
