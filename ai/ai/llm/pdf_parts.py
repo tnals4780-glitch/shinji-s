@@ -10,21 +10,14 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from itertools import accumulate
 
+from ai.llm.pdf_labels import TORQUE_UNIT, WORK_NAME, heading_name, is_labeled, is_mixed_spec, read_label
 from ai.llm.pdf_retrieval import (
-    FIELD_VALUE, LABELED_FIELD, MODEL_DIRECTIVE, NUMBERED_STEP, SENTENCE_END, TABLE_NUMBER,
-    UNREADABLE_GLYPHS, VALUE_UNIT, WORK_COLUMNS, _compact, _continues, _is_document_info, _is_table_header,
-    _numbered_views, _readable_row, _view,
+    ACTION_NOUN, DIGIT_TEXT, DOCUMENT_SECTION, FIELD_VALUE, KOREAN_ORDER, LOOSE_MARK, MODEL_DIRECTIVE, NUMBERED_STEP, SENTENCE_END, TABLE_HEADINGS, TABLE_NUMBER,
+    TOLD, UNREADABLE_GLYPHS, VALUE_UNIT, WORK_COLUMNS, _compact, _continues, _is_document_info, _is_table_header,
+    _mark_of, _numbered_views, _other_mark, _readable_row, _view, is_item, is_note_row, is_plain_operation, loose_number, prepare_pdf_step_input, tells_doing,
 )
 
 # ---- 표의 머리글과 빈칸 ----
-FIELDS = {
-    "규격", "볼트규격", "품번", "부품번호", "부품", "공구", "방향", "수량", "단위",
-    "토크", "체결토크", "조임토크", "길이", "피복길이", "폭", "간격", "두께", "깊이",
-    "온도", "압력", "전압", "전류", "시간", "주기", "교체주기", "점검주기", "청소주기", "교환주기", "정비주기", "검사주기",
-}
-ALIASES = {"체결토크": "토크", "조임토크": "토크", "볼트규격": "규격", "품번": "부품번호", "torque": "토크",
-           "bolttorque": "토크", "spec": "규격", "tool": "공구", "direction": "방향", "targettime": "시간"}
-TORQUE_UNIT = r"(?:N\s*[·⋅.*/-]?\s*m|kgf\s*[·⋅.*/-]?\s*c?m|lbf\s*[·⋅.*/-]?\s*(?:ft|in))"
 MEASURED = {"토크", "길이", "피복길이", "폭", "간격", "두께", "깊이", "온도", "압력", "전압", "전류", "시간"}  # 단위가 있어야 하는 값
 BLANK = re.compile(r"(?:[_＿…□]+|[.]{3,}|미기재|미입력|공란|미정|TBD|\(\s*\))?", re.I)
 EMPTY_MEASURE = re.compile(rf"([_＿□]+|\(\s*\))\s*({TORQUE_UNIT}|mm|cm)(?![a-z])", re.I)
@@ -40,7 +33,8 @@ CAUTION_HEADING = re.compile(
     rf"(?:[가-힣A-Za-z]{{1,12}}\s+){{0,4}}(?:안전\s*)?(?:{_WARN})|주의|경고|위험|금지|cautions?|warnings?|dangers?", re.I)
 _NAME = rf"(?:(?:[가-힣A-Za-z]{{1,12}}\s+){{0,4}}(?:안전\s*)?(?:{_WARN})|주의|유의|경고|위험|금지|안전|cautions?|warnings?|dangers?)"
 CAUTION_LABEL = re.compile(
-    rf"^\s*(?:[※*⚠▶►●■◆•·-]+\s*)?(?:[(（\[［【<]\s*{_NAME}\s*[)）\]］】>:：]|{_NAME}\s*(?:[:：]|[!！](?=\s|$)))\s*", re.I)
+    rf"^\s*(?:[※*⚠▶►●■◆•·-]+\s*)?(?:[(（\[［【<〔〈]\s*{_NAME}\s*[)）\]］】>〕〉:：]|{_NAME}\s*(?:[:：]|[!！](?=\s|$)))\s*", re.I)
+WIDE_CAUTION = re.compile(r"^\s*(?:(?:주의|유의|경고|위험)(?:\s?사항)?|안전\s?수칙)\s{2,}(?!사항)(?=\S)")  # 콜론 없이 칸을 띄운 이름표
 CAREFUL = re.compile(
     r"(?<!부)(?:주의|유의|조심)(?:가|를)?\s*(?:(?:해야|하여야)\s*(?:한다|합니다|함|할\s*것)|할\s*것|한다|합니다|하세요|하십시오|하시오"
     r"|하라|바람|바랍니다|요망|요함|필요(?:하다|합니다|함)?)?$")
@@ -75,24 +69,28 @@ HINTED = re.compile(rf"{EMPHASIS.pattern}|보호구|보안경|장갑|마스크|�
 MARKERS = tuple((style, re.compile(r"\s*" + pattern, re.I)) for style, pattern in (
     ("단계", r"(?:#{1,6}\s*)?(?:단계|step)\s*(\d{1,3})\s*[:.)\]-]?\s*"),
     ("표", r"(\d{1,3})[.)]?\s*\|\s*"),
-    ("1.1", r"\d{1,2}(?:[.-]\d{1,2})*[.-](\d{1,2})[.)]?\s+(?=[^\d\s])"),
+    ("1.1.1", r"\d{1,2}(?:[.-]\d{1,2})+[.-](\d{1,2})[.)]?\s+(?=[^\d\s]|" + DIGIT_TEXT + ")"),
+    ("1.1", r"\d{1,2}[.-](\d{1,2})[.)]?\s+(?=[^\d\s]|" + DIGIT_TEXT + ")"),
     ("1.", r"(\d{1,3})\.(?:\s+|(?=[가-힣A-Za-z(\[]))"),
     ("1)", r"(\d{1,3})\)\s*"),
     ("(1)", r"[(（](\d{1,3})[)）]\s*"),
     ("①", r"([①-⑳])\s*"),
     ("1", r"(\d{1,3})\s{2,}(?=[^\d\s])"),
+    ("⑴", r"((?-i:[⑴-⒇⒈-⒛❶-❿➀-➉⓵-⓾㉠-㉭㈀-㈍ⓐ-ⓩ⒜-⒵ⅰ-ⅻ]))\s*"),
+    ("[1]", r"[\[［【<〔〈](\d{1,3})[\]］】>〕〉]\s*(?=\D)"),
+    ("가-1", r"[\[(（［【<〔〈]?(?:[가-힣]{1,2}|(?<=[\[(（［【<〔〈])\d{1,2})[-–](\d{1,2})[\])）］】>〕〉]?[.)]?\s+(?=[가-힣A-Za-z])"),
     ("가.", r"([가나다라마바사아자차카타파하])[.)]\s+"),
+    ("Ⅰ", r"((?-i:[Ⅰ-Ⅻ]|(?:I{1,3}|IV|VI{0,3}|IX|XI{0,2})(?=[.)]\s)))[.)]?\s*"),  # "II. 조립"처럼 영문자로 적은 로마 숫자도 같다.
     ("A.", r"([A-Z])[.)]\s+"),
-    ("Ⅰ", r"([Ⅰ-Ⅻ])[.)]?\s*"),
     ("#", r"#{1,6}\s+()"),
     ("■", r"[■□◆◇▣◎★●○▶►]\s*()"),
-    ("[]", r"()(?=[\[［【<].{2,40}[\]］】>]\s*$)"),
+    ("[]", r"()(?=[\[［【<〔〈].{2,40}[\]］】>〕〉]\s*$)"),
     ("-", r"[-–—•·*]\s+()"),
 ))
-KOREAN_ORDER = "가나다라마바사아자차카타파하"
+ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII")
 GENERIC_TITLE = re.compile(r"(?:(?:세부|상세|주요|기본)\s*)?(?:작업|공정)?\s*(?:순서|방법|절차|내용|단계|요령|공정|작업)(?:\s*(?:및|·|/)\s*(?:순서|방법|절차|내용))?")
-SENTENCE = re.compile(  # 분전함, 제어함 같은 이름은 문장이 아니다.
-    r"(?:다|것|시오|세요|하라|(?:있|없|않)음|[가-힣]{2}(?<!분전)(?<!배전)(?<!제어)(?<!보관)(?<!수납)(?<!공구)함|됨)[\s.!?。)\]）]*$")
+SENTENCE = re.compile(  # 분전함, 제어함 같은 이름과 "날마다"는 문장이 아니다.
+    r"(?:(?<!마)다|것|시오|세요|하라|(?:있|없|않)음|[가-힣]{2}(?<!분전)(?<!배전)(?<!제어)(?<!보관)(?<!수납)(?<!공구)함|됨)[\s.!?。)\]）]*$")
 OPEN_CLAUSE = re.compile(r"[가-힣](?:을|를|하고|하여|해서|에서|으로|한\s*(?:뒤|후|다음))\s")
 OPEN_ROW = re.compile(
     r"[가-힣](?:이|가|은|는|을|를|에|의|와|과|로|서|도|만|며|고|면|여|게|록|때|후|뒤|및|한|된|할|인|거나)$")
@@ -150,12 +148,16 @@ class Layout:
     blocks: list
     headings: dict  # 아래 세부 작업의 제목이 된 행 번호 → 제목. 모델에 보내지 않는다.
     titles: dict  # 행 번호 → 그 행이 속한 제목
+    tables: list = field(default_factory=list)  # 모델을 부르지 않고 읽은 표(pdf_tables.Table)
+    last_table: object = None  # 다음 쪽으로 이어질 수 있는 마지막 표
+    table_titles: dict = field(default_factory=dict)  # 작업표의 제목인 번호 행 → 제목. 모델에는 보내지만 단계로 두지 않는다.
+    list_titles: frozenset = frozenset()  # "2. 준비할 자재"처럼 작업이 아닌 표의 제목인 행 번호
 
 
 # ---- 표 읽기 ----
-def heading_name(label):
-    name = "".join(re.split(r"[(（\[]", label)[0].split()).casefold()
-    return ALIASES.get(name, name if name in FIELDS else "")
+def join_values(values):
+    """한 칸에 넣을 값 여러 개. 원문 순서대로 잇고 같은 값은 한 번만 넣는다."""
+    return " | ".join({_compact(value): value for value in reversed(values)}[key] for key in dict.fromkeys(map(_compact, values)))
 
 
 def is_blank(value):
@@ -165,7 +167,10 @@ def is_blank(value):
 def is_header(text):
     if "|" not in text or TABLE_NUMBER.match(text) or NUMBERED_STEP.match(text):
         return False
-    return _is_table_header(text) or sum(bool(heading_name(cell)) for cell in text.split("|")) >= 2
+    cells = [cell.strip() for cell in text.split("|") if cell.strip()]
+    named = [bool(heading_name(cell)) for cell in cells]
+    return _is_table_header(text) or sum(named) >= 2 or len(cells) > 1 and any(named) and all(
+        known or _column_kind(cell) or cell.casefold() in TABLE_HEADINGS for known, cell in zip(named, cells))
 
 
 def _column_kind(label):
@@ -183,32 +188,63 @@ def _said(value):
     return not is_blank(value) and _compact(value) not in {_compact(word) for word in SKIP} and bool(re.search(r"\w", value))
 
 
+def _column_fields(labels):
+    """열마다 채울 칸. "부품명·규격"처럼 이름과 섞인 열은 규격 열이 따로 없을 때만 규격으로 읽는다."""
+    names = [COLUMN_FIELDS.get(heading_name(label) or "".join(label.split()).casefold()) for label in labels]
+    return [name or ("spec" if "spec" not in names and is_mixed_spec(label) else None) for name, label in zip(names, labels)]
+
+
+def mixed_spec(labels):
+    """규격 칸을 이름과 섞인 열에서 읽었는가. 값에 이름이 들어 있을 수 있어 확인을 요청한다."""
+    return any(name == "spec" and is_mixed_spec(label) for name, label in zip(_column_fields(labels), labels))
+
+
+def column_values(labels, rows):
+    """표의 행들에서 열 이름으로 아는 칸의 값. 같은 칸으로 읽는 값은 원문 순서대로 잇는다."""
+    values = defaultdict(list)
+    for cells in rows:
+        for name, cell in zip(_column_fields(labels), cells):
+            if name and _said(cell):
+                values[name].append(cell)
+    return {name: join_values(items) for name, items in values.items()}
+
+
+# 칸으로 옮기지는 않지만 뜻을 아는 열
+PLAIN_COLUMN = re.compile(r"(?:기준|판정|결과|확인|검사|점검|구분|담당|담당자|작업자|인원|사진|그림|도면|위치|재질|수량|개수|서명|날짜|일자|비고|참고|메모|설명|내용|요령|방법|목적|공정|차례|^순)(?:사항|란|값)?$")
+
+
+def unknown_columns(labels, rows, kinds=()):
+    """작업표에서 값이 있는데 뜻을 몰라 어느 칸에도 넣지 못한 열의 이름. kinds는 칸의 글을 보고 정한 열의 쓰임이다."""
+    kinds = kinds or [_column_kind(label) for label in labels]
+    if not {"title", "work"}.intersection(kinds):
+        return []
+    fields = _column_fields(labels)
+    return [f"「{label.strip()}」" for place, label in enumerate(labels) if label.strip() and not (
+        fields[place] or heading_name(label) or kinds[place] or _column_kind(label) or label.strip().casefold() in TABLE_HEADINGS or PLAIN_COLUMN.search("".join(re.split(r"[(（\[]", label)[0].split())))
+        and any(len(cells) > place and _said(cells[place]) and cells[place].strip() != label.strip() for cells in rows)]
+
+
 def table_facts(header, row):
     """같은 행에 수치가 여럿이면 모델의 열 추측 대신 실제 열 위치로 정한다. 작업표가 아니면 None."""
     columns, cells = header.split("|"), [cell.strip() for cell in row.split("|")]
     kinds = [_column_kind(column) for column in columns]
     if len(columns) != len(cells) or not {"title", "work"}.intersection(kinds):
         return None
-    values = defaultdict(set)
-    for column, cell in zip(columns, cells):
-        name = COLUMN_FIELDS.get(heading_name(column) or "".join(column.split()).casefold())
-        if name and _said(cell):
-            values[name].add(cell)
-    return {key: next(iter(items)) for key, items in values.items() if len(items) == 1}
+    return column_values(columns, [cells])
 
 
-def _split_table(header, rows):
+def _split_table(header, rows, table=None):
     """작업표의 행을 열 이름으로 나눈다. 열을 알 수 없으면 None."""
     columns = [column.strip() for column in header.split("|")]
-    kinds = [_column_kind(column) for column in columns]
+    kinds = list(table.kinds) if table else [_column_kind(column) for column in columns]
     if not {"title", "work"}.intersection(kinds):
         return None
     titled, title, lines, cautions = "title" in kinds, "", [], []
     for row in rows:
         cells = [cell.strip() for cell in row.split("|")]
-        if len(cells) != len(columns):
+        if not table and len(cells) != len(columns):
             return None
-        for label, kind, cell in zip(columns, kinds, cells):
+        for label, kind, cell in table.read(row) if table else zip(columns, kinds, cells):
             if kind == "index" or is_blank(cell):
                 continue
             if kind == "caution":
@@ -232,14 +268,14 @@ def _split_table(header, rows):
 # ---- 본문 나누기 ----
 def marker(text):
     """(번호 모양, 번호, 나머지 글). 12.5 N·m처럼 값으로 시작하는 행은 번호가 아니다."""
-    if re.match(r"\s*[-+±]?\d+[.,]\d+\s*(?:N\s*[·⋅.*/-]?\s*m|[a-z]{1,3}\b|°|℃|%|개|회|초|분)", text, re.I):
+    if re.match(r"\s*[-+±]?\d+[.,]\d+\s*(?:N\s*[·⋅.*/-]?\s*m|[a-z]{1,3}\b|°|℃|%|(?:개|회|초|분)(?:간|씩|마다|을|를|에|로)?(?![가-힣]))", text, re.I):  # "3.2 분리"는 번호다.
         return "", 0, text.strip()
     for style, pattern in MARKERS:
         found = pattern.match(text)
         if found and found.end() < len(text):
             sign = found[1]
-            number = (int(sign) if sign.isdecimal() else ord(sign) - ord("①") + 1 if style == "①"
-                      else KOREAN_ORDER.index(sign) + 1 if style == "가." else ord(sign) - ord("Ⅰ") + 1 if style == "Ⅰ"
+            number = (_other_mark(text)[2] if style == "⑴" else int(sign) if sign.isdecimal() else ord(sign) - ord("①") + 1 if style == "①"
+                      else KOREAN_ORDER.index(sign) + 1 if style == "가." else ROMAN.index(sign) + 1 if sign in ROMAN else ord(sign) - ord("Ⅰ") + 1 if style == "Ⅰ"
                       else ord(sign.upper()) - ord("A") + 1 if sign else 0)
             return style, number, text[found.end():].strip()
     return "", 0, text.strip()
@@ -248,6 +284,21 @@ def marker(text):
 def _mark(text):
     """행의 번호와 글. 표의 행은 빈칸을 접고 본다."""
     return marker(_view(text) if "|" in text else text)
+
+
+def in_letters(mark, last):
+    """"A.", "B."로 센 목록의 "H." 다음에 온 "I."는 로마 숫자 1이 아니라 아홉째 글자다. last: 앞의 영문자 번호"""
+    style, number, body = mark
+    return ("A.", last + 1, body) if style == "Ⅰ" and {1: 9, 5: 22, 10: 24}.get(number) == last + 1 else mark
+
+
+def _marks(texts):
+    """이어진 행들의 번호와 글."""
+    found, last = [], 0
+    for text in texts:
+        found.append(in_letters(_mark(text), last))
+        last = found[-1][1] if found[-1][0] == "A." else last
+    return found
 
 
 def _clean(text):
@@ -259,9 +310,11 @@ def is_caution(text):
     plain = _clean(_mark(text)[2])
     if DOCUMENT_NOTICE.search(plain):
         return False
+    if WIDE_CAUTION.match(text) and _said(text[WIDE_CAUTION.match(text).end():]) and not _is_table_header(text):
+        return True
     label = CAUTION_LABEL.match(plain)
     if label:
-        return _said(plain[label.end():].strip(" )）]］】>"))
+        return _said(plain[label.end():].strip(" )）]］】>〕〉"))
     sign = text.lstrip()[:1]
     if "⚠" in (sign, plain[:1]) or ("※" in (sign, plain[:1]) or sign == "*") and EMPHASIS.search(plain):
         return True
@@ -279,18 +332,18 @@ def is_caution(text):
 
 def is_caution_heading(text):
     """"※ 주의사항", "3. 안전 수칙"처럼 아래에 주의사항이 이어지는 이름뿐인 행."""
-    body = _mark(text)[2].strip(" ※⚠*:：!！()（）[]［］【】<>")
+    body = _mark(text)[2].strip(" ※⚠*:：!！()（）[]［］【】<>〔〕〈〉")
     return bool(CAUTION_HEADING.fullmatch(body))
 
 
 def heading_text(text):
     """짧은 명사구면 제목으로 볼 글, 문장·라벨·값이면 빈 글자."""
     body = _clean(text).rstrip(":： ")
-    if len(body) > 2 and body[0] in "[［【<" and body[-1] in "]］】>":
+    if len(body) > 2 and body[0] in "[［【<〔〈" and body[-1] in "]］】>〕〉":
         body = body[1:-1].strip()
     if (not 2 <= len(body) <= 40 or re.search(r"[|:：]", body) or not re.search(r"[가-힣A-Za-z]{2}", body)
             or SENTENCE.search(body) or (len(body) >= 15 and OPEN_ROW.search(body)) or OPEN_CLAUSE.search(body)
-            or LABELED_FIELD.match(text) or FIELD_VALUE.fullmatch(body) or _is_document_info(body)
+            or is_labeled(text) or FIELD_VALUE.fullmatch(body) or _is_document_info(body)
             or is_caution(body) or CAUTION_HEADING.fullmatch(body)):
         return ""
     return body
@@ -300,7 +353,7 @@ def _wraps(previous, current, warned=False):
     """앞 행의 문장이 다음 행으로 이어지는가. warned는 주의 표시로 시작한 문장."""
     if re.match(r"(?:니)?다\s*[.。)）]", current) and not SENTENCE_END.search(previous) and marker(previous)[0] != "가.":
         return True  # "조립한" 다음 행의 "다. (방향 주의할 것.)"
-    if ("|" in previous or "|" in current or marker(current)[0] or LABELED_FIELD.match(current)
+    if ("|" in previous or "|" in current or marker(current)[0] or is_labeled(current)
             or CAUTION_LABEL.match(current) or current.lstrip()[:1] in ("(", "（", "[", "※", "⚠")):
         return False
     if _continues(previous, current):
@@ -313,7 +366,7 @@ def _wraps(previous, current, warned=False):
         return True  # "주의:"만 있는 행
     if warned and len(previous) >= 18 and not (CAREFUL.search(own) or FORBIDDEN.search(own) or RISK.search(own)):
         return True
-    if LABELED_FIELD.match(previous):
+    if is_labeled(previous):
         return False
     return (len(previous) >= 15 and bool(OPEN_ROW.search(previous))) or bool(
         OPEN_CLAUSE.search(previous) and SENTENCE.search(current))
@@ -327,7 +380,7 @@ def _groups(rows, warned=()):
             groups[-1][1] = index
         else:
             mark = _mark(row)[2]
-            groups.append([index, index, bool(CAUTION_LABEL.match(mark) or mark[:1] in ("※", "⚠"))])
+            groups.append([index, index, bool(CAUTION_LABEL.match(mark) or WIDE_CAUTION.match(row) or mark[:1] in ("※", "⚠"))])
     return groups
 
 
@@ -343,7 +396,7 @@ def _pieces(rows, warned=()):
             continue
         cuts = [start, *(start + match.end() for match in BOUNDARY.finditer(group)), end]
         gap = TITLE_GAP.match(marker(group)[2]) if not pieces and marker(group)[0] else None
-        if gap and heading_text(gap[1]) and SENTENCE.search(marker(group)[2][gap.end():]) and not LABELED_FIELD.match(marker(group)[2]):
+        if gap and heading_text(gap[1]) and SENTENCE.search(marker(group)[2][gap.end():]) and not is_labeled(marker(group)[2]):
             cuts.append(start + group.index(marker(group)[2]) + gap.end())  # "1. 볼트 체결: M8 볼트를 조인다."
         cuts = sorted({cut for cut in cuts if start <= cut <= end})
         for left, right in zip(cuts, cuts[1:]):
@@ -407,12 +460,16 @@ def split_cautions(text, hint=""):
     return tuple(_joined(text, [piece for piece in pieces if piece[2] is warned]) for warned in (False, True))
 
 
-def split_rows(rows, *, title="", header="", hint="", warned=(), known=()):
+def split_rows(rows, *, title="", header="", hint="", warned=(), known=(), table=None):
     """한 단계의 원문 행을 나눈다.
 
     title: 위에 있는 제목 행의 글(자기 행에 제목이 있으면 그것을 쓴다), header: 작업표의 머리글 행, warned: 주의사항 묶음에 든 행(0부터),
     hint: 모델이 고른 주의사항. 규칙이 놓친 문장을 찾는 데만 쓰고, 글은 늘 원문에서 가져온다. known: 이미 주의사항으로 저장한 글.
     """
+    if table:
+        parts = _split_table("", rows, table)
+        if parts:
+            return parts
     if header and any("|" in row for row in rows):
         parts = _split_table(header, [row for row in rows if "|" in row])
         if parts:
@@ -429,21 +486,40 @@ def split_rows(rows, *, title="", header="", hint="", warned=(), known=()):
 
 
 # ---- 쪽이나 표 하나의 짜임 ----
-def read_layout(section):
-    """모델에 보낼 행을 고르고, 모델 없이 정할 수 있는 제목·주의사항 묶음·공정표를 찾는다."""
+def read_layout(section, carried=None):
+    """모델에 보낼 행을 고르고, 모델 없이 정할 수 있는 제목·주의사항 묶음·공정표를 찾는다.
+
+    carried: 앞 쪽의 마지막 표. 머리글 없이 이어진 표의 열 이름을 여기서 가져온다.
+    section["over_tables"]: 따로 넘어온 표의 바로 위 행 번호(rows_over_tables). 같은 글 안의 표는 여기서 찾는다.
+    """
+    from ai.llm.pdf_tables import read_tables  # pdf_tables가 이 모듈을 쓰므로 여기서 불러온다.
     lines = section["text"].splitlines()
     blocks = _forms(section, lines)
     taken = {row for block in blocks for row in range(block.first, block.last + 1)}
     skipped = [number for number, text in enumerate(lines, 1) if (number not in taken and not _readable_row(text))
                or (number in taken and not _usable(text))]
+    tables, last, over = read_tables(section, {*taken, *skipped}, carried)
+    taken.update(row for table in tables for row in table.rows)
     rows = [(number, text) for number, text in enumerate(lines, 1) if number not in taken and number not in skipped]
     headings, titles = _titles(rows)
-    for block in _caution_blocks(rows, headings):
+    over.update(section.get("over_tables", {}))
+    named = _table_titles(rows, over)
+    listed = frozenset(number for number, text in rows if over.get(number) is False and number not in named and _name_row(text) and not _names_work(marker(text)[2]))
+    for block in _caution_blocks(rows, {**headings, **named}):
         blocks.append(block)
         taken.update(range(block.first, block.last + 1))
     blocks.sort(key=lambda block: block.first)
     return Layout([{"id": number, "text": text} for number, text in rows if number not in taken and number not in headings],
-                  skipped, blocks, headings, titles)
+                  skipped, blocks, headings, titles, tables, last, named, listed)
+
+
+def carried_tables(sections):
+    """{위치: 그 앞의 마지막 표}. 표와 표 사이의 본문은 건너뛴다."""
+    result, last = {}, None
+    for section in sections:
+        result[section["locator"]] = last
+        last = read_layout(section, last).last_table or (last if not section["locator"].endswith("표") else None)
+    return result
 
 
 def _usable(text):
@@ -452,8 +528,8 @@ def _usable(text):
 
 def _titles(rows):
     """세부 번호가 딸린 제목 행과, 행마다 속한 제목. "작업 순서"처럼 뜻이 없는 제목은 이름으로 쓰지 않는다."""
-    marks = [_mark(text) for _, text in rows]
-    names = [heading_text(body) if style not in ("", "-", "표") else "" for style, _, body in marks]
+    marks = _marks(text for _, text in rows)
+    names = [heading_text(body) if style not in ("", "-", "표") and not is_item(rows[index][1]) else "" for index, (style, _, body) in enumerate(marks)]
     generic = [bool(GENERIC_TITLE.fullmatch(_clean(body).strip(" :：[]<>"))) and "|" not in rows[index][1].strip(" |")
                for index, (_, _, body) in enumerate(marks)]
     above = [False] * len(rows)  # 세부 번호(1), 2)…)가 바로 딸린 제목
@@ -461,7 +537,11 @@ def _titles(rows):
         if not (names[index] or generic[index]) or rows[index + 1][0] != rows[index][0] + 1:
             continue
         style, number, _ = marks[index + 1]
-        below = style != marks[index][0] and (above[index + 1] or (number == 1 and NUMBERED_STEP.match(rows[index + 1][1])))
+        # "① 전원 차단 / ② 물 빼기 / 1. 볼트를 푼다."의 ②는 1번의 제목이 아니라 앞 목록의 끝이다.
+        if DEPTH.get(marks[index][0], 4) == 4 and DEPTH.get(style, 4) == 1 and index and marks[index - 1][0] == marks[index][0]:
+            continue
+        beside = number > 1 and DEPTH.get(style, 4) <= DEPTH.get(marks[index][0], 4)  # "3. 통로 확보" 다음의 "Ⅱ. 벨트 교체"는 3번에 딸리지 않는다.
+        below = style != marks[index][0] and (above[index + 1] and not beside or (number == 1 and NUMBERED_STEP.match(rows[index + 1][1])))
         above[index] = bool(below)
     headings, titles, stack = {}, {}, []
     for index, (number, _) in enumerate(rows):
@@ -476,9 +556,35 @@ def _titles(rows):
         titles[number] = next((name for _, name in reversed(stack) if name), "")
         # 번호 없는 문장이 딸린 제목은 모델이 한 단계로 묶는다. 나눠서 돌려줄 때만 이 이름을 쓴다.
         below = rows[index + 1][1] if following else ""
-        if names[index] and below and not (LABELED_FIELD.match(below) or FIELD_VALUE.fullmatch(below) or is_caution(below)):
+        place = index + 1
+        while place < len(rows) and rows[place][0] == number + place - index and is_note_row(rows[place][1]) and not is_caution(rows[place][1]):
+            place += 1
+        if index + 1 < place < len(rows) and marks[place][1] and marks[place][0] != style and rows[place][0] == number + place - index:
+            below = rows[place][1]  # 제목과 세부 번호 사이에 낀 "교체 주기: 1년마다"
+        if names[index] and below and not (is_labeled(below) or FIELD_VALUE.fullmatch(below) or is_caution(below)):
             stack.append((style, names[index]))
     return headings, {number: name for number, name in titles.items() if name}
+
+
+def _names_work(name):
+    name = name.rstrip(" .:：")
+    return bool(ACTION_NOUN.search(name) or WORK_NAME.search(name))
+
+
+def _table_titles(rows, over):
+    """작업표 바로 위의 이름뿐인 번호 행 {행 번호: 제목}. "3.1 배선 작업"은 작업이 아니라 표의 제목이고, 그 위의 "3. 조립"도 제목이다.
+
+    over: {표 바로 위 행의 번호: 작업표인가}
+    """
+    found, inner, top = {}, 0, None  # inner, top: 바로 아래에서 찾은 제목의 깊이와 그 행 번호
+    for number, text in reversed(rows):
+        depth = DEPTH.get(marker(text)[0], 4)
+        if _name_row(text) and (over.get(number) or number + 1 == top and depth < inner):
+            name = heading_text(marker(text)[2])
+            found[number], inner, top = "" if GENERIC_TITLE.fullmatch(name) else name, depth, number
+        elif number + 1 == top and is_note_row(text):
+            top = number  # "3. 조립"과 "3.1 배선 작업" 사이의 "필요 공구: 렌치"
+    return found
 
 
 def _caution_blocks(rows, headings):
@@ -499,7 +605,7 @@ def _caution_blocks(rows, headings):
             numbered = item not in ("", "-", "■")
             if (is_caution_heading(row[1]) or row[0] in headings or (item and item == style) or view.count("|") > 1
                     or _is_table_header(row[1]) or _is_document_info(view)
-                    or (LABELED_FIELD.match(body) and not is_caution(body))
+                    or (is_labeled(body) and not is_caution(body))
                     or (numbered and inner is not None and (inner[0] != item or count != inner[1] + 1))
                     or (not item and following[1] == 1 and heading_text(body))
                     or (item and item != "-" and heading_text(body) and following[0] != item and (inner or ("",))[0] != item)
@@ -510,7 +616,7 @@ def _caution_blocks(rows, headings):
             index += 1
         items = rows[start + 1:index]
         # 번호 목록은 작업 순서일 수 있다. 주의하라는 말이 하나도 없으면 주의사항으로 묶지 않는다.
-        if not items or (NUMBERED_STEP.match(items[0][1]) and not any(HINTED.search(text) or is_caution(text) for _, text in items)):
+        if not any(re.search(r"\w", text) for _, text in items) or (NUMBERED_STEP.match(items[0][1]) and not any(HINTED.search(text) or is_caution(text) for _, text in items)):
             index = start + 1
             continue
         blocks += _caution_steps(rows, start, index)
@@ -519,7 +625,7 @@ def _caution_blocks(rows, headings):
 
 def _caution_steps(rows, start, end):
     """묶음을 단계로 만든다. 번호가 이어지는 두 작업 사이에 있으면 앞 단계에 딸린 주의사항이다."""
-    title = _clean(_mark(rows[start][1])[2]).strip(" ※⚠*:：!！()（）[]［］【】<>")
+    title = _clean(_mark(rows[start][1])[2]).strip(" ※⚠*:：!！()（）[]［］【】<>〔〕〈〉")
     before = next((_mark(text) for _, text in reversed(rows[:start]) if NUMBERED_STEP.match(text)), None)
     after = _mark(rows[end][1]) if end < len(rows) else None
     joins = bool(start and rows[start - 1][0] == rows[start][0] - 1 and marker(rows[start][1])[0] not in ("1.", "1)", "단계")
@@ -539,6 +645,226 @@ def _caution_steps(rows, start, end):
         result.append(Block(quoted[0][0], chunk[-1][0], "\n".join(text for _, text in quoted),
                             Parts(title, "", "\n".join(_view(text) if "|" in text else text.strip() for _, text in chunk)), joins=joins))
     return result
+
+
+# ---- 작업이 아닌 번호 행 ----
+# 번호 모양의 깊이. 여기 없는 1), (1), ①, [1]은 가장 안쪽이다. "⑶ 물 빼기" 다음의 "4. 조립"은 ⑶에 딸린 번호가 아니다.
+DEPTH = {**dict.fromkeys(("단계", "1.", "표", "1", "가.", "A.", "Ⅰ", "#", "■", "[]"), 1), "1.1": 2, "가-1": 2, "1.1.1": 3}
+
+
+def title_rows(lines, numbered):
+    """더 안쪽 번호의 작업이 이어지는 이름뿐인 행 {행 번호: 제목}과, 제목과 작업 사이에 낀 이름표 행. 단계가 아니라 아래 단계의 제목이다.
+
+    numbered: 작업의 시작으로 본 번호 행. "3. 펌프를 뗀다."처럼 문장으로 끝나는 행은 그 자체가 작업일 수 있어 넣지 않는다.
+    "작업 인원: 2명" 같은 이름표와 설명만 있는 절은 건너뛰고 본다.
+    """
+    marks, numbered, told = _marks(row["text"] for row in lines), set(numbered), told_sections(lines)
+    opened, outer = [], []  # 행마다 그 행이 딸린 위 번호의 모양
+    for style, _, _ in marks:
+        opened = opened[:opened.index(style)] if style in opened else [kept for kept in opened if DEPTH.get(kept, 4) <= DEPTH.get(style, 4) or not style]
+        outer.append(tuple(opened))
+        opened = [*opened, style] if style else opened
+    found, between = {}, set()
+    for index in range(len(lines) - 2, -1, -1):
+        row, style = lines[index], marks[index][0]
+        if style in ("", "-", "표") or "|" in row["text"]:
+            continue
+        name = marks[index][2].strip()
+        name = name if re.fullmatch("[가-힣]", name) else heading_text(name)  # "2. 틀"처럼 한 글자인 제목도 있다.
+        if not name or is_item(row["text"]):
+            continue
+        place, notes = index + 1, []
+        while place < len(lines) and lines[place]["id"] == row["id"] + place - index and not is_caution(lines[place]["text"]) and (
+                lines[place]["id"] in told or is_note_row(lines[place]["text"])
+                or notes and not marks[place][0] and _continues(lines[place - 1]["text"], lines[place]["text"])):
+            notes += [] if lines[place]["id"] in told else [lines[place]["id"]]
+            place += 1
+        if place == len(lines) or lines[place]["id"] != row["id"] + place - index:
+            continue
+        following, (below, number, _) = lines[place], marks[place]
+        if not below and following["id"] in numbered and (loose := LOOSE_MARK.match(following["text"])):
+            below, number = "A-1", loose_number(loose)
+        depth, deeper = DEPTH.get(style, 4), DEPTH.get(below, 4)
+        # "⑵ 물 빼기" 다음의 "1. 조립"은 ⑵에 딸린 번호가 아니다. "5-2 기름 갈기" 다음의 "1."은 새로 시작한 번호다.
+        if not number or below == style or below in outer[index] and (number > 1 or depth == 4):
+            continue
+        works = following["id"] in found or following["id"] in numbered and not is_item(following["text"]) and (
+            TOLD.search(following["text"]) or is_plain_operation(following["text"]))
+        inside = deeper > depth or number == 1 and not (depth == 4 and deeper == 1)
+        if style in ("1.", "1.1") and below in ("1.1", "1.1.1"):  # "3."에 딸린 것은 "3.1"이다.
+            inside = re.match(r"\s*" + re.escape(re.match(r"\s*([\d.-]*\d)", row["text"])[1]) + r"[.-]\d", following["text"])
+        if works and inside:
+            found[row["id"]] = "" if GENERIC_TITLE.fullmatch(name) else name
+            between.update(notes)
+    return found, between
+
+
+# "적용 범위" 아래에서 문서를 설명하는 말. "소형 펌프에 적용한다"는 작업이 아니다.
+DESCRIBES = re.compile(r"(?:적용|설명|규정|정의|기술|포함|대상으로|사용)(?:한|된|하였|했|합니|됩니)다[.。]?$|(?:다룬|정한|따른|담는|담았|쓴|쓰인)다[.。]?$")
+
+
+def told_sections(lines):
+    """설명만 있는 절의 행. "1.1 적용 범위 / 이 문서는 소형 펌프에 쓴다."에는 작업이 없다. 이름이 하는 일("커버 분리")이면 넣지 않는다."""
+    found = set()
+    for index, row in enumerate(lines):
+        if not _name_row(row["text"]):
+            continue
+        name = _mark(row["text"])[2].rstrip(" .:：")
+        document = bool(DOCUMENT_SECTION.fullmatch(name))
+        below = []
+        for previous, following in zip(lines[index:], lines[index + 1:]):
+            if following["id"] != previous["id"] + 1 or _mark(following["text"])[0]:
+                break
+            below.append(following)
+        rows = [line["text"] for line in below]
+        told = [" ".join(rows[first:last + 1]) for first, last, _ in _groups(rows)]
+        if (document or below and not (ACTION_NOUN.search(name) or WORK_NAME.search(name))) and all(
+                TOLD.search(text) and "|" not in text and not is_labeled(text) and not is_caution(text)
+                and (not tells_doing(text) or document and DESCRIBES.search(text)) for text in told):
+            found.update(line["id"] for line in [row, *below])
+    return found
+
+
+LIST_NAME = re.compile(r"(?:공구|도구|장비|자재|재료|부품|소모품|보호구|준비물)(?:\s*(?:목록|명세|일람|표))?$")
+
+
+def listed_things(lines):
+    """"2. 필요한 공구 / - 스패너 / - 토크 렌치"처럼 물건의 이름만 늘어놓은 절의 행. 할 일이 하나라도 있으면 넣지 않는다."""
+    found = set()
+    for index, row in enumerate(lines):
+        if not (named := _name_row(row["text"])) or not LIST_NAME.search(marker(row["text"])[2].rstrip(" .:：")):
+            continue
+        below = []
+        for previous, following in zip(lines[index:], lines[index + 1:]):
+            if following["id"] != previous["id"] + 1 or _mark(following["text"])[0] == named[0]:
+                break
+            below.append(following)
+        if below and not any(TOLD.search(line["text"]) or SENTENCE.search(line["text"]) or _names_work(line["text"]) or is_caution(line["text"]) for line in below):
+            found.update(line["id"] for line in [row, *below])
+    return found
+
+
+def _name_row(text):
+    """이름만 적힌 번호 행이면 (번호 모양, 번호). "|"가 있는 표의 행은 아니다."""
+    style, number, body = marker(text)
+    named = "|" not in text and number and (heading_text(body) or is_caution_heading(text)) and not is_item(text)
+    return (style, number) if named else None
+
+
+def _name_key(text):
+    return _compact(marker(text)[2].strip(" :：()（）[]［］【】<>"))
+
+
+def contents_rows(sections):
+    """"목차"라는 글자가 없는 목차의 행 {위치: {행 번호}}.
+
+    이름뿐인 번호 행이 이어지고, 그 이름이 뒤쪽에서 내용이 딸린 제목으로 다시 나오면 목차다.
+    하는 일의 이름("커버 분리")은 하나라도 다시 나오지 않으면 작업 목록일 수 있어 목차로 보지 않는다. 문서의 장 이름("목적")이 섞여 있으면 목차가 분명하다.
+    """
+    rows = [(section["locator"], number, text.strip()) for section in sections if not section["locator"].endswith("표")
+            for number, text in enumerate(section["text"].splitlines(), 1) if text.strip()]
+    names = [_name_row(text) for _, _, text in rows]
+    runs = []
+    for index, name in enumerate(names):
+        if not name:
+            continue
+        last = runs[-1][-1] if runs else None
+        if last == index - 1 and rows[last][0] == rows[index][0] and not (names[last][0] == name[0] and name[1] <= names[last][1]):
+            runs[-1].append(index)
+        else:
+            runs.append([index])
+    keys = [_name_key(text) for _, _, text in rows]
+    result = defaultdict(set)
+    for run in runs:
+        if len(run) < 2:
+            continue
+        again = {keys[index] for index in range(run[-1] + 1, len(rows)) if keys[index] in {keys[row] for row in run} and _has_content(rows, names, index)}
+        bodies = {keys[row]: marker(rows[row][2])[2].rstrip(" .:：") for row in run}
+        chapters = any(DOCUMENT_SECTION.fullmatch(body) or CAUTION_HEADING.fullmatch(body) for body in bodies.values())
+        work = {key for key, body in bodies.items() if ACTION_NOUN.search(body) or WORK_NAME.search(body)}
+        if again and (chapters or work <= again):
+            for row in run:
+                result[rows[row][0]].add(rows[row][1])
+    return result
+
+
+def _has_content(rows, names, index):
+    """이 행이 제목이고 아래에 작업이나 설명이 딸려 있는가. 공구·규격 이름표만 딸린 행은 작업 자체다."""
+    style = marker(rows[index][2])[0]
+    listed = bool(index and names[index] and names[index - 1] and names[index - 1][0] == style and rows[index - 1][0] == rows[index][0])
+    for place in range(index + 1, len(rows)):
+        text, (deeper, number, _) = rows[place][2], marker(rows[place][2])
+        if rows[place][0] != rows[index][0] and listed:
+            return False  # 쪽 끝에서 끝난 목록의 마지막 행이다.
+        if is_labeled(text):
+            continue
+        if number:
+            return deeper != style and number == 1
+        if "|" in text or SENTENCE.search(text) or is_caution(text):
+            return not listed
+        if heading_text(text):
+            return False
+    return False
+
+
+def item_rows(lines, listed):
+    """이름과 값만 있는 번호 행과 거기에 딸린 이름표·이어지는 행. 아래에 작업 문장이나 공구·토크가 딸려 있으면 작업이다."""
+    found = set()
+    for index, row in enumerate(lines):
+        if row["id"] in listed or not is_item(row["text"]):
+            continue
+        below = []
+        for previous, following in zip(lines[index:], lines[index + 1:]):
+            if following["id"] != previous["id"] + 1 or _mark_of(following["text"]) or "|" in following["text"] or heading_text(following["text"]):
+                break
+            below.append(following)
+        if any((TOLD.search(line["text"]) and tells_doing(line["text"]) and not is_caution(line["text"]))
+               or (read_label(line["text"]) or ("",))[0] in ("토크", "방향", "공구") for line in below):
+            continue
+        found.add(row["id"])
+        for previous, line in zip([row, *below], below):
+            if not (is_labeled(line["text"]) or FIELD_VALUE.fullmatch(line["text"]) or _continues(previous["text"], line["text"])):
+                break
+            found.add(line["id"])
+    return found
+
+
+# ---- 번호 없는 작업 문장 ----
+SENTENCE_GAP = re.compile(r"(?<=[가-힣][.。])\s+")
+ADDS_TO_ABOVE = re.compile(r"(?:단\s*[,，]|다만|또는|즉[\s,])")
+
+
+def sentence_starts(rows):
+    """번호 없는 행들을 작업 문장마다 나눌 자리(0부터). 나누지 않을 글이면 빈 목록.
+
+    이름표, 주의사항, 설명, 이어지는 행은 위 문장에 붙고, 제목 행은 아래 문장에 붙는다. 문장이 행 가운데서 시작하면 문단이므로 나누지 않는다.
+    """
+    if any("|" in row or marker(row)[1] for row in rows):
+        return []
+    starts, labels_first, pending, labels = [], [], None, None
+    for first, last, _ in _groups(rows):
+        text = " ".join(rows[first:last + 1])
+        if is_labeled(text):
+            labels, pending = first if labels is None else labels, None
+            continue
+        if is_caution(text) or starts and re.fullmatch(r"\([^()]*\)|（[^（）]*）", text.strip()):  # "(좌우 같은 방법)"은 위 문장에 붙는다.
+            continue
+        sentences = SENTENCE_GAP.split(marker(text)[2])
+        works = [bool(SENTENCE.search(part)) and not is_caution(part) and not is_labeled(part.strip("()（） "))
+                 and (tells_doing(part) if TOLD.search(part) else not re.search(r"(?:음|됨)[.。]?$", part)) for part in sentences]
+        if any(works[1:]):
+            return []
+        if works[0] and not ADDS_TO_ABOVE.match(sentences[0]):
+            labels_first.append(labels if labels is not None else None)
+            starts.append(first if pending is None else pending)
+            pending = labels = None
+        elif not SENTENCE.search(text) and (heading_text(text) or OPEN_CLAUSE.search(text)):
+            pending = first if pending is None else pending
+    if len(starts) < 2:
+        return []
+    if all(place is not None for place in labels_first):  # 이름표가 늘 작업보다 먼저 나오는 문서
+        starts = [min(start, place) for start, place in zip(starts, labels_first)]
+    return [0, *starts[1:]]
 
 
 # ---- 공정표 ----
@@ -684,9 +1010,8 @@ def _form(rows, lines):
         found = {text for _, label, text in read if COLUMN_FIELDS.get(heading_name(label) or "".join(label.split())) == name and _said(text)}
         if len(found) == 1:
             facts[name] = found.pop()
-    for label, items in slots.items():
-        if heading_name(label.text) == "공구":
-            facts["tool"] = " | ".join(items)[len(label.text) + 2:]
+    if tools := [" | ".join(items)[len(label.text) + 2:] for label, items in slots.items() if heading_name(label.text) == "공구"]:
+        facts["tool"] = join_values(tools)
     return Block(first, last, "\n".join(filter(None, (_view(line) for line in lines[first - 1:last]))),
                  Parts(_clean(title), "\n".join(" | ".join(items) for items in lines_out), "\n".join(cautions)), facts, tuple(read))
 
@@ -714,12 +1039,13 @@ def whole_sentences(section, first, last):
     return "\n".join(lines[start:end + 1])
 
 
-def parts_of(section, quote, cautions=""):
+def parts_of(section, quote, cautions="", carried=None):
     """원문 근거(quote)를 분석할 때와 같은 규칙으로 다시 나눈다. 단계를 더하거나 근거를 바꿀 때 쓴다.
 
     cautions: 이 위치에서 이미 주의사항으로 저장한 글. 근거에 있으면 규칙이 몰라보는 문장이어도 주의사항으로 둔다.
+    carried: carried_tables(sections)[위치]. 앞 쪽에서 이어진 표의 열 이름을 안다.
     """
-    layout, plain = read_layout(section), _compact(quote.replace("|", ""))
+    layout, plain = read_layout(section, carried), _compact(quote.replace("|", ""))
     known = [line for line in cautions.splitlines() if _compact(line) and _compact(line.replace("|", "")) in plain]
     for block in layout.blocks:
         if _compact(block.quote.replace("|", "")) == plain:
@@ -741,4 +1067,5 @@ def parts_of(section, quote, cautions=""):
         rows, numbers = rows[1:], numbers[1:]
     warned = {index for index, number in enumerate(numbers) for block in layout.blocks
               if block.joins and block.first <= number <= block.last}
-    return split_rows(rows, title=layout.titles.get(numbers[0], ""), header=table_header(section), warned=warned, known=known)
+    table = next((table for table in layout.tables if table.steps and numbers[0] in table.rows), None)
+    return split_rows(rows, title=layout.titles.get(numbers[0], ""), header=table_header(section), warned=warned, known=known, table=table)

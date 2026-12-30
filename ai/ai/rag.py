@@ -77,8 +77,26 @@ NAMED = re.compile(r"([가-힣]{2,}?)(?:을|를|은|과|와|으로|로|에서|�
 # 빠지거나 바뀌면 뜻이 뒤집히는 말
 TURNING_WORDS = {kind: {re.compile(word) for word in words} for kind, words in {
     "금지": [r"않|금지|말\s*것|말아야|마세요|마십시오|마시오|안\s*[되된됩]|못\s*하"],
-    "범위": ["이상", "이하", "미만", "초과", "이내", "최대", "최소"], "회전": ["(?<!반)시계", "반시계"],
-    "좌우": ["왼쪽|좌측", "오른쪽|우측"], "상하": ["위쪽|위로|상부", "아래쪽|아래로|하부"]}.items()}
+    "범위": ["이상", "이하", "미만", "초과", "이내", "최대", "최소"], "회전": [r"(?<!반)(?<!반\s)시계", r"반\s?시계"],
+    "좌우": ["왼쪽|왼편|좌측", "오른쪽|오른편|우측"], "상하": ["위쪽|위로|상부", "아래쪽|아래로|하부"]}.items()}
+# 서로 반대인 말(back-end/values.py의 OPPOSITES와 같은 짝에 열다/닫다, 올리다/내리다를 더했다). 낱말의 앞에서부터 맞춘다.
+# "차단기", "투입구", "끈으로", "꺼낸다", "조인트"는 동작이 아니다. 근거와 짝을 맞추는 데만 쓰고 제목 검사(_title_clash)에는 쓰지 않는다.
+OPPOSITES = {kind: tuple(map(re.compile, sides)) for kind, sides in {
+    "회전": (r"시계", r"반시계"), "좌우": (r"왼쪽|왼편|좌측", r"오른쪽|오른편|우측"),
+    "상하": (r"위쪽|위로|상단|상부", r"아래쪽|아래로|하단|하부"),
+    "전원": (r"켜|켠|켭|켤|켰|켬|투입(?![구부량])", r"끄|끈(?![으을이적])|끕|끌(?!어)|꺼(?![내냅낸])|껐|끔|차단(?![기봉막부])"),
+    "조임": (r"조[이인여였임입일](?!트|스틱)|체결(?![력부구])", r"푼|푸는|푸세|푸십|풉|풀(?:어|고|지|기|면|려|었|\b)|해체"),
+    "개폐": (r"열(?:고|어|기|면|지|려|었|리|린|립)|여는|여세|여십|엽니|연다|연$", r"닫|잠[그근가글급]"),
+    "승강": (r"올[리려린릴립]", r"내[리려린릴립]")}.items()}
+# 1차, 2호기처럼 번호가 대상을 가르는 말
+ORDINAL = re.compile(r"\d+\s*(?:차|호기|호차|번|단계|단|라인|공정)(?![가-힣]*수)")
+VALUE = re.compile(rf"(?<![a-z0-9.,])(?P<number>[-+±]?{NUMBER}(?:\s*[~∼-]\s*{NUMBER})?)(?P<unit>개월|주|일|년|바퀴|{UNITS}(?![a-z0-9]))?")
+TOKEN = re.compile(rf"\d+\s*(?:차|호기|호차|번|단계|단|라인|공정)|[a-z]+[-_.]?\d[a-z0-9_.-]*|(?P<value>{VALUE.pattern})|[a-z]+|[가-힣]+|[,|/]")
+# 다음 동작으로 넘어가는 말과, 글자만 같은 이름
+JOINT = re.compile(r"(?:[가-힣]고|[가-힣]며|면서|(?:하|되|나|으|리|지|르)면)$")
+NOT_JOINT = re.compile(r"(?:창|경|사|보|재|참|광|최|냉장|금)고$")
+PREDICATE = re.compile(r"(?:[가-힣](?:다|고|며|면|요)|[가-힣]{2}(?:서|는|은|운|춘|춰|워))$")
+ATTRIBUTE = re.compile(r"토크|온도|압력|시간|전압|전류|규격|수치|값|기준|손|각각|모두")
 
 
 class RagReply(BaseModel, extra="forbid"):
@@ -187,8 +205,10 @@ def _step(document, number, saved, name):
         if key == "title":
             stale, unsure = _title_clash(values[key], detail, quote)
         else:
-            stale = not _written_in(values[key], written)
-            unsure = stale and key == "spec" and not _written_in(values[key], quote)
+            # 한 단계에 이름표가 여러 번 나온 값은 " | "로 이어 저장하므로 하나씩 견준다.
+            parts = [part for part in values[key].split(" | ") if part.strip()]
+            stale = not all(_written_in(part, written) for part in parts)
+            unsure = stale and key == "spec" and not all(_written_in(part, quote) for part in parts)
         if stale:
             values.pop(key)
             conflict |= unsure
@@ -535,11 +555,11 @@ def _supported(answer, question, steps):
     source = "\n".join(EXPLICIT_NUMBER.sub("", value) for step in steps for key, value in step.record.items()
                        if key != "step" and not (key == "caution" and _separate_caution(step)))
     return (0 < len(answer) <= ANSWER_CHARS and _same_facts(answer, source, question)
-            and _same_subject(answer, source, question, steps))
+            and _same_subject(answer, source, question, steps) and _same_pairs(answer, question, steps))
 
 
 def _same_facts(answer, source, question):
-    """수치, 단위, 방향, 금지, 이름이 근거와 같은가."""
+    """수치, 단위, 방향, 금지, 이름이 근거에 있는가. 어느 대상의 값인지는 _same_pairs가 본다."""
     if _turns(answer) != _turns(source):
         return False
     plain, known = _figures(answer), _figures(source)
@@ -573,3 +593,256 @@ def _same_subject(answer, source, question, steps):
     index, pairs = _index(source), _written_pairs([{"text": source}])
     return all(word not in _compact(answer) or _has(word, index, pairs) or _alike(word, index[0])
                or any(ASKS[name][0].search(word) for name in met) for word in query.things - RELATIONS)
+
+
+@dataclass
+class _Clause:
+    """한 동작이나 한 값을 말하는 토막. words와 weights는 그 토막이 가리키는 대상이다."""
+    words: list  # 이 토막에 적힌 말(_word 결과)
+    values: list  # (수, 단위, 이상/이하 같은 범위)
+    joined: bool = False  # 쉼표로 이어져 뒤 토막의 서술어를 함께 쓴다.
+    order: str = ""  # "전": 다음 토막보다 나중에 하는 일, "후": 먼저 하는 일
+    tail: list = None  # 마지막 값 뒤에 나온 말
+    weights: dict = None
+    before: list = None
+    after: list = None
+
+
+def _word(token):
+    """활용과 조사를 떼고, 같은 동작은 같은 이름으로 바꾼다. "켜고"와 "투입한다"는 같고 "끄고"는 다르다."""
+    for kind, sides in OPPOSITES.items():
+        for side, pattern in enumerate(sides):
+            if pattern.match(token):
+                return f"#{kind}{side}"
+    for number, (asked, _) in enumerate(SAME_ACTION):
+        if asked.match(token):
+            return f"@{number}"
+    return re.sub(rf"(?<=[가-힣]{{2}})(?:{PARTICLE.pattern}|마다|입니다|이고|이며)$", "", ENDING.sub("", token))
+
+
+def _same_word(one, other):
+    if one == other:
+        return True
+    if not ("가" <= one[0] <= "힣" and "가" <= other[0] <= "힣") or min(len(one), len(other)) < 2:
+        return False
+    if len(one) == len(other) == 2 and one[0] == other[0] and PARTICLE.fullmatch(one[1]) and PARTICLE.fullmatch(other[1]):
+        return True  # 팬을/팬은
+    # 붙여 쓴 말(육각볼트/볼트)과 어미만 다른 동사(맞춘다/맞춥니다)
+    return one in other or other in one or bool(PREDICATE.search(one) and PREDICATE.search(other) and _alike(one, [other]))
+
+
+def _code(word):
+    """M8은 m, 2차는 차. 종류가 같고 번호가 다르면 다른 대상이다."""
+    found = re.fullmatch(r"([a-z]+)[-_.]?\d.*|\d+([가-힣]+)", word)
+    return found and (found[1] or (found[2] if ORDINAL.fullmatch(word) else None))
+
+
+def _clauses(text, context=""):
+    """글을 토막으로 나눈다. context는 단계 제목과 문서 이름처럼 글 전체에 걸리는 말이다."""
+    made = []
+    for sentence in re.split(r"\n|[.!?;](?=\s|$)", re.sub(r"반\s+시계", "반시계", _figures(text))):
+        now, cut, last = _Clause([], [], tail=[]), 0, ""
+
+        def close(joined=False, order=""):
+            nonlocal now, cut
+            if now.words or now.values:
+                now.joined, now.order = joined, order
+                made.append(now)
+            now, cut = _Clause([], [], tail=[]), 0
+
+        for found in TOKEN.finditer(sentence):
+            token, value = found[0], found.lastgroup == "value"
+            if token in ",|/":
+                if now.values or any(word[0] == "#" for word in now.words):
+                    close(joined=True)
+            elif value:
+                number, unit = "".join(found["number"].split()), found["unit"] or ""
+                if any(unit == other for _, other, _ in now.values):
+                    # 쉼표 없이 이어 쓴 "1차 5 N·m 2차 12 N·m". 앞 값 뒤의 말은 다음 값의 것이다.
+                    rest, now.words, now.tail = now.words[cut:], now.words[:cut], []
+                    close(joined=True)
+                    now.words = rest
+                bound = re.match(r"\s*(이상|이하|미만|초과|이내)", sentence[found.end():])
+                now.values.append((number, unit, bound[1] if bound else ""))
+                now.words.append(number + unit)
+                cut, now.tail = len(now.words), []
+            elif not PARTICLE.fullmatch(token):  # "12.5 N·m로"의 "로"는 뺀다.
+                timed = re.fullmatch(r"(전|후|뒤|다음)(?:에|에는|에도)?", token)
+                word = "후" if timed and timed[1] != "전" else "전" if timed else _word("".join(token.split()))
+                event = timed and last and (word == "전" and last.endswith("기") or word == "후" and _final_n(last)
+                                            or _word(last)[0] in "#@")
+                if not event:
+                    now.words.append(word)
+                    now.tail.append(word)
+                if event or JOINT.search(token) and not NOT_JOINT.search(token):
+                    close(order=word if event else "")
+            last = token
+        close()
+    general = [_word("".join(found[0].split())) for found in TOKEN.finditer(_figures(context)) if found[0] not in ",|/"]
+    for number, clause in enumerate(made):
+        shared, following = [], number
+        while made[following].joined and following + 1 < len(made):
+            following += 1
+        if following != number:
+            shared = made[following].tail
+        clause.weights = dict.fromkeys([*clause.words, *shared], 1.0)
+        own = {_code(word) for word in clause.words} - {None}
+        # 주어 없이 "12.5 N·m로 조인다"라고만 쓴 토막은 앞 토막의 대상을 그대로 잇는다.
+        named = any(not (word[0] in "#@" or word[0].isdigit() or PREDICATE.search(word) or ATTRIBUTE.match(word))
+                    for word in clause.words)
+        carried = made[number - 1].weights if number else {}
+        for word, weight in [*((word, weight * (0.3 if named else 0.9)) for word, weight in carried.items()),
+                             *((word, 0.5) for word in general)]:
+            # 앞 토막의 값과, 이 토막에 따로 적힌 규격·차수는 잇지 않는다.
+            if _code(word) not in own and (ORDINAL.fullmatch(word) or not re.match(r"[-+±]?\d", word)):
+                clause.weights.setdefault(word, weight)
+        clause.before = [word for other in made[:number] for word in other.words]
+        clause.after = [word for other in made[number + 1:] for word in other.words]
+    return made
+
+
+def _final_n(token):
+    """"조인", "끈", "교체한"처럼 ㄴ으로 끝나는가."""
+    return "가" <= token[-1] <= "힣" and (ord(token[-1]) - ord("가")) % 28 == 4
+
+
+def _overlap(words, clause):
+    """답의 말과 무게(words)가 근거의 토막과 얼마나 겹치는가."""
+    return sum(weight * max((own for other, own in clause.weights.items() if _same_word(word, other)), default=0)
+               for word, weight in words.items())
+
+
+def _heads(words):
+    """"덮개 볼트"에서 (볼트, 덮개). 규격과 값은 건너뛴다."""
+    plain = [word for word in words if "가" <= word[0] <= "힣" and not PREDICATE.search(word)]
+    return {(head, mark) for mark, head in zip(plain, plain[1:])}
+
+
+def _timed(words):
+    """"가동 전", "가동 후"처럼 이름에 붙은 말"""
+    return {(word, when) for word, when in zip(words, words[1:]) if when in ("전", "후")}
+
+
+def _other_thing(words, clause, known):
+    """답은 M10이나 받침 볼트라고 했는데 근거의 토막은 M8이나 덮개 볼트를 말하는가."""
+    own = {code: {word for word in clause.weights if _code(word) == code} for code in map(_code, words) if code}
+    if any(own[code] and not any(word in own[code] for word in words if _code(word) == code) for code in own):
+        return True
+    said, there = _timed(words), _timed(clause.words)
+    if any((word, "후" if when == "전" else "전") in there and (word, when) not in there for word, when in said):
+        return True
+    return any(_same_word(head, other) and not _same_word(mark, instead)
+               and (head, mark) in known and not any(_same_word(mark, word) for word in clause.words)
+               for head, mark in _heads(words) for other, instead in _heads(clause.words))
+
+
+def _best(scored):
+    top = max((score for score, _ in scored), default=0)
+    return [found for score, found in scored if score > top - 0.01]
+
+
+def _subjects(sentence):
+    """"M8과 M10 볼트는 각각 12.5 N·m, 28 N·m"처럼 값의 대상이 여럿이면 대상마다 나눈 글. 아니면 글 그대로."""
+    first = VALUE.search(sentence)
+    head = sentence[:first.start()] if first else ""
+    things = [part for part in re.split(r"(?<=[가-힣a-z0-9])(?:과|와|,)\s+", head) if part.strip()]
+    if not first or len(things) < 2 or JOINT.search(" ".join(things[:-1])):
+        return [sentence]
+    if "각각" in head:
+        values = list(VALUE.finditer(sentence))
+        if len(values) == len(things):
+            things[-1] = things[-1].replace("각각", " ")
+            return [f"{thing} {value[0]} {sentence[values[-1].end():]}" for thing, value in zip(things, values)]
+    return [f"{thing} {sentence[first.start():]}" for thing in things]
+
+
+def _same_pairs(answer, question, steps):
+    """값과 반대말이 근거에서와 같은 대상에 붙어 있는가. 어느 대상인지 가릴 수 없으면 아니라고 본다."""
+    source = []
+    for step in sorted(steps, key=lambda step: (step.document["manual_id"], step.number)):
+        record = {key: EXPLICIT_NUMBER.sub("", step.saved[key] if key == "detail" else value)
+                  for key, value in step.record.items() if key not in ("step", "document")}
+        if _separate_caution(step):
+            record.pop("caution", None)
+        context = f"{step.document['document']} {record.pop('title', '')}"  # 내용에 이미 있는 제목은 record에 없다.
+        made = _clauses(record.pop("detail", ""), context)
+        known = {value[:2] for clause in made for value in clause.values}
+        for text in record.values():  # 내용에 이미 있는 값은 대상까지 적힌 내용 쪽만 본다.
+            made += [clause for clause in _clauses(text, context) if {value[:2] for value in clause.values} - known
+                     or not known and any(word[0] == "#" for word in clause.words)]
+        source.append(made)
+    everything = [clause for made in source for clause in made]
+    marks = {mark for clause in everything for mark in _heads(clause.words)}
+    asked = {word: 0.3 for clause in _clauses(question) for word in clause.words}
+
+    for sentence in re.split(r"\n|[.!?;](?=\s|$)", _figures(answer)):
+        for text in _subjects(sentence):
+            for clause in _clauses(text):
+                if not _values_fit(clause, asked, everything, marks):
+                    return False
+    clauses = _clauses(answer)
+    return all(_sides_fit(clause, asked, everything) for clause in clauses) and _order_fits(clauses, source)
+
+
+def _values_fit(clause, asked, source, marks):
+    for number, unit, bound in clause.values:
+        rivals = [(other, value) for other in source for value in other.values if value[1] == unit]
+        if not any(value[0] == number for _, value in rivals):
+            continue  # 값이 근거에 있는지는 _same_facts가 본다.
+        words = {word: weight for word, weight in {**asked, **clause.weights}.items() if word != number + unit}
+        # 답이 1차라고 했으면 질문의 2차는 보지 않는다.
+        codes = {_code(word) for word in clause.weights} - {None}
+        words = {word: weight for word, weight in words.items() if word in clause.weights or _code(word) not in codes}
+        best = _best([(_overlap(words, other), (other, value)) for other, value in rivals])
+        if any(value != (number, unit, bound) for _, value in best):
+            return False
+        if all(_other_thing(clause.words, other, marks) for other, _ in best):
+            return False
+    return True
+
+
+def _sides_fit(clause, asked, source):
+    for mine in {word for word in clause.words if word[0] == "#"}:
+        kind = mine[:-1]
+        rivals = [(other, word) for other in source for word in dict.fromkeys(other.words) if word[:-1] == kind]
+        if all(word == mine for _, word in rivals):  # 근거에 없는 말이면 말만 바꾼 것일 수 있어 여기서 막지 않는다.
+            continue
+        if all(word != mine for _, word in rivals):
+            return False
+
+        def plain(words):
+            return {word: weight for word, weight in words.items() if word[:-1] != kind}
+
+        def beside(ours, theirs):
+            return 0.3 * sum(any(_same_word(word, other) for other in theirs) for word in set(ours) if word[:-1] != kind)
+        words = plain({**asked, **clause.weights})
+        best = _best([(_overlap(words, other) + beside(clause.before, other.before) + beside(clause.after, other.after), word)
+                      for other, word in rivals])
+        if any(word != mine for word in best) and not all(word in clause.words for word in best):
+            return False
+    return True
+
+
+def _order_fits(clauses, source):
+    """"닦은 뒤 조인다"와 "조이기 전에 닦는다"는 같고, "조인 뒤 닦는다"는 다르다."""
+    line = []
+    for made in source:
+        made = list(made)
+        for number in range(len(made) - 1):
+            if made[number].order == "전":
+                made[number], made[number + 1] = made[number + 1], made[number]
+        line += made
+
+    def places(clause):
+        scored = [(sum(any(_same_word(word, other) for other in there.words) for word in set(clause.words)), place)
+                  for place, there in enumerate(line)]
+        return _best(scored) if any(score for score, _ in scored) else []
+    for clause, following in zip(clauses, clauses[1:]):
+        if clause.order:
+            first, second = (following, clause) if clause.order == "전" else (clause, following)
+            early, late = places(first), places(second)
+            if early and late and min(early) > max(late):
+                return False
+    known = set().union(*(_timed(clause.words) for clause in line))
+    return not any((word, "후" if when == "전" else "전") in known and (word, when) not in known
+                   for clause in clauses for word, when in _timed(clause.words))

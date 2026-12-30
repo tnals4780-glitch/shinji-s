@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'back-end'), str(ROOT / 'ai'), str(ROOT / 'ai' / 'tests')]
 from ai.llm.local import DEFAULT_MODEL, OllamaClient  # noqa: E402
 from ai.llm.pdf_vision import IMAGE_REVIEW_ISSUE  # noqa: E402
+from ai.manuals import AFTER_UNREAD  # noqa: E402
 from pdf_maker import write_pdf  # noqa: E402
 from pg_temp import TempPostgres, find_bin  # noqa: E402
 
@@ -312,6 +313,15 @@ class AiTest(WebTest):
         with self.assertLogs(level='WARNING'):
             manual = self.upload()
         self.assertEqual((manual['status'], manual['outline']), ('unreadable', []))
+
+    def test_unread_part_is_named_and_the_rest_is_kept(self):
+        """한 쪽을 끝내 읽지 못해도 나머지 단계는 남긴다. 빠진 곳을 알리고, 확인하기 전에는 승인되지 않는다."""
+        self.use_ai(lambda request: httpx.Response(500) if '볼트를 푼다' in request.content.decode() else answer(request))
+        manual = self.upload(['1. 덮개를 연다.'], ['2. 볼트를 푼다.', '주의: 장갑을 낀다.'], ['3. 덮개를 닫는다.'])
+        self.assertEqual([step['quote'] for step in manual['outline']], ['1. 덮개를 연다.', '3. 덮개를 닫는다.'])
+        self.assertEqual((manual['status'], manual['error'].split(':')[0]), ('needs_review', 'PDF 2쪽 1~2행'))
+        self.assertEqual([step['issues'] for step in manual['outline']], [[], [AFTER_UNREAD]])
+        self.assertEqual(self.save(manual['outline'], approve=True).status_code, 409)
 
     def test_text_in_a_picture_is_read_and_must_be_checked(self):
         """글자가 없는 쪽은 AI가 그림에서 읽는다. 읽은 단계는 원문과 대조할 때까지 승인되지 않는다."""

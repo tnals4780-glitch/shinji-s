@@ -503,6 +503,14 @@ class ReviewTest(RagCase):
                 self.assertEqual(self.model.requests[-1]["evidence"]["1"],
                                  {"document": "배전반 조립 (Rev.1)", "step": 1, "detail": origin, **sent})
 
+    def test_repeated_labels_joined_into_one_field_are_still_evidence(self):
+        origin = "1. 경첩 볼트를 조인다.\n규격: M8\n규격: M10"
+        self.manual("배전반 조립", [step(origin, spec="M8 | M10")])
+        self.assertEqual(self.reasons(), ([1], []))
+        self.sql("DELETE FROM wisync.manuals")
+        self.manual("배전반 조립", [step(origin, spec="M8 | M12")])
+        self.assertEqual(self.reasons(), ([], [(1, "conflict")]))
+
     def test_step_added_by_hand_has_fewer_fields(self):
         added = {"title": "표시선 확인", "detail": "볼트 표시선이 어긋나지 않았는지 본다.", "locator": "PDF 3쪽",
                  "quote": "3쪽 원문", "ordered": False, "issues": []}

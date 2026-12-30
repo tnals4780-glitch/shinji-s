@@ -1,5 +1,6 @@
 """제목·주의사항·내용 나누기 시험. DB와 실제 모델 없이 돈다. 실행: python -m unittest discover -s tests -p test_parts.py"""
 import json
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -8,7 +9,7 @@ import httpx
 from ai.llm import pdf_vision
 from ai.llm.local import OllamaClient
 from ai.llm.pdf_parts import (
-    Parts, caution_rows, heading_text, is_caution, is_caution_heading, parts_of, read_layout, split_rows, whole_sentences,
+    Parts, caution_rows, heading_text, is_caution, is_caution_heading, marker, parts_of, read_layout, split_rows, whole_sentences,
 )
 from ai.llm.pdf_retrieval import answer_pdf_question_pages
 from ai.manuals import analyze_sections
@@ -54,6 +55,10 @@ class FakeModel:
         if "pairs" in data:
             self.pairs += data["pairs"]
             result = self.review(data["pairs"]) if self.review else {"conflicts": [], "references": []}
+        elif "titles" in data:  # 기계 이름이 든 장 제목을 고르는 질문
+            result = {"machines": []}
+        elif "left" in data:  # 같은 물건인지 묻는 질문
+            result = {"left_part": "가", "right_part": "나", "answer": "same"}
         elif "lines" in data:
             self.lines += data["lines"]
             ids, starts = [row["id"] for row in data["lines"]], data["numbered_line_ids"]
@@ -181,6 +186,45 @@ class FormTest(unittest.TestCase):
         self.assertEqual(read_layout(page(rows)).blocks, [])
 
 
+class MarkerTest(unittest.TestCase):
+    def test_every_sign_at_the_start_of_a_row(self):
+        """어떤 글자로 시작해도 멈추지 않는다. 대소문자를 가리지 않는 식에서 "Ⅳ"가 "ⅳ"에 맞아 멈춘 적이 있다."""
+        signs = [chr(code) for code in range(0x20, 0x10000) if unicodedata.category(chr(code))[0] in "NSP" or 0x2100 <= code < 0x3300]
+        for sign in signs:
+            for text in (f"{sign}. 배선 작업", f"{sign} 배선 작업", f"({sign}) 배선 작업", f"{sign}-1 배선 작업"):
+                marker(text)
+        for text, want in (("Ⅳ. 배선", ("Ⅰ", 4, "배선")), ("Ⅰ. 개요", ("Ⅰ", 1, "개요")), ("ⅳ. 배선", ("⑴", 4)), ("Ⓐ 덮개", ("", 0, "Ⓐ 덮개"))):
+            with self.subTest(text=text):
+                self.assertEqual(marker(text)[:len(want)], want)
+
+    def test_document_with_roman_numbers(self):
+        steps, _ = analyze_sections([page("Ⅰ. 개요\nⅣ. 배선\n1. 전선을 끼운다.\n2. 덮개를 닫는다.")], FakeModel().client)
+        self.assertEqual([(step["title"], step["quote"].splitlines()[-1]) for step in steps], [("배선", "1. 전선을 끼운다."), ("배선", "2. 덮개를 닫는다.")])
+
+    def test_roman_numbers_in_plain_letters(self):
+        """"II. 조립"은 "Ⅱ. 조립"과 같다."""
+        rows = ["{}. 준비", "1. 전원을 내린다.", "2. 덮개를 연다.", "{}. 조립", "1. 축을 끼운다.", "{}. 시운전", "1. 전원을 올린다."]
+        read = lambda *rows: [(step["title"], step["quote"].splitlines()[-1], step["issues"]) for step in analyze_sections([page("\n".join(rows))], FakeModel().client)[0]]
+        for signs in (("I", "II", "III"), ("Ⅰ", "Ⅱ", "Ⅲ"), ("A", "B", "C")):
+            with self.subTest(signs=signs):
+                names = iter(signs)
+                self.assertEqual(read(*(row.format(next(names)) if "{" in row else row for row in rows)),
+                                 [("준비", rows[1], []), ("준비", rows[2], []), ("조립", rows[4], []), ("시운전", rows[6], [])])
+        for text, want in (("IV. 배선", ("Ⅰ", 4)), ("V. 시운전", ("Ⅰ", 5)), ("XII. 보관", ("Ⅰ", 12)), ("A. 준비", ("A.", 1)), ("I/O 점검", ("", 0)), ("V-벨트 교체", ("", 0))):
+            with self.subTest(text=text):
+                self.assertEqual(marker(text)[:2], want)
+        # A부터 이어 센 목록의 I는 아홉째 글자다. "H. 축 조립"이 I의 제목이 되어 사라지지 않는다.
+        rows = [*(f"{sign}. 볼트를 {turn}번 돌린다." for turn, sign in enumerate("ABCDEFG", 1)), "H. 축 조립", "I. 볼트를 조인다.", "J. 덮개를 닫는다."]
+        self.assertEqual(read(*rows), [(row[3:], row, []) for row in rows])
+
+    def test_step_before_a_new_chapter(self):
+        """"3. 통로 확보"는 다음 장 "Ⅱ. 벨트 교체"의 윗제목이 아니다."""
+        rows = ["Ⅰ. 준비", "1. 전원 차단", "2. 덮개 분리", "3. 통로 확보", "Ⅱ. 벨트 교체", "1. 벨트를 뺀다.", "2. 벨트를 끼운다."]
+        steps, notes = analyze_sections([page("\n".join(rows))], FakeModel().client)
+        self.assertEqual([(step["title"], step["quote"].splitlines()[-1]) for step in steps], [("준비", row) for row in rows[1:4]] + [("벨트 교체", row) for row in rows[5:]])
+        self.assertEqual(notes, [])
+
+
 class AnalysisTest(unittest.TestCase):
     def analyze(self, *sections, **answers):
         self.model = FakeModel(**answers)
@@ -283,7 +327,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertIn("값이 없음 · 토크 · PDF 2쪽", issue)
         self.assertIn("참고 PDF 1쪽 1번 표 7행 「13.5 N·m」", issue)
 
-        outline, _ = self.analyze(page("1. 받침 볼트를 12 N·m로 조인다."),
+        outline, _ = self.analyze(page("1. 받침 볼트를 18 N·m로 조인다."),
                                   page("2. 받침 볼트를 확인한다.\n주의: 받침 볼트는 15 N·m 이상으로 조이지 않는다.", 2),
                                   review=lambda pairs: {"conflicts": [pair["id"] for pair in pairs], "references": []})
         self.assertEqual(sorted(side["kind"] for side in (self.model.pairs[0]["left"], self.model.pairs[0]["right"])), ["내용", "주의사항"])

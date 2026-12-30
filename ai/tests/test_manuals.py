@@ -164,7 +164,7 @@ class SaveAndReadTest(ManualCase):
             ("PDF 1쪽", "\n".join(DOC_A[0][:2])), ("PDF 1쪽", DOC_A[0][2]), ("PDF 1쪽", "\n".join(DOC_A[0][3:])),
             ("PDF 2쪽", "\n".join(DOC_A[1][:2])), ("PDF 2쪽", "\n".join(DOC_A[1][2:])), ("PDF 3쪽", DOC_A[2][0])])
         self.assertEqual(saved.outline[1], {
-            "title": "M8 볼트를 체결 토크 12.5 N·m로 조인다.", "part": "", "tool": "", "spec": "",
+            "title": "M8 볼트를 체결 토크 12.5 N·m로 조인다.", "part": "", "tool": "", "spec": "M8",
             "condition": "", "direction": "", "caution": "", "locator": "PDF 1쪽", "quote": DOC_A[0][2],
             "detail": DOC_A[0][2], "ordered": True, "issues": []})
         row = self.sql("""SELECT owner_account_id, title, version_label, revision_date::text AS revision_date,
@@ -389,6 +389,18 @@ class FailureTest(ManualCase):
     def test_broken_server_body(self):
         self.both("model_response", "response", FakeModel(reply=httpx.Response(200, text="not json")).client)
 
+    def test_unreadable_part_is_saved_for_review(self):
+        real = self.model._handle
+        broken = httpx.Response(200, json={"done": True, "message": {"content": "{"}})
+        client = OllamaClient(transport=httpx.MockTransport(
+            lambda request: broken if "접지선" in request.content.decode() else real(request)))
+        saved = self.analyze(client=client)
+        self.assertEqual(saved.warnings, ["PDF 2쪽 1~2행: AI가 읽지 못했습니다. 이 부분의 작업과 주의사항이 빠져 있으니 원문을 보고 추가하세요."])
+        self.assertEqual([step["quote"].splitlines()[0] for step in saved.outline],
+                         [DOC_A[0][0], DOC_A[0][2], DOC_A[0][3], DOC_A[1][2], DOC_A[2][0]])
+        row = self.sql("SELECT status, error_message FROM wisync.manuals")
+        self.assertEqual(row, {"status": "needs_review", "error_message": saved.warnings[0]})
+
     def test_unknown_evidence_number_is_not_no_evidence(self):
         manual = self.analyze()
         self.model.pick = lambda evidence: [99]
@@ -530,15 +542,15 @@ class FormatTest(FormCase):
         saved = self.read(self.analyze(pages=DOC_R, client=FakeModel(steps=steps_r).client))
         self.assertEqual([step["issues"] for step in saved.outline], ISSUES_R)
         self.assertEqual([step["ordered"] for step in saved.outline], [True, False, False, True])
-        self.assertEqual([step["spec"] for step in saved.outline], ["", "12.5 N·m", "", ""])
+        self.assertEqual([step["spec"] for step in saved.outline], ["", "M8", "", ""])  # 토크는 규격이 아니다.
         self.assertEqual(saved.outline[0]["title"], "전원을 끄고 \"주\" 덮개를 <천천히> 연다.")
         self.assertEqual((saved.status, saved.warnings, self.stored(saved)), ("needs_review", [], ("needs_review", None)))
 
     def test_part_of_a_number_is_not_evidence(self):
         model = FakeModel(steps=lambda data: [{"first": 1, "last": 1, "facts": facts(spec="2.5 N·m", part="M8")}])
         step = self.analyze(pages=[["1. M80 볼트를 12.5 N·m로 조인다."]], client=model.client).outline[0]
-        self.assertEqual((step["spec"], step["part"]), ("", ""))
-        self.assertEqual(step["issues"], ["부품 항목의 근거가 없어 값을 제외했습니다.", "규격 항목의 근거가 없어 값을 제외했습니다."])
+        self.assertEqual((step["spec"], step["part"]), ("M80", ""))
+        self.assertEqual(step["issues"], ["부품 항목의 근거가 없어 값을 제외했습니다."])
 
     def test_long_values_are_not_cut_silently(self):
         line, caution = "1. " + "가나다라마바사 " * 50 + "조인다.", "주의: " + "아자차카타파하 " * 65 + "만지지 않는다."
