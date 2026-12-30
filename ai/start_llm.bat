@@ -31,7 +31,7 @@ curl -s -m 3 -o nul "%OLLAMA_URL%" || if exist "%OLLAMA_APP%" (
 
 rem First time only: copy the PostgreSQL programs installed on this PC. The installed database is not used.
 set "PG="
-for %%v in (17 18 19) do if exist "%ProgramFiles%\PostgreSQL\%%v\bin\initdb.exe" set "PG=%ProgramFiles%\PostgreSQL\%%v"
+for %%v in (16 17 18 19) do if exist "%ProgramFiles%\PostgreSQL\%%v\bin\initdb.exe" set "PG=%ProgramFiles%\PostgreSQL\%%v"
 if exist "%DATA%\postgres" set "PG="
 if defined DATABASE_URL set "PG="
 findstr /r /b /c:"DATABASE_URL=." "%DATA%\.env" >nul 2>nul && set "PG="

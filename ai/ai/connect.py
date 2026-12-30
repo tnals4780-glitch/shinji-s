@@ -18,7 +18,7 @@ def make_steps(pdf, sections, progress):
     """검토 화면과 동일한 원문 위치를 쓰기 위해 서버가 읽어 둔 sections를 사용한다."""
     progress("작업 단계를 분석하고 있습니다.")
     try:
-        steps, notes = manuals._analyze(sections, client())
+        steps, notes = manuals.analyze_sections(sections, client(), pdf)
     except LocalModelError as exc:
         raise ValueError(str(manuals._model_error(exc))) from None
     if not steps:

@@ -3,17 +3,31 @@
 LLM 담당이 ai/ai/connect.py에 아래 함수를 만들면 서버를 다시 켤 때 저절로 연결된다. 둘은 따로 연결되고, make_steps가 먼저 있어야 한다.
     make_steps(pdf, sections, progress)                → {'steps': [...], 'note': ''}
     make_content(manual, steps, video_path, progress)  → {'scenes': [...], 'quiz': [...], 'seconds': 123.4}
-없으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
+없거나 AI가 꺼져 있으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
+스캔 쪽은 ai/ai/llm/pdf_vision.py의 지시문과 connect.client()의 모델로 읽는다. 그 파일이 없으면 읽지 않고 어느 쪽인지 알린다.
 """
 import importlib
 import json
 import logging
 import shutil
+from functools import lru_cache
 from importlib.util import find_spec
 
 from pydantic import BaseModel, Field, ValidationError
 
 from store import DATA, clean
+from values import flat
+
+try:
+    from ai.llm import pdf_vision as vision
+except ImportError:  # LLM 담당의 그림 읽기가 아직 없다
+    vision = None
+try:
+    from ai import rag
+    from ai.llm import pdf_parts
+except ImportError:  # LLM 담당의 나누기 규칙이 아직 없다
+    rag = pdf_parts = None
+IMAGE_SUFFIX = getattr(vision, 'IMAGE_LOCATOR_SUFFIX', ' 이미지 판독')  # 그림에서 읽은 글의 원문 위치 끝에 붙는다
 
 MAX_SECONDS = 999999  # 데이터베이스의 시각 칸이 담는 가장 큰 초
 SAMPLE = DATA / 'sample'  # manual.pdf, info.json, steps.json, content.json, video.mp4
@@ -21,6 +35,10 @@ SAMPLE = DATA / 'sample'  # manual.pdf, info.json, steps.json, content.json, vid
 
 class LlmError(ValueError):
     """관리자 화면에 그대로 보여 줄 문구."""
+
+
+class UnreadImage(ValueError):
+    """그림 한 쪽을 읽지 못했다. 나머지 쪽은 계속 읽고, 내용 확인 화면에 까닭을 보여 준다."""
 
 
 class Step(BaseModel):
@@ -119,6 +137,93 @@ def call(function, *args):
     except Exception as err:
         logging.exception('LLM 오류')
         raise LlmError('AI가 결과를 만들지 못했어요. 계속 안 되면 서버 담당자에게 알려 주세요.') from err
+
+
+AI_OFF = ('connection', 'missing_model', 'http_404')  # 다음 쪽도 모두 실패한다. 404는 모델이 설치되지 않았을 때 온다
+IMAGE_ERRORS = {'timeout': '답이 너무 오래 걸려 멈췄어요.', 'incomplete': '글이 너무 많아 답이 중간에 끊겼어요.',
+                'schema': '답의 형식이 맞지 않거나 줄이 너무 많아요.', 'response': 'AI가 빈 답이나 잘못된 답을 보냈어요.'}
+
+
+def is_on():
+    """올린 PDF를 지금 정리할 수 있는가. 꺼진 것이 아닌 오류는 정리할 때 화면에 알린다."""
+    if not module:
+        return False
+    try:
+        module.client().check_model()
+    except Exception as err:
+        return getattr(err, 'code', '') not in AI_OFF
+    return True
+
+
+@lru_cache(5000)
+def cut(title, detail, quote, caution, locator, text):
+    """단계의 (내용, 주의사항)을 AI 매뉴얼 도우미와 같은 규칙으로 나눈다. 검토 화면을 열고 저장할 때마다 모든 단계를 쓰므로 기억해 둔다."""
+    step = {'title': title, 'detail': detail, 'quote': quote, 'caution': caution}
+    split, source = rag.divided(step, text and {'locator': locator, 'text': text}), flat(quote + caution)
+    # 원문에 없는 문장은 사람이 내용에 적은 것이라 옮기지 않는다
+    same = all(flat(line) in source for line in split['caution'].splitlines())
+    return (split['detail'], split['caution']) if same else (detail, caution)
+
+
+def divided(outline, sections):
+    """예전에 정리한 단계는 내용에 제목과 주의사항이 섞여 있다. 저장된 글은 두고, 읽을 때 나눈다."""
+    if not hasattr(rag, 'divided'):
+        return outline
+    texts, result = {section['locator']: section['text'] for section in sections}, []
+    for step in outline:
+        detail, caution = cut(*(step[key] for key in ('title', 'detail', 'quote', 'caution', 'locator')), texts.get(step['locator']))
+        result.append({**step, 'detail': detail, 'caution': caution})
+    return result
+
+
+@lru_cache(8)
+def carried_in(*places):
+    """{위치: 앞 쪽에서 이어진 표}. 문서 전체를 읽어야 해서 긴 문서는 1초쯤 걸린다. places는 (위치, 글)들."""
+    return pdf_parts.carried_tables([{'locator': locator, 'text': text} for locator, text in places])
+
+
+def source_of(sections):
+    """단계의 원문 근거를 분석할 때와 같은 규칙으로 제목·내용·주의사항으로 나누는 함수(values.differences에 준다). 규칙이 없으면 늘 None을 준다."""
+    places, carried = {section['locator']: section for section in sections}, {}
+
+    def source(step):
+        section = places.get(step['locator'])
+        if not section or not hasattr(pdf_parts, 'carried_tables'):
+            return None
+        if not carried:  # 쓰지 않을 때도 있어 처음 쓸 때 찾는다
+            carried.update(carried_in(*((one['locator'], one['text']) for one in sections)))
+        return pdf_parts.parts_of(section, step['quote'], step['caution'], carried=carried[step['locator']])
+
+    return source
+
+
+def lesson_title(step):
+    """교육 자료에 쓸 제목. 승인한 제목은 원문 그대로라, 고친 내용과 값이 어긋나면 내용의 첫 줄을 쓴다."""
+    show = getattr(rag, 'shown_title', None)
+    return show(step) if show else step['title']
+
+
+def can_read_images():
+    return bool(module and vision and callable(getattr(module, 'client', None)))
+
+
+def read_image(source, number, text):
+    """스캔 쪽에서 읽은 글 줄 목록. text는 그 쪽에서 이미 꺼낸 글이다. AI가 꺼져 있으면 단계를 정리할 때와 같은 문구로 알린다."""
+    try:
+        image = vision.page_image(source, number)
+    except Exception:
+        logging.exception('%s쪽을 그림으로 바꾸지 못했어요.', number)
+        image = None
+    if not image:
+        raise UnreadImage('쪽을 그림으로 바꾸지 못했어요.')
+    try:
+        return module.client().run_image(vision.PROMPT, {'page': number, 'text_layer': text[:3000]}, image, vision.ImageText).lines
+    except Exception as err:
+        code = getattr(err, 'code', '')
+        if code in AI_OFF:
+            raise LlmError(str(module.ManualError('model_unavailable'))) from err
+        logging.warning('%s쪽의 그림을 읽지 못했어요: %s', number, code or type(err).__name__)
+        raise UnreadImage(IMAGE_ERRORS.get(code, 'AI가 읽지 못했어요.')) from err
 
 
 def outline_of(pdf, sections, progress):

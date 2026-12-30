@@ -503,6 +503,14 @@ class ReviewTest(RagCase):
                 self.assertEqual(self.model.requests[-1]["evidence"]["1"],
                                  {"document": "배전반 조립 (Rev.1)", "step": 1, "detail": origin, **sent})
 
+    def test_repeated_labels_joined_into_one_field_are_still_evidence(self):
+        origin = "1. 경첩 볼트를 조인다.\n규격: M8\n규격: M10"
+        self.manual("배전반 조립", [step(origin, spec="M8 | M10")])
+        self.assertEqual(self.reasons(), ([1], []))
+        self.sql("DELETE FROM wisync.manuals")
+        self.manual("배전반 조립", [step(origin, spec="M8 | M12")])
+        self.assertEqual(self.reasons(), ([], [(1, "conflict")]))
+
     def test_step_added_by_hand_has_fewer_fields(self):
         added = {"title": "표시선 확인", "detail": "볼트 표시선이 어긋나지 않았는지 본다.", "locator": "PDF 3쪽",
                  "quote": "3쪽 원문", "ordered": False, "issues": []}
@@ -592,7 +600,7 @@ class GroundingTest(RagCase):
     def check(self, number, answers, generated):
         def choose(evidence):
             return [int(key) for key, record in evidence.items() if record["step"] == number], text
-        question = {2: "M8 볼트 토크는?", 3: "부스바 볼트 토크는?", 4: "접지선 연결 주의사항은?"}[number]
+        question = {2: "M8 볼트 토크는?", 3: "부스바 볼트 토크는?", 4: "접지선 연결 방법은?"}[number]
         for text in answers:
             with self.subTest(text):
                 answer = self.ask(question, choose)
@@ -603,7 +611,6 @@ class GroundingTest(RagCase):
         self.check(2, ["M8 볼트는 12.5 N·m로 조입니다.", "문짝 경첩의 M8 볼트를 토크 렌치로 12.5N⋅m까지 조입니다.", "12.5 Nm입니다.",
                        "배전반 조립 (Rev.1)에 따라 12.5 N·m로 조입니다."], True)
         self.check(3, ["부스바의 M10 볼트는 28 N·m 이하로 조입니다."], True)
-        self.check(4, ["왼쪽 단자에 연결하고 맨손으로 만지지 않습니다."], True)
 
     def test_changed_values(self):
         self.check(2, ["M8 볼트는 125 N·m로 조입니다.", "M8 볼트는 2.5 N·m로 조입니다.", "M8 볼트는 12 N·m로 조입니다.",
@@ -614,7 +621,7 @@ class GroundingTest(RagCase):
     def test_changed_meaning(self):
         self.check(2, ["M8 볼트는 12.5 N·m 이상으로 조입니다.", "M8 볼트는 12.5 N·m로 조이지 않습니다."], False)
         self.check(3, ["부스바의 M10 볼트는 28 N·m로 조입니다.", "부스바의 M10 볼트는 28 N·m 이상으로 조입니다."], False)
-        self.check(4, ["오른쪽 단자에 연결하고 맨손으로 만지지 않습니다.", "왼쪽 단자에 연결하고 맨손으로 만집니다."], False)
+        self.check(4, ["오른쪽 단자에 연결합니다.", "왼쪽 단자에 연결하고 맨손으로 만집니다."], False)
 
     def test_invented_names(self):
         self.check(2, ["M8 볼트는 드라이버로 12.5 N·m까지 조입니다.", "M8 볼트에 Loctite 바르고 12.5 N·m로 조입니다."], False)
@@ -654,6 +661,112 @@ class GroundingTest(RagCase):
         self.assertEqual(len(answer.sources), 2)  # 같은 번호를 두 번 골라도 한 번만 보여 준다.
         answer = self.ask("M8 볼트 토크는?", ([1, 2], ""))
         self.assertEqual(answer.answer, "\n".join(source["detail"] for source in answer.sources))
+
+
+def divided(title, detail, caution="", *, above="", **change):
+    """제목·내용·주의사항을 나눠 저장한 단계. above는 근거에 함께 남긴 제목 행이다."""
+    quote = "\n".join(filter(None, (above, detail, caution)))
+    return {**step(detail or caution), "title": title, "detail": detail, "caution": caution, "quote": quote, **change}
+
+
+FAN = [
+    divided("전원 차단", "1) 차단기를 내린다.", "※ 젖은 손으로 만지지 말 것", above="1. 전원 차단"),
+    divided("전원 차단", "2) 잔류 전압을 확인한다."),
+    divided("냉각팬 고정", "M8 볼트를 12.5 N·m로 조인다.\n공구: 토크 렌치", "날개를 손으로 돌리지 않는다.", above="2. 냉각팬 고정",
+            tool="토크 렌치"),
+    divided("주의사항", "", "- 보호구를 착용한다.\n- 통전 중에는 덮개를 열지 않는다.", above="주의사항"),
+]
+
+
+class DividedTest(RagCase):
+    """제목·내용·주의사항이 나뉜 단계. 제목과 주의사항은 답에서도 저장된 글자 그대로다."""
+
+    def setUp(self):
+        super().setUp()
+        self.manual("냉각팬 교체", FAN)
+
+    def test_parts_reach_the_model_separately(self):
+        self.ask("냉각팬 볼트 토크는?")
+        self.assertEqual(self.model.requests[-1]["evidence"]["1"], {
+            "document": "냉각팬 교체 (Rev.1)", "step": 3, "title": "냉각팬 고정", "tool": "토크 렌치",
+            "detail": "M8 볼트를 12.5 N·m로 조인다. 공구: 토크 렌치", "caution": "날개를 손으로 돌리지 않는다."})
+        source = self.search("냉각팬 볼트 토크는?").sources[0]
+        self.assertEqual([source[key] for key in ("title", "detail", "caution")],
+                         [FAN[2][key] for key in ("title", "detail", "caution")])
+
+    def test_caution_question_is_answered_with_the_saved_words(self):
+        """모델이 어떻게 고쳐 써도 저장된 주의사항을 그대로 답한다."""
+        for text in ("날개를 손으로 돌려도 됩니다.", "날개를 만지지 마세요.", ""):
+            answer = self.ask("냉각팬 고정할 때 주의사항은?", lambda evidence, text=text: ([1], text))
+            self.assertEqual((answer.status, answer.answer, answer.generated),
+                             ("answered", "날개를 손으로 돌리지 않는다.", False))
+
+    def test_every_caution_of_a_document_is_answered_without_the_model(self):
+        """문서 이름만 말하고 주의사항을 물으면 모델이 고르지 않는다. 하나라도 빠지면 안 되기 때문이다."""
+        want = ["전원 차단", FAN[0]["caution"], "냉각팬 고정", FAN[2]["caution"], "주의사항", *FAN[3]["caution"].splitlines()]
+        for question in ("냉각팬 교체 주의사항 알려줘", "냉각팬 교체 작업 시 조심할 점은?", "냉각팬 교체 안전 수칙", "주의사항은?"):
+            with self.subTest(question):
+                answer = self.ask(question)
+                self.assertEqual((answer.answer.splitlines(), answer.generated), (want, False))
+                self.assertEqual([source["step_no"] for source in answer.sources], [1, 3, 4])
+        self.assertEqual(self.model.requests, [])
+        self.manual("배전반 조립", PANEL)
+        self.assertEqual(self.ask("주의사항은?").status, "choose_document")
+        # 나눠 저장하지 않은 예전 문서는 내용에 적힌 주의 문장을 찾는다.
+        self.assertEqual(self.ask("배전반 조립 주의사항은?").answer, "주의: 맨손으로 만지지 않는다.")
+        self.manual("펌프 정비", [step("1. 잔압을 뺀다.\n주의: 호스에 얼굴을 가까이하지 않는다."), step("2. 필터를 교환한다.")])
+        self.assertEqual(self.ask("펌프 정비 주의사항은?").answer, "주의: 호스에 얼굴을 가까이하지 않는다.")
+        # 문장만 봐서는 주의사항인지 모르는 줄도 위에 "주의사항"이라고 적혀 있으면 함께 답한다.
+        self.manual("밸브 점검", [step("1. 밸브를 잠근다."), step("주의사항\n- 보호구를 착용한다.\n- 장갑을 낀다.")])
+        self.assertEqual(self.ask("밸브 점검 주의사항은?").answer, "- 보호구를 착용한다.\n- 장갑을 낀다.")
+
+    def test_other_questions_are_not_lost_behind_the_caution(self):
+        """주의사항과 함께 다른 것도 물으면 내용까지 답한다."""
+        self.manual("배전반 조립", PANEL)
+        # 예전 문서도 읽을 때 나누므로, 모델이 주의사항을 고쳐 쓴 답은 보이지 않는다.
+        for text in ("", "접지선은 왼쪽 단자에 연결하고, 맨손으로 만지지 않도록 조심해야 합니다."):
+            both = self.ask("접지선은 어디에 연결하고 뭘 조심해야 해?", ([1], text))
+            self.assertEqual((both.answer, both.generated), (PANEL[3]["detail"], False))
+        order = self.ask("냉각팬 교체 순서와 주의사항 알려줘")
+        self.assertEqual(order.answer, self.ask("냉각팬 교체 순서 알려줘").answer)
+
+    def test_cautions_under_the_same_title_stay_together(self):
+        self.manual("덮개 조립", [divided("덮개 고정", "1) 덮개를 올린다.", "손 끼임 주의"), divided("덮개 고정", "2) 볼트를 조인다.", "과토크 금지")])
+        answer = self.ask("덮개 고정할 때 주의사항은?", ([1], ""))
+        self.assertEqual(answer.answer, "덮개 고정\n손 끼임 주의\n과토크 금지")
+
+    def test_caution_follows_other_answers_unchanged(self):
+        text = "M8 볼트는 12.5 N·m로 조입니다."
+        answer = self.ask("냉각팬 볼트 토크는?", ([1], text))
+        self.assertEqual((answer.answer, answer.generated), (f"{text}\n주의사항: 날개를 손으로 돌리지 않는다.", True))
+
+    def test_caution_rewritten_by_the_model_is_not_shown(self):
+        for text in ("M8 볼트는 12.5 N·m로 조이고 날개를 손으로 돌리지 않습니다.", "M8 볼트를 12.5 N·m로 조일 때 날개를 돌리지 마세요."):
+            answer = self.ask("냉각팬 볼트 토크는?", ([1], text))
+            self.assertFalse(answer.generated)
+            self.assertEqual(answer.answer, f"냉각팬 고정\n{FAN[2]['detail']}\n주의사항: 날개를 손으로 돌리지 않는다.")
+
+    def test_order_answer_keeps_title_and_caution(self):
+        answer = self.ask("냉각팬 교체 순서 알려줘")
+        self.assertEqual(answer.answer.splitlines(), [
+            "전원 차단", "1) 차단기를 내린다.", "※ 젖은 손으로 만지지 말 것", "전원 차단", "2) 잔류 전압을 확인한다.",
+            "냉각팬 고정", "M8 볼트를 12.5 N·m로 조인다.", "공구: 토크 렌치", "주의사항: 날개를 손으로 돌리지 않는다.",
+            "주의사항", "- 보호구를 착용한다.", "- 통전 중에는 덮개를 열지 않는다."])
+
+    def test_title_survives_when_only_its_part_numbers_differ(self):
+        """제목의 부품 번호가 내용에 다 나오지 않아도 어긋난 값이 아니다. 내용을 고쳐 옛 값이 된 제목만 쓰지 않는다."""
+        title, detail = "BR-10, BR-20 조립", "연결 자재: BR-10\nBOLT TORQUE: 13.5 N·m"
+        saved = divided(title, detail, above=f"공정명 | {title}")
+        self.assertEqual(rag.shown_title(saved), title)
+        self.assertEqual(rag.shown_title({**saved, "detail": detail.replace("13.5", "15")}), title)
+        self.manual("받침 조립", [saved])
+        self.assertEqual([item["title"] for item in self.search("BR-20 조립").sources], [title])
+        heading = {**divided("M8 볼트 체결", "2) M8 볼트를 조인다."), "detail": "2) M10 볼트를 조인다."}
+        self.assertEqual(rag.shown_title(heading), "M10 볼트를 조인다.")
+        self.sql("DELETE FROM wisync.manuals")
+        self.manual("덮개 조립", [heading])
+        found = self.search("M10 볼트 체결")
+        self.assertEqual(([item["title"] for item in found.sources], found.omitted), (["2) M10 볼트를 조인다."], []))
 
 
 class FailureTest(RagCase):

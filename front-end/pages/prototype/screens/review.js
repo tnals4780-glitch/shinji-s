@@ -18,6 +18,10 @@ const plainText = (text) => String(text || '').normalize('NFKC').toLowerCase()
   .replace(/(?<![a-z])([kcm]?n|k?gf)[ \t]*[·⋅.*/-][ \t]*(?=c?m(?![a-z0-9]))/g, '$1').replace(/[\s|]+/g, '')
 const cautionDiffers = (step) => String(step.caution || '').trim().split(/\n|(?<=[.!?])\s+/).some((line) => !plainText(step.quote).includes(plainText(line)))
 const CAUTION_NOTE = '원문 근거에 그대로 없는 주의사항이에요. 뜻이 달라지지 않았는지 원문과 견줘 보세요.'
+// 스캔한 쪽의 그림에서 AI가 읽은 단계인지. 서버가 원문 위치 끝에 붙인다(ai/ai/llm/pdf_vision.py의 IMAGE_LOCATOR_SUFFIX)
+const fromImage = (locator) => / 이미지 판독$/.test(locator || '')
+const imageBadge = (step) => (fromImage(step.locator) ? '<span class="badge purple">이미지에서 읽음</span>' : '')
+const IMAGE_NOTE = '아래 글은 AI가 원문 그림에서 읽은 것이라 틀릴 수 있어요. 그림과 견줘 보세요.'
 function stepFacts(step) {
   const rows = [['detail', '작업 설명'], ...STEP_FIELDS].filter(([key]) => step[key])
   return `<dl class="facts">${rows.map(([key, label]) => `<dt>${label}</dt><dd>${esc(step[key])}${key === 'caution' && cautionDiffers(step)
@@ -87,8 +91,10 @@ const EDIT_FIELDS = [['title', '작업 제목'], ['detail', '작업 설명'], ..
 const fieldName = (key) => (key === 'torque' ? '토크' : EDIT_FIELDS.find(([name]) => name === key)[1])
 const torqueLine = (step) => (step.detail || '').match(TORQUE_LINE)
 const fieldValue = (step, key) => String((key === 'torque' ? torqueLine(step)?.[2] : step[key]) || '').trim()
+const isImageCheck = (issue) => /^(AI 검수: )?이미지에서 읽은 /.test(issue)
 const isOrder = (issue) => /작업 순서|단계 번호/.test(issue)
 function issueField(step, issue) {
+  if (isImageCheck(issue)) return step.detail ? 'detail' : 'caution' // 값 하나가 아니라 읽은 글 전체를 견준다
   // "토크 렌치로 조인다"처럼 값이 아닌 글은 고르지 않는다. 값만 적힌 줄이어야 한다
   if (/토크(?!\s*(렌치|게이지|드라이버))/.test(issue) && torqueLine(step)) return 'torque'
   if (/(단계|작업) 제목/.test(issue)) return 'title'
@@ -120,6 +126,12 @@ function changeField(step, key, value) {
   if (!found && step.detail.match(wordAt(old))?.length === 1) next.detail = step.detail.replace(wordAt(old), () => value)
   return next
 }
+// 제목과 주의사항은 이미지에서 잘못 읽은 것만 고친다(서버의 reviews.py와 같은 규칙)
+const isLocked = (key) => ['title', 'caution'].includes(key)
+const canFix = (step, key) => !isLocked(key) || step.from_image
+const fixField = (step, key) => (canFix(step, key) ? key : 'detail')
+const fixName = (key) => fieldName(key) + (isLocked(key) ? ' (판독 고치기)' : '')
+const titleLeft = (step) => (step.from_image ? '필요하면 "이 단계 전체 고치기"의 "판독 고치기"에서 함께 고쳐 주세요.' : '원문에서 가져온 제목이라 고칠 수 없어요.')
 // 고치면 무엇이 바뀌는지, 옛 값이 어디에 남는지
 function changePreview(step, key, value) {
   const next = changeField(step, key, value)
@@ -138,9 +150,11 @@ function changePreview(step, key, value) {
     const gone = STEP_FIELDS.filter(([name]) => step[name] && step.detail.includes(step[name]) && !next.detail.includes(step[name]))
     if (gone.length) notes.push(`${gone.map(([name, label]) => `${label}(${esc(step[name])})`).join(', ')} 내용이 작업 설명에서 빠져요. 그 칸만 바꾸려면 "바꿀 칸"에서 골라 주세요.`)
     else if (value.length * 2 < old.length) notes.push('작업 설명이 절반보다 짧아져요. 빠진 내용이 없는지 확인해 주세요.')
+    const stale = [...new Set(old.match(/\d+(?:\.\d+)?/g))].filter((word) => !wordAt(word).test(value) && wordAt(word).test(step.title))
+    if (stale.length) notes.push(`작업 제목에는 "${stale.join(', ')}"이(가) 그대로 남아요. ${titleLeft(step)}`)
   } else if (key !== 'title' && key !== 'torque' && old) {
     const left = [['title', '작업 제목'], ['detail', '작업 설명']].filter(([name]) => wordAt(old).test(next[name])).map(([, label]) => label)
-    if (left.length) notes.push(`${left.join('과 ')}에는 "${esc(old)}"이(가) 그대로 남아요. 필요하면 "이 단계 전체 고치기"에서 함께 고쳐 주세요.`)
+    if (left.length) notes.push(`${left.join('과 ')}에는 "${esc(old)}"이(가) 그대로 남아요. ${left.includes('작업 제목') ? titleLeft(step) : '필요하면 "이 단계 전체 고치기"에서 함께 고쳐 주세요.'}`)
   }
   return `<strong class="small">이렇게 바뀌어요</strong><dl class="facts change">${rows.join('')}</dl>${notes.map((note) => `<p class="notice orange small">${note}</p>`).join('')}`
 }
@@ -160,6 +174,7 @@ function reviewItems() {
       const field = order ? '' : issueField(step, issue)
       const candidates = order ? [['순서가 맞아요', '원문과 같은 순서', (st) => { st.ordered = true }, '원문과 비교해 작업 순서가 맞는 것을 확인함']]
         : field === 'title' ? [[step.title, '제목이 맞아요', null, '원문과 비교해 작업 제목이 맞는 것을 확인함']]
+        : isImageCheck(issue) ? [[fieldValue(step, field), '위의 모든 칸이 원문 그림과 같아요', null, '원문 그림과 비교해 같은 것을 확인함']]
         : [[fieldValue(step, field), `지금 ${fieldName(field)} 그대로`]]
       // 앞 번호나 띄어쓰기만 다르면 같은 글이라 고를 것이 없다
       const bare = (text) => plainText(String(text).replace(/^\s*\d+[.)]\s*/, ''))
@@ -180,9 +195,10 @@ function orderAround(outline, index) {
 }
 // 바꿀 칸을 고르고 고치는 곳. 지금 값을 채워 두고, 무엇이 바뀌는지 바로 보여 준다
 function changeBox(s, item, step) {
-  const keys = [...(torqueLine(step) ? [['torque', '토크']] : []), ...EDIT_FIELDS]
+  const keys = [...(torqueLine(step) ? [['torque', '토크']] : []), ...EDIT_FIELDS.filter(([key]) => canFix(step, key))]
   return `<div class="hold-box change-box">
-    <label class="small">바꿀 칸<select id="field">${keys.map(([key, label]) => `<option value="${key}" ${key === s.field ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label class="small">바꿀 칸<select id="field">${keys.map(([key, label]) => `<option value="${key}" ${key === s.field ? 'selected' : ''}>${isLocked(key) ? fixName(key) : label}</option>`).join('')}</select></label>
+    <p class="muted small">${step.from_image ? '제목과 주의사항은 이미지에서 잘못 읽었을 때만 고쳐 주세요. 고치기 전과 후가 확인 기록에 남아요.' : '제목과 주의사항은 원문 글자를 그대로 가져온 것이라 고칠 수 없어요.'}</p>
     <label class="small">새 내용<textarea id="typed" maxlength="${s.field === 'title' ? 180 : s.field === 'detail' ? 1600 : 4000}" ${s.field === 'detail' ? '' : 'class="short"'}>${esc(s.typed)}</textarea></label>
     <div id="change" aria-live="polite">${changePreview(step, s.field, s.typed.trim())}</div></div>`
 }
@@ -191,7 +207,7 @@ const canChange = (step, s) => s.typed.trim() !== fieldValue(step, s.field) && (
 // ---- 한꺼번에 확인하기 ----
 const BULK = {
   order: { name: '작업 순서', ask: '위에서부터 읽으면서, 앞뒤 순서가 원문과 맞는 단계를 골라 주세요.', reason: '목록에서 함께 확인: 작업 순서가 원문과 맞음' },
-  title: { name: '작업 제목', ask: '제목이 원문과 맞는 단계를 골라 주세요. 제목을 고치려면 닫고 그 항목을 눌러 주세요.', reason: '목록에서 함께 확인: 작업 제목이 원문과 맞음' },
+  title: { name: '작업 제목', ask: '제목이 원문과 맞는 단계를 골라 주세요. 원문과 다르면 고르지 말고, 닫은 뒤 그 항목에서 보류해 주세요.', reason: '목록에서 함께 확인: 작업 제목이 원문과 맞음' },
 }
 const bulkIssues = (step, kind) => (step.together || []).filter((issue) => (isOrder(issue) ? 'order' : 'title') === kind)
 function bulkAsk(doc) {
@@ -277,6 +293,10 @@ Pages['/review'] = {
     // 서버에 저장된 보류(holds)는 다시 열어도 보류로 보인다
     if (LIVE) s.hold = ITEMS.map((r, i) => (r.held ? i : -1)).filter((i) => i >= 0)
     const item = ITEMS[s.index]
+    const hasPage = LIVE && item.page && /\.pdf$/i.test(s.doc.filename)
+    // AI 검수가 다른 쪽과 견주었으면 그 쪽도 열어 볼 수 있게 한다
+    const compared = hasPage && item.automatic ? [...new Set([...item.problem.matchAll(/PDF ([1-9]\d*)쪽/g)].map(([, page]) => page))]
+      .filter((page) => page !== item.page && s.doc.sections.some((section) => section.locator.startsWith(`PDF ${page}쪽`))) : []
     const left = ITEMS.length - s.done.length - s.hold.length
     const finished = !LIVE && left <= 0 // 예시 화면에서 다 확인했다
     // 쪽 그림을 만들 수 없는 원문(TXT 등)은 이 단계에 연결한 사진을 대신 보여 준다
@@ -320,11 +340,12 @@ Pages['/review'] = {
           <section class="card source">
             <div class="source-head">
               <strong class="small">${LIVE ? `원문 ${esc(item.locator)}` : `원문 ${item.page}쪽`}</strong>
-              ${LIVE && item.page && /\.pdf$/i.test(s.doc.filename)
-                ? `<a class="link small" href="${Api.pageImage(s.doc.id, item.page)}" target="_blank" rel="noopener">원문 크게 보기 ↗</a>` : ''}
+              ${hasPage ? `<a class="link small" href="${Api.pageImage(s.doc.id, item.page)}" target="_blank" rel="noopener">원문 크게 보기 ↗</a>` : ''}
+              ${compared.map((page) => `<a class="link small" href="${Api.pageImage(s.doc.id, page)}" target="_blank" rel="noopener">비교한 원문 ${page}쪽 ↗</a>`).join('')}
             </div>
-            ${LIVE && item.page && /\.pdf$/i.test(s.doc.filename)
+            ${hasPage
               ? `<div class="source-view"><img class="page-image" src="${Api.pageImage(s.doc.id, item.page)}" alt="원문 ${item.page}쪽" /></div>
+                 ${fromImage(item.locator) ? `<p class="muted small">${IMAGE_NOTE}</p>` : ''}
                  <div class="highlight">${esc(item.source)}</div>`
               : `<div class="paper">
               <div class="line w60"></div><div class="line"></div><div class="line w80"></div>
@@ -337,7 +358,7 @@ Pages['/review'] = {
             <h2>${esc(item.title)}</h2>
             <div class="notice orange">${LIVE ? esc(item.problem) : `${item.problem}<br><b>${item.diff}</b>`}</div>
             ${item.held ? `<div class="notice blue small">보류 중 · 사유: ${esc(item.held)}</div>` : ''}
-            ${LIVE ? `${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계 전체 고치기</a>` : ''}
+            ${LIVE ? `${fromImage(item.locator) ? `<div>${imageBadge(item)}</div>` : ''}${stepFacts(s.doc.outline[item.stepIndex])}<a class="link small" href="#/edit" id="editStep">이 단계 전체 고치기</a>` : ''}
             ${s.error ? `<div class="error" role="alert">${esc(s.error)}</div>` : ''}
             ${item.order ? orderAround(s.doc.outline, item.stepIndex) : ''}
             <strong class="small">${item.order ? '원문과 비교해 순서를 확인해 주세요' : LIVE ? '원문과 비교한 뒤 그대로 두거나 고쳐 주세요' : '교육에 쓸 값을 눌러 주세요'}</strong>
@@ -346,7 +367,7 @@ Pages['/review'] = {
                 <span class="choice-value">${esc(v) || '(비어 있음)'}</span><span class="muted small">${from}</span>
               </button>`).join('')}
             ${!LIVE ? '<input class="choice-input" id="typed" placeholder="직접 입력" />' : item.order ? '<span class="muted small">순서가 다르면 보류해 주세요. 보류한 단계는 교육에서 빼고 만들 수 있어요.</span>'
-              : `<button class="choice ${s.choice === 'change' ? 'sel' : ''}" data-v="change" aria-expanded="${s.choice === 'change'}"><span class="choice-value">고쳐 쓰기</span><span class="muted small">${fieldName(item.field)} 칸</span></button>
+              : `<button class="choice ${s.choice === 'change' ? 'sel' : ''}" data-v="change" aria-expanded="${s.choice === 'change'}"><span class="choice-value">고쳐 쓰기</span><span class="muted small">${fixName(fixField(s.doc.outline[item.stepIndex], item.field))} 칸</span></button>
                 ${s.choice === 'change' ? changeBox(s, item, s.doc.outline[item.stepIndex]) : ''}`}
             ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
             <button class="link" id="hold">지금 정할 수 없어요 (보류)</button>
@@ -430,10 +451,10 @@ Pages['/review'] = {
       el.onclick = () => {
         s.choice = el.dataset.v; s.mismatch = null
         if (LIVE && s.choice === 'change') {
-          const { stepIndex, issue, field } = ITEMS[s.index]
+          const { stepIndex, issue, field: asked } = ITEMS[s.index], step = s.doc.outline[stepIndex]
           const now = `${s.doc.id}|${s.doc.revision}|${stepIndex}|${issue}`
-          // 같은 항목에서 다시 누르면 적던 글을 그대로 둔다
-          if (s.typedFor !== now) Object.assign(s, { typedFor: now, field, typed: fieldValue(s.doc.outline[stepIndex], field) })
+          // 같은 항목에서 다시 누르면 적던 글을 그대로 둔다. 글자 단계의 제목과 주의사항은 고칠 수 없어 작업 설명을 연다
+          if (s.typedFor !== now) { const field = fixField(step, asked); Object.assign(s, { typedFor: now, field, typed: fieldValue(step, field) }) }
         }
         rerender()
         if (LIVE && s.choice === 'change') document.getElementById('typed').focus()
@@ -482,26 +503,27 @@ Pages['/review'] = {
       const item = ITEMS[s.index]
       const steps = s.doc.outline.map((st) => ({ ...st, issues: [...st.issues] }))
       let step = steps[item.stepIndex]
-      if (s.choice === 'change') step = steps[item.stepIndex] = changeField(step, s.field, s.typed.trim())
+      if (s.choice === 'change') step = steps[item.stepIndex] = { ...changeField(step, s.field, s.typed.trim()), fix_reading: isLocked(s.field) }
       else {
         const [, , apply, reason] = item.candidates[Number(s.choice)]
         if (apply) apply(step)
         if (reason) step.confirmed = { ...(step.confirmed || {}), [item.issue]: reason } // 누른 버튼이 곧 사유다
       }
-      step.issues = step.issues.filter((t) => t !== item.issue)
-      if (step.holds && step.holds[item.issue] !== undefined) { step.holds = { ...step.holds }; delete step.holds[item.issue] }
+      const keepHold = step.fix_reading && item.held // 제목이나 주의사항을 고쳐도 보류는 남는다
+      if (!keepHold) step.issues = step.issues.filter((t) => t !== item.issue)
+      if (!keepHold && step.holds && step.holds[item.issue] !== undefined) { step.holds = { ...step.holds }; delete step.holds[item.issue] }
       saveValue(steps, item)
     }
     async function saveValue(steps, item) {
       const short = (text) => (text.length > 40 ? `${text.slice(0, 40)}…` : text) || '(비어 있음)'
       const no = `${item.stepIndex + 1}단계`
-      const saved = s.choice === 'change' ? `${no} ${fieldName(s.field)} 칸을 바꿨어요: ${short(fieldValue(s.doc.outline[item.stepIndex], s.field))} → ${short(s.typed.trim())}` : `${no}를 확인했어요.`
+      const saved = s.choice === 'change' ? `${no} ${fieldName(s.field)} 칸을 바꿨어요: ${short(fieldValue(s.doc.outline[item.stepIndex], s.field))} → ${short(s.typed.trim())}${item.held && isLocked(s.field) ? ' 보류는 그대로 남아 있어요.' : ''}` : `${no}를 확인했어요.`
       s.saved = ''
       s.busy = true; s.error = ''; s.approveError = ''; rerender()
       try {
         s.doc = await Api.review(s.doc.id, steps, s.doc.revision)
         // 서버가 다시 계산해 같은 문구를 붙이면 그대로 남는다 → 안내
-        const back = s.doc.outline[item.stepIndex]?.issues.includes(item.issue)
+        const back = s.doc.outline[item.stepIndex]?.issues.includes(item.issue) && !(item.held && steps[item.stepIndex].fix_reading)
         // 확인한 항목은 목록에서 빠지므로 같은 자리가 다음 항목이다. 보류한 것은 건너뛴다
         const open = reviewItems().map((r, i) => (r.held ? -1 : i)).filter((i) => i >= 0)
         Object.assign(s, { done: [], choice: null, index: open.find((i) => i >= s.index) ?? open[0] ?? 0, busy: false, mismatch: null, saved: back ? '' : saved,
@@ -549,7 +571,7 @@ function emptyReview() {
       <div class="notice green">${doc.status === 'approved' ? '<b>내용 확인을 마치고 승인했어요.</b> 내용을 고치면 다시 승인해야 해요.'
         : `원문과 작업 단계를 비교한 뒤 승인해 주세요.${doc.can_make ? ' 승인하면 교육영상과 퀴즈를 만들기 시작해요.' : ''}`}</div>
       ${makeNote(doc)}
-      <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span>${stepFacts(st)}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
+      <ol class="preview-list">${doc.outline.map((st) => `<li><strong>${esc(st.title)}</strong> <span class="muted small">${esc(st.locator)}</span> ${imageBadge(st)}${stepFacts(st)}<p class="muted small">원문: ${esc(st.quote)}</p></li>`).join('')}</ol>
       ${doc.analysis_available ? `<a class="link" href="${Api.analysis(doc.id)}">승인한 내용 파일 받기</a>` : ''}
       ${reviewLogLink(doc)}
       ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
