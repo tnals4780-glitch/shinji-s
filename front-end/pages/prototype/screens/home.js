@@ -101,6 +101,7 @@ Pages['/home'] = {
   async mount() {
     bindLogout()
     const rerender = () => {
+      if (location.hash !== '#/home') return // 지우는 동안 다른 화면으로 갔으면 그 화면을 덮지 않는다
       document.getElementById('app').innerHTML = Pages['/home'].render()
       document.querySelectorAll('[data-w]').forEach((el) => (el.style.width = el.dataset.w))
       Pages['/home'].mount()

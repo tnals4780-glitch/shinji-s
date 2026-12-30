@@ -93,6 +93,16 @@ $env:DATABASE_URL = "host=127.0.0.1 port=$((Get-Content "$data\postgres-data\pos
 & "$data\venv\Scripts\python.exe" -B -m database.db.directory.cli reset-password 관리자ID
 ```
 
+### 자동 백업과 되살리기
+
+내 PC에서 켠 데이터베이스는 서버가 켜져 있는 동안 하루에 한 번 저절로 백업합니다(`back-end/backup.py`). 데이터베이스 전체와 PDF·영상을 함께 담고 최근 14개를 남깁니다. 지난 백업과 같은 파일은 자리를 다시 쓰지 않습니다. 하루 넘게 꺼져 있었으면 켤 때 바로 합니다. 마지막 백업과 문제는 서버 상태 화면에 나옵니다.
+
+- **두는 곳.** 자료 폴더의 `backups`입니다. 같은 디스크에 두면 디스크가 고장 날 때 함께 사라지므로, `.env`의 `WISYNC_BACKUP_DIR`에 USB나 다른 디스크의 폴더를 적으세요. 직원 이름과 점수가 들어 있으니 아무나 볼 수 없는 곳에 둡니다.
+- **되살리기.** 서버를 끄고 `python back-end/start.py restore`를 실행해 날짜를 고릅니다. 새 데이터베이스에 되살려 표마다 줄 수를 견준 뒤 바꿉니다. 되살리기 전의 데이터베이스(`wisync_before_날짜`)와 파일 폴더(`files_before_날짜`)는 지우지 않고 남깁니다. 다른 PC에서는 PostgreSQL을 넣고 `WISYNC_BACKUP_DIR`에 백업 폴더를 적은 뒤 같은 명령을 씁니다.
+- **회사의 PostgreSQL.** 서버가 백업하지 않습니다. 데이터베이스 담당이 `database/docs/manual` 11장대로 합니다.
+
+시험: `back-end/tests/test_backup.py`
+
 ### 운영 데이터베이스에 반영하기
 
 운영 데이터베이스에서는 앱 서버의 `WISYNC_MIGRATION_DATABASE_URL`을 비워 둡니다(`database/docs/manual` 2.3절). 그러면 서버가 표를 만들거나 바꾸지 않으므로, 처음 설치할 때와 새 판으로 바꿀 때 아래 순서를 사람이 직접 합니다. 여러 사람이 같이 쓰는 데이터베이스면 매뉴얼 3.7절도 함께 봅니다. 표나 권한이 모자란 채로 켜면 서버는 켜지지 않고 무엇이 없는지 창에 알려 줍니다.
@@ -197,4 +207,3 @@ AI(Ollama)가 꺼져 있을 때 올린 PDF는 "AI 연결 대기"로 남고, AI�
 | AI 매뉴얼 도우미 | 직원의 질문. LLM 담당이 게시한 자료를 찾는 권한을 먼저 만들어야 함 |
 | 직원 관리 | 가입 승인. 지금은 등록된 사원 번호면 가입하자마자 쓸 수 있음 |
 | 미리보기의 "따로 만든 사진·음성을 영상에 넣기" | 작업실에 올려 둔 사진과 음성을 영상에 넣기 |
-| 서버 상태 | 자동 백업 |

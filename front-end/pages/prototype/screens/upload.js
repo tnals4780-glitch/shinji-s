@@ -183,7 +183,7 @@ ${`
         if (!m) return
         $('bar').style.width = '100%'
         if (m.status === 'llm_wait') {
-          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI를 쓸 수 없어 기다리고 있어요. AI가 켜지면 저절로 이어서 정리해요.`
+          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}` // 기다리는 까닭은 목록에 나온다. 여기에 적으면 AI가 켜진 뒤에도 남는다
           return go('/home')
         }
         openJob(m)

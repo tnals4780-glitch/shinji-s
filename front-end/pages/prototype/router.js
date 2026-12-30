@@ -57,6 +57,12 @@ function go(path) {
 
 let shownHash = location.hash
 window.addEventListener('hashchange', () => {
+  // 약관 창이 열려 있으면 뒤로 가기는 창만 닫는다. 적던 가입 내용도 그대로 남는다
+  const legal = document.getElementById('legalClose')
+  if (legal) {
+    history.replaceState(null, '', shownHash)
+    return legal.click()
+  }
   // 고친 내용을 저장하지 않았으면 있던 화면에 그대로 두고 먼저 묻는다
   if (unsaved && location.hash !== shownHash) {
     const target = location.hash
@@ -65,6 +71,8 @@ window.addEventListener('hashchange', () => {
   }
   shownHash = location.hash
   document.getElementById('unsavedAsk')?.remove()
+  // 삭제·게시 내리기를 묻던 창은 화면을 떠나면 접는다. 돌아왔을 때 갑자기 다시 뜨지 않게
+  if (!homeState.busy) Object.assign(homeState, { asking: null, liveAsk: null, bulkAsk: null, unpubAsk: null })
   render()
 })
 window.addEventListener('DOMContentLoaded', async () => {
