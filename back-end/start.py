@@ -30,7 +30,7 @@ def prepare_python():
     lists = [path for path in (HERE / 'requirements.txt', HERE.parent / 'ai/requirements.txt') if path.is_file()]  # 뒤는 LLM 담당의 기능에 필요하다
     wanted = '\n'.join(path.read_text(encoding='utf-8') for path in lists)
     done = folder / 'installed.txt'  # 설치를 마친 목록. 목록이 바뀌면 다시 설치한다
-    if not done.is_file() or done.read_text(encoding='utf-8') != wanted:
+    if not python.is_file() or not done.is_file() or done.read_text(encoding='utf-8') != wanted:
         print('처음 켜는 준비를 하고 있어요. 1~2분 걸릴 수 있어요.', flush=True)
         venv.create(folder, with_pip=True)
         subprocess.run([python, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',

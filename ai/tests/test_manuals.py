@@ -698,10 +698,11 @@ class FormatTest(FormCase):
 @unittest.skipUnless(shutil.which("node"), "Node가 없어 화면 코드를 돌리지 못함")
 class ScreenTest(FormCase):
     def document(self, saved, outline=None):
-        """서버가 화면에 줄 모양. 원문 목록(sections)은 같은 PDF에서 읽는다."""
+        """서버가 화면에 줄 모양(back-end의 manuals.detail). 원문 목록(sections)은 같은 PDF에서 읽는다."""
         sections, _ = manuals._read_sections(self.root / saved.source_path)
+        outline = [{**step, "id": number, "together": [], "from_image": False} for number, step in enumerate(outline or saved.outline, 1)]
         return {"id": str(saved.manual_id), "process": "가짜 작업지침서", "version": "Rev.1", "filename": "a.pdf",
-                "status": saved.status, "error": "\n".join(saved.warnings), "outline": outline or saved.outline,
+                "status": saved.status, "error": "\n".join(saved.warnings), "outline": outline,
                 "sections": sections, "assets": [], "revision": 0, "days_left": 7}
 
     def screen(self, document, *actions, fails=None):
@@ -722,12 +723,15 @@ class ScreenTest(FormCase):
         self.assertEqual([(item["stepIndex"], item["issue"]) for item in result["items"]], issues)
         for item, html in zip(result["items"], result["review"]):
             self.assertTrue(item["candidates"])
-            self.assertTrue(all(isinstance(value, str) and value.strip() for value, _ in item["candidates"]))
+            values = [value for value, *_ in item["candidates"]]
+            self.assertTrue(all(isinstance(value, str) for value in values))
+            self.assertEqual("(비어 있음)" in html, not all(value.strip() for value in values))
             self.assertIn(item["issue"], html)
         self.assertEqual(len(result["edit"]), len(outline))
         for step, html in zip(outline, result["edit"]):
             self.assertIn(f'<option value="{step["locator"]}" selected>', html)
             self.assertNotIn('<pre id="step-source"></pre>', html)
+            self.assertRegex(html, r'name="(?:detail|caution)"[^>]*>[^<]')  # 작업 설명이나 주의사항이 보인다
             for issue in step["issues"]:
                 self.assertIn(issue, html)
         for html in result["review"] + result["edit"]:
@@ -739,11 +743,20 @@ class ScreenTest(FormCase):
         result = self.screen(document)
         self.assertEqual([item["type"] for item in result["items"]], ["값이 없음", "뜻이 애매함", "뜻이 애매함"])
         self.check_screen(document, result)
+<<<<<<< HEAD
         # 제목과 주의사항은 보여 주기만 하고 입력 칸이 없다.
         for html in result["edit"]:
             self.assertNotRegex(html, r'name="(?:title|caution)"')
         self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</p>", result["review"][0])
         self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</p>", result["edit"][0])
+=======
+        # 제목과 주의사항은 보여 주기만 하고 고칠 수 없다.
+        for html in result["edit"]:
+            self.assertRegex(html, r'name="title"[^>]* readonly>')
+            self.assertRegex(html, r'name="caution"[^>]* readonly>')
+        self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</dd>", result["review"][0])
+        self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</textarea>", result["edit"][0])
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     def test_step_with_only_a_caution_can_be_confirmed(self):
         saved = self.read(self.analyze(pages=[["주의: 젖은 손으로 만지지 않는다.", "1. 덮개를 연다."]]))

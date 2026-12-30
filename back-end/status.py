@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 
 import llm
 import local_db
+import questions
 import store
 from auth import admin_user
 
@@ -56,4 +57,9 @@ def status(admin=Depends(admin_user)):
                                    WHERE w.deleted_at IS NULL AND m.status IN ('waiting', 'converting')) AS manuals,
                                   (SELECT count(*) FROM wisync.generations WHERE status IN ('waiting', 'generating')) AS courses""")
     return {'checked': time.time(), 'disk': {**store.disk(), 'files': files_size(), 'busy': store.BUSY, 'full': store.FULL},
+<<<<<<< HEAD
             'database': database, 'llm': {'connected': llm.is_on(), 'content': llm.can_generate, **waiting}, 'addresses': network_addresses()}
+=======
+            'database': database, 'llm': {'connected': bool(llm.module), 'problem': questions.ai_note() if llm.module else '',
+                                         'content': llm.can_generate, **waiting}, 'addresses': network_addresses()}
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272

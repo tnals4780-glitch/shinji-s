@@ -9,6 +9,7 @@ import threading
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+import llm
 import store
 from auth import admin_user
 from manuals import divided, source_parts
@@ -51,6 +52,24 @@ def blocked(row, admin):
     return NOT_READY.get(row['status']) or ('정리한 내용이 없어요' if not row['outline'] else '')
 
 
+def ai_problem():
+    """AI를 지금 쓸 수 없는 이유의 종류(MODEL_ERRORS의 이름 등). 쓸 수 있으면 빈 글자. 모델을 돌리지 않고 켜져 있는지만 본다."""
+    if not connect:
+        return 'not_loaded'
+    try:
+        client.check_model()
+    except LocalModelError as err:
+        return err.code
+    return ''
+
+
+def ai_note():
+    """서버 상태와 매뉴얼 변환 화면에 보여 줄 이유. 쓸 수 있으면 빈 글자."""
+    code = ai_problem()
+    return code and {'connection': 'AI가 꺼져 있어요. 서버 PC에서 AI를 켜 주세요. 켜면 기다리던 매뉴얼을 저절로 이어서 정리해요.',
+                     'missing_model': MODEL_ERRORS['missing_model']}.get(code, 'AI가 응답하지 않아요. 서버 담당자에게 알려 주세요.')
+
+
 def model_error(code):
     return MODEL_ERRORS.get(code) or ('AI가 답을 만들지 못했어요. 다시 물어봐 주세요.' if code else '')
 
@@ -58,20 +77,14 @@ def model_error(code):
 @router.get('')
 def ready(admin=Depends(admin_user)):
     """물어볼 매뉴얼 목록과 지금 AI를 쓸 수 있는지."""
-    problem = NOT_LOADED
-    if connect:
-        try:
-            client.check_model()
-            problem = ''
-        except LocalModelError as err:
-            problem = model_error(err.code)
+    problem = NOT_LOADED if not connect else model_error(ai_problem())
     rows = store.many(f'{MANUALS} ORDER BY m.manual_id DESC')
     found = []
     for row in rows:
         newer = [other for other in rows if other['process'] == row['process'] and not blocked(other, admin)
                  and (other['dated'], other['created']) > (row['dated'], row['created'])]
         found.append({'id': str(row['id']), 'process': row['process'], 'version': row['version'],
-                      'revision_date': row['revision_date'], 'approved': row['status'] == 'approved',
+                      'revision_date': row['revision_date'], 'created': row['created'].timestamp(), 'approved': row['status'] == 'approved',
                       'blocked': blocked(row, admin),
                       'newer': max(newer, key=lambda one: (one['dated'], one['created']))['version'] if newer else ''})
     return {'problem': problem, 'manuals': found}
@@ -111,8 +124,12 @@ def ask(body: Question, admin=Depends(admin_user)):
     finally:
         in_line.release()
     work = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (body.manual,))
+<<<<<<< HEAD
     places = {section['locator']: section for section in work['sections']}
     outline = divided(row['outline'], places)
+=======
+    outline, origin = llm.divided(row['outline'], work['sections']), llm.source_of(work['sections'])
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     def shown(one, **extra):
         return {'step': one['step_no'], 'page': one['page'], 'title': one['title'], **extra}
@@ -121,16 +138,26 @@ def ask(body: Question, admin=Depends(admin_user)):
         step = outline[one['step_no'] - 1] if one['step_no'] <= len(outline) else {}
         # 아직 확인하지 않은 문구, 원문과 다른 값, 다르지만 확정한 값. 답을 믿기 전에 봐야 한다
         checks = [*step.get('issues', []), *(f'{value}: {step["confirmed"][value]} (확정한 사유)' if value in step.get('confirmed', {})
+<<<<<<< HEAD
                   else f'{value}: {why}' for value, why in (differences(step, source_parts(step, places)) if step else []))]
         # 주의사항은 원문 그대로다. AI가 고쳐 쓰지 않도록 답에 섞지 않고 따로 보낸다. 주의사항만 있는 단계는 detail이 비어 있다
         return shown(one, detail=one['detail'], quote=one['quote'], caution=one['caution'], checks=checks)
+=======
+                  else f'{value}: {why}' for value, why in (differences(step, origin(step)) if step else []))]
+        # 주의사항은 매뉴얼에 적힌 그대로다. AI가 고쳐 쓰지 않도록 답에 섞지 않고 따로 보낸다. 주의사항만 있는 단계는 detail이 비어 있다
+        return shown(one, detail=one['detail'], quote=one['quote'], caution=one.get('caution', step.get('caution', '')), checks=checks)
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     return {
         # 매뉴얼은 이미 골랐으므로 choose_document는 "무엇의 순서인지 모르겠다"는 뜻이다
         'status': 'unclear' if result.status == 'choose_document' else result.status,
         # AI가 쓴 답은 한 줄이고, 그 아래 줄은 sources에도 있는 주의사항이다
         'answer': result.answer.split('\n')[0] if result.generated else result.answer,
+<<<<<<< HEAD
         'generated': result.generated, 'cautions_only': result.cautions_only, 'approved': row['status'] == 'approved',
+=======
+        'generated': result.generated, 'cautions_only': getattr(result, 'cautions_only', False), 'approved': row['status'] == 'approved',
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         'sources': [source(one) for one in result.sources],
         'omitted': [shown(one, reason=one['reason']) for one in result.omitted],
     }

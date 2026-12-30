@@ -16,9 +16,13 @@ function previewData() {
   const steps = b.study_steps || []
   const byId = Object.fromEntries(steps.map((st) => [st.id, st]))
   return {
+<<<<<<< HEAD
     scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: [st.detail, st.caution && `주의사항\n${st.caution}`].filter(Boolean).join('\n'), start: st.start, end: st.end })),
+=======
+    scenes: (b.scenes ?? steps).map((st, i) => ({ name: `${st.id || i + 1}단계 ${st.title}`, caption: st.detail, caution: sceneCaution(st), start: st.start, end: st.end })),
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     games: b.cards && b.cards.length ? [{ title: '작업 순서 맞추기', bars: (b.order || []).map((id) => byId[id]?.title || id) }] : [],
-    quiz: (b.quiz || []).map((q) => ({ q: q.prompt, a: q.choices[q.correct], step: `${q.step}단계` })),
+    quiz: (b.quiz || []).map((q) => ({ q: q.prompt, opts: q.choices, a: q.choices[q.correct], step: `${q.step}단계` })),
     video: b.items?.video?.status === 'ready' ? Api.videoUrl(c.id) : null,
     items: b.items || null,
   }
@@ -84,7 +88,8 @@ Pages['/preview'] = {
             : `<div class="video"><span class="marker">①</span><span class="muted">${LIVE ? '영상이 아직 없어요. 아래 장면별 자막만 먼저 보여 드려요.' : '영상 화면 (매뉴얼 그림 + 번호 표시 + 음성 해설)'}</span></div>`}
           ${!LIVE && s.editing
             ? `<div class="caption-edit"><input id="capInput" value="${esc(s.captions[s.scene])}" /><button class="btn primary" id="capSave">저장 (이 장면 음성만 다시 만들기)</button></div>`
-            : LIVE ? `<p class="caption" id="sceneText">${esc(s.captions[s.scene])}</p>` : `<button class="caption" id="capEdit">${esc(s.captions[s.scene])} ✎</button>`}
+            : LIVE ? `<p class="caption" id="sceneText" ${s.captions[s.scene] ? '' : 'hidden'}>${esc(s.captions[s.scene])}</p>
+              <p class="notice orange small scene-caution" id="sceneCaution" ${VIDEO_STEPS[s.scene]?.caution ? '' : 'hidden'}><strong>주의사항</strong> <span>${esc(VIDEO_STEPS[s.scene]?.caution)}</span></p>` : `<button class="caption" id="capEdit">${esc(s.captions[s.scene])} ✎</button>`}
           <div class="scenes">${VIDEO_STEPS.map((v, i) => `<button class="${i <= s.scene ? 'on' : ''}" data-scene="${i}" title="${esc(v.name)}"></button>`).join('')}</div>
         </div>`
     } else if (s.tab === 'game') {
@@ -98,7 +103,7 @@ Pages['/preview'] = {
       body = `
         <div class="card">
           ${itemNote('quiz')}
-          ${QUIZ.map((q, i) => `<div class="preview-q"><strong>${i + 1}. ${esc(q.q)}</strong><div class="small">정답: ${esc(q.a)} · 근거: ${esc(q.step)}</div></div>`).join('')}
+          ${QUIZ.map((q, i) => `<div class="preview-q"><strong>${i + 1}. ${esc(q.q)}</strong><ul class="preview-choices">${q.opts.map((one) => `<li${one === q.a ? ' class="right"' : ''}>${esc(one)}${one === q.a ? ' <b>✓ 정답</b>' : ''}</li>`).join('')}</ul><div class="small">근거: ${esc(q.step)}</div></div>`).join('')}
         </div>`
     }
 
@@ -160,7 +165,7 @@ Pages['/preview'] = {
       if (s.error && !s.course) return // 불러오기 실패 안내를 보여 주는 중
       if (!s.course || s.course.manual !== Store.job.id || s.course.status === 'generating') {
         if (s.course && s.course.manual !== Store.job.id) { Object.assign(s, freshPreview()); render(); return }
-        loadCourse()
+        if (previewLoading !== s && !(s.course && previewTimer)) loadCourse() // 부르는 중이거나 곧 다시 부를 거면 또 부르지 않는다
         if (!s.course) return
       }
       bindStudioMedia(s.course)
@@ -176,7 +181,14 @@ Pages['/preview'] = {
     const showScene = (i) => {
       s.scene = i
       document.getElementById('sceneName').textContent = scenes[i].name
-      document.getElementById('sceneText').textContent = scenes[i].caption
+      const text = document.getElementById('sceneText')
+      text.textContent = scenes[i].caption
+      const caution = document.getElementById('sceneCaution')
+      if (caution) {
+        text.hidden = !scenes[i].caption
+        caution.hidden = !scenes[i].caution
+        caution.querySelector('span').textContent = scenes[i].caution
+      }
       document.querySelectorAll('[data-scene]').forEach((b) => b.classList.toggle('on', Number(b.dataset.scene) <= i))
     }
     if (player) player.ontimeupdate = () => {
@@ -290,12 +302,15 @@ function bindStudioMedia(course) {
 }
 // 서버에서 이 매뉴얼의 최신 교육영상을 불러온다. 만드는 중이면 3초 뒤 다시.
 let previewTimer = null
+let previewLoading = null // 지금 불러오고 있는 상태(previewState)
 // 불러오는 사이에 다른 화면으로 갔으면 그 화면을 다시 그리지 않는다. 다시 그리면 적던 글과 열린 창이 사라진다
 function redrawPreview() { if (['#/preview', '#/publish'].includes(location.hash)) render() }
 
 async function loadCourse() {
   const s = previewState
   clearTimeout(previewTimer)
+  previewTimer = null
+  previewLoading = s
   try {
     const list = await Api.courses()
     const row = list.find((c) => c.manual === Store.job.id)
@@ -306,9 +321,12 @@ async function loadCourse() {
     s.error = ''
     if (changed) { s.captions = null; redrawPreview() }
     else if (document.getElementById('making')) document.getElementById('making').textContent = fresh.progress || ''
-    if (fresh.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
   } catch (err) {
     s.error = err.message
-    redrawPreview()
+    const making = s.course && document.getElementById('making')
+    if (making) making.textContent = '진행 상황을 확인하지 못했어요. 잠시 뒤 다시 확인해요.' // 보던 화면은 그대로 둔다
+    else redrawPreview()
   }
+  if (previewLoading === s) previewLoading = null
+  if (s === previewState && s.course?.status === 'generating' && location.hash === '#/preview') previewTimer = setTimeout(loadCourse, 3000)
 }

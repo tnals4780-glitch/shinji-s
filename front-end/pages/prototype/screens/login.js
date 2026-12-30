@@ -18,6 +18,7 @@ Pages['/login'] = {
             <label>새 비밀번호<input id="nextPw" type="password" placeholder="12자 이상, 영문+숫자" autocomplete="new-password" /></label>
             <label>새 비밀번호 확인<input id="repeatPw" type="password" placeholder="한 번 더" autocomplete="new-password" /></label>
           </div>
+          ${showPassword()}
           <div class="error" id="error" role="alert"></div>
           <button class="btn primary big" id="submit" disabled>로그인</button>
           <div class="center small login-links"><a href="#/pwfind">비밀번호를 잊었나요?</a> · 처음이신가요? <a href="#/signup"><b>회원가입</b></a></div>

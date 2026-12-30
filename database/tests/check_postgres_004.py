@@ -564,11 +564,23 @@ def test_grants(db, ids):
                    "VALUES (%s, 1, %s, '승인')", (manual, owner))
         logged = db.execute('SELECT count(*) AS n FROM wisync.review_logs WHERE manual_id=%s',
                             (manual,)).fetchone()['n']
-        db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
     check('005: 앱 역할이 내용 저장과 함께 revision 올리기', saved == {'revision': 1})
-    check('007: 앱 역할 승인본·검토 기록 저장, 작업 삭제 때 함께 삭제', logged == 1 and not db.execute(
-        'SELECT 1 FROM wisync.review_logs WHERE manual_id=%s', (manual,)).fetchone())
-    check('앱 역할 콘텐츠 저장·처리 기록·작업 삭제(CASCADE)', not db.execute(
+    check('007: 앱 역할 승인본·검토 기록 저장', logged == 1)
+    try:
+        with db.transaction():
+            db.execute('SET LOCAL ROLE wisync_app_runtime')
+            db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
+    except errors.InsufficientPrivilege:
+        check('앱 역할의 작업(매뉴얼) 삭제 차단, 검토 기록·결과 그대로', db.execute(
+            '''SELECT (SELECT count(*) FROM wisync.review_logs WHERE manual_id=%s)
+                      + (SELECT count(*) FROM wisync.content_results WHERE content_id=%s) AS n''',
+            (manual, content)).fetchone()['n'] == 2)
+    else:
+        raise AssertionError('앱 역할이 작업(매뉴얼)을 지움')
+    with db.transaction():
+        db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
+    check('스키마 소유자의 작업 삭제 → 승인본·검토 기록·처리 기록 함께 삭제(CASCADE)', not db.execute(
+        'SELECT 1 FROM wisync.review_logs WHERE manual_id=%s', (manual,)).fetchone() and not db.execute(
         'SELECT 1 FROM wisync.content_results WHERE content_id=%s', (content,)).fetchone())
     for label, sql in (('앱 역할의 role_code 지정 차단',
                         "INSERT INTO wisync.user_accounts(employee_id, password_hash, role_code) "

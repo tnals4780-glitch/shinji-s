@@ -89,15 +89,17 @@ const Api = {
   // LLM 담당의 기능이 연결됐는지({connected, sample}), 예시 자료 넣기
   llm: () => Api.call('/llm'),
   addSample: () => Api.call('/manuals/sample', { method: 'POST' }),
+  retryManual: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/retry', { method: 'POST' }), // 읽기 실패한 매뉴얼을 저장된 PDF로 다시 정리
   removeManual: (id) => Api.call('/manuals/' + encodeURIComponent(id), { method: 'DELETE' }),
   // AI 매뉴얼 도우미: 물어볼 매뉴얼 목록과 AI 상태({problem, manuals}), 질문하기
   questions: () => Api.call('/questions'),
   ask: (manual, question) => Api.call('/questions', { method: 'POST', data: { manual: Number(manual), question } }),
   // 확인 중인 작업만 받기 전에 한 번 7일 연장. 응답은 GET /manuals/{id}와 같은 모양(expires·days_left·can_extend 포함).
   extend: (id) => Api.call('/manuals/' + encodeURIComponent(id) + '/extend', { method: 'POST' }),
+  // removed: 지운 단계 [{ id, reason }]. 순서는 steps의 차례대로 저장된다
   // withoutHeld: 보류한 단계는 빼고 승인. 원문과 다른 값이 있으면 code가 source_mismatch인 오류와 mismatches 목록이 온다.
-  review: (id, steps, revision, approve = false, withoutHeld = false) =>
-    Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld } }),
+  review: (id, steps, revision, approve = false, withoutHeld = false, together = false, removed = []) =>
+    Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld, together, removed } }),
   generate: (id, data) => Api.call(`/manuals/${encodeURIComponent(id)}/generate`, { method: 'POST', data }),
   courses: () => Api.call('/courses'),
   course: (id) => Api.call('/courses/' + encodeURIComponent(id)),
@@ -107,6 +109,8 @@ const Api = {
   unpublish: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/unpublish', { method: 'POST' }),
   // 퀴즈 점수. 관리자는 모두, 직원은 자기 기록만 온다
   results: () => Api.call('/results'),
+  // 누가 아직 안 했는지 볼 때 쓰는 직원, 게시한 자료, 영상 시청 기록(관리자)
+  learners: () => Api.call('/results/learners'),
   watched: (id) => Api.call('/courses/' + encodeURIComponent(id) + '/watched', { method: 'POST' }), // 영상을 끝까지 봤다
   // 이어 볼 위치(초). 응답의 seen은 서버가 본 것으로 적은 곳이다
   position: (id, seconds) => Api.call('/courses/' + encodeURIComponent(id) + '/position', { method: 'POST', data: { seconds }, keepalive: true }),
@@ -120,7 +124,11 @@ const Api = {
 
 // 서버의 확인 필요 문구(issues)를 화면설계서의 4가지 분류로 나눈다.
 function issueType(text) {
+<<<<<<< HEAD
   // 원문 인용에 다른 분류의 단어가 있어도 PDF 검수 결과를 우선한다.
+=======
+  // 옮겨 적은 원문에 다른 분류의 낱말이 있어도 AI 검수가 적은 분류를 따른다
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
   const finding = text.match(/^AI 검수: (값이 없음|값이 다름)(?: · |$)/)
   if (finding) return finding[1]
   if (/이름|명칭|용어/.test(text)) return '이름이 다름'
@@ -134,7 +142,11 @@ function issueType(text) {
 const MANUAL_STATUS = {
   waiting: { label: '대기 중', tone: 'blue', wait: '대기 중…' },
   converting: { label: '변환 중', tone: 'blue', wait: '변환 중…' },
+<<<<<<< HEAD
   llm_wait: { label: 'AI 연결 대기', tone: 'gray' }, // 글자는 읽었고, AI가 켜지면 서버가 저절로 이어서 정리한다
+=======
+  llm_wait: { label: 'AI 연결 대기', tone: 'gray' }, // AI가 켜지면(LLM 담당의 기능이 없으면 연결되면) 서버가 저절로 이어서 정리한다
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
   draft: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   needs_review: { label: '확인 필요', tone: 'yellow', next: '/review', btn: '이어서 하기' },
   approved: { label: '확인 완료', tone: 'green', next: '/preview', btn: '미리보기' },

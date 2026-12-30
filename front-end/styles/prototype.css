@@ -51,6 +51,7 @@ input { font: inherit; }
 .title-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
 
 /* 버튼 */
+[hidden] { display: none !important; } /* .btn 같은 모양 규칙이 hidden을 이기지 못하게 */
 .btn { display: inline-flex; align-items: center; justify-content: center; padding: 10px 20px; border: 1px solid var(--dark);
   border-radius: 8px; background: #fff; color: var(--dark); text-decoration: none; font-size: 15px; }
 .btn.primary { background: var(--dark); color: #fff; }
@@ -275,5 +276,22 @@ label select { padding: 12px; border: 1px solid var(--line); border-radius: 8px;
 @media (max-width: 1199px) {
   .review .groups, .review .source, .review .side { position: static; max-height: none; overflow: visible; }
   .review .groups { max-height: 50vh; overflow-y: auto; border-bottom: 1px solid #e0e0e0; }
-  .review .source-view { max-height: 70vh; }
+  .review .source-view { max-height: 45vh; }
+  /* 긴 원문과 설명은 상자 안에서 넘겨 본다. 고르는 버튼이 여러 화면 아래로 밀리지 않게 */
+  .review .highlight, .review .side > .facts { max-height: 30vh; overflow-y: auto; }
 }
+/* 내용 확인: 바뀌기 전과 후 */
+.change del, .change ins { display: block; white-space: pre-line; overflow-wrap: anywhere; }
+.change del { color: var(--ink-muted); }
+.change ins { text-decoration: none; font-weight: 600; }
+.order-around { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; overflow-wrap: anywhere; }
+.order-around .now { font-weight: 600; }
+/* 내용 확인: 한꺼번에 확인하기 */
+.bulk-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.bulk-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; border-top: 1px solid var(--hairline); }
+.bulk-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--hairline); }
+.bulk-list .check { flex: 1; min-width: 0; align-items: flex-start; }
+.bulk-list .check > span { min-width: 0; overflow-wrap: anywhere; }
+.bulk-list .link { flex: none; }
+.bulk-list .off b { font-weight: 400; }
+.bulk-quote { display: block; margin-top: 4px; }

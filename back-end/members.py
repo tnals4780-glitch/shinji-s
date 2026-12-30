@@ -87,6 +87,7 @@ def members(admin=Depends(admin_user)):
                    extract(epoch FROM a.created_at)::float8, extract(epoch FROM a.last_login_at)::float8, a.must_change_password
             FROM wisync.user_accounts a WHERE a.employee_id IS NULL
             ORDER BY role, number''').fetchall()
+        can_remove = db.execute("SELECT has_table_privilege('wisync.employees', 'DELETE') AS yes").fetchone()['yes']
     logs = store.many('''SELECT extract(epoch FROM l.created_at)::float8 AS at, coalesce(w.admin_login_id, '') AS who, l.action AS what,
                                 coalesce(e.name, t.admin_login_id) AS target, l.reason AS why
                          FROM wisync.account_admin_logs l
@@ -94,7 +95,7 @@ def members(admin=Depends(admin_user)):
                          JOIN wisync.user_accounts t ON t.account_id = l.target_account_id
                          LEFT JOIN wisync.employees e ON e.employee_id = t.employee_id
                          ORDER BY l.admin_log_id DESC LIMIT 100''')
-    return {'members': people, 'logs': [{**row, **done_name(row['what'], row['why'])} for row in logs]}
+    return {'members': people, 'can_remove': can_remove, 'logs': [{**row, **done_name(row['what'], row['why'])} for row in logs]}
 
 
 # ---- 사원 명단 등록 ----
@@ -148,9 +149,13 @@ def use_departments(db, entries):
 
 
 def register(raw, entries, approval=None, ask=True):
-    """ask면 먼저 확인할 내용만 돌려주고, 받은 approval을 다시 보내면 저장한다."""
+    """ask면 먼저 확인할 내용만 돌려주고, 받은 approval을 다시 보내면 저장한다. ask가 아니면(한 명 등록) 새 번호만 받는다."""
     with store.directory() as db:
         db.execute('LOCK TABLE wisync.departments, wisync.employees IN SHARE ROW EXCLUSIVE MODE')
+        # 이미 있는 번호를 실수로 덮어쓰지 않게 한다. 동시에 등록해도 알 수 있게 잠근 뒤에 본다
+        if not ask and db.execute('SELECT 1 FROM wisync.employees WHERE employee_number = ANY(%s)',
+                                  ([data['employee_number'] for _, data in entries],)).fetchone():
+            raise HTTPException(409, '이미 등록된 사원 번호예요.')
         departments = use_departments(db, entries)
         changes, issues = roster.make_plan(db, entries, None, None)
         count = {kind: sum(one['action'] == kind for one in changes) for kind in ('insert', 'update', 'unchanged')}
@@ -197,9 +202,6 @@ def add_person(form: Person, admin=Depends(admin_user)):
     data = {'employee_number': form.number.strip(), 'name': form.name.strip(), 'department_code': form.department.strip()}
     if not all(data.values()):
         raise HTTPException(400, '사원 번호, 이름, 부서를 모두 적어 주세요.')
-    # 한 명씩 넣을 때는 이미 있는 번호를 실수로 덮어쓰지 않게 한다
-    if store.one('SELECT 1 FROM wisync.employees WHERE employee_number=%s', (data['employee_number'],)):
-        raise HTTPException(409, '이미 등록된 사원 번호예요.')
     result = register(json.dumps(data).encode(), [(1, data)], ask=False)
     if not result['saved']:
         raise HTTPException(400, result['problems'][0]['reason'])
@@ -218,6 +220,8 @@ def edit_person(form: Edit, admin=Depends(admin_user)):
         raise HTTPException(400, '이름과 부서에 쓸 수 없는 글자가 있어요.')
     with store.directory() as db:
         db.execute('LOCK TABLE wisync.departments, wisync.employees IN SHARE ROW EXCLUSIVE MODE')
+        # 가입하는 중이면 끝날 때까지 기다린 뒤에 상태를 본다
+        db.execute('SELECT 1 FROM wisync.employees WHERE employee_number=%s FOR UPDATE', (number,))
         now = db.execute(f'''SELECT e.employee_id, {STATE} AS state FROM wisync.employees e
                              LEFT JOIN wisync.user_accounts a ON a.employee_id = e.employee_id
                              WHERE e.employee_number=%s''', (number,)).fetchone()
@@ -239,16 +243,18 @@ def edit_person(form: Edit, admin=Depends(admin_user)):
 
 
 def remove_person(number):
-    """잘못 등록한 사람을 지운다. 가입한 적이 없어 남길 기록이 없을 때만 된다. 지우기는 표를 만드는 계정만 할 수 있어 그 접속을 쓴다."""
-    if not os.environ.get(store.OWNER_URL):
-        raise HTTPException(503, '이 서버에서는 화면에서 지울 수 없어요. 번호나 이름이 틀렸다면 "고치기"로 바꿔 주세요.')
-    with connect(store.OWNER_URL) as db:
+    """잘못 등록한 사람을 지운다. 가입한 적이 없어 남길 기록이 없을 때만 된다."""
+    with store.directory() as db:
         try:
             gone = db.execute('''DELETE FROM wisync.employees e WHERE employee_number=%s AND employment_status='employed'
                                  AND NOT EXISTS (SELECT 1 FROM wisync.user_accounts a WHERE a.employee_id = e.employee_id)
                                  RETURNING name''', (number,)).fetchone()
-        except psycopg.errors.ForeignKeyViolation:  # 그사이 가입했다
-            gone = None
+        except psycopg.errors.InsufficientPrivilege:  # 데이터베이스에 새 권한 파일(directory_004.sql)을 아직 실행하지 않았다
+            raise HTTPException(503, '이 서버에서는 화면에서 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를, 번호나 이름이 틀렸다면 "고치기"를 눌러 주세요.') from None
+        except (psycopg.errors.ForeignKeyViolation, psycopg.errors.RestrictViolation) as err:
+            if err.diag.table_name != 'user_accounts':
+                raise HTTPException(409, '회사 인사 시스템의 사원 파일로 들어온 직원이라 지울 수 없어요. 그만둔 직원이면 "퇴사 처리"를 눌러 주세요.') from None
+            gone = None  # 그사이 가입했다
         if not gone:
             raise HTTPException(409, '그사이 직원의 상태가 바뀌었어요. 목록을 다시 확인해 주세요.')
     return {'done': ACTIONS['remove'][0].format(gone['name']), 'password': ''}

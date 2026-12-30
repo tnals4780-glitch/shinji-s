@@ -151,11 +151,13 @@ Pages['/ask'] = {
       }
       if (!state.list) { top.innerHTML = '<p class="muted">매뉴얼을 불러오는 중…</p>'; return }
       const usable = state.list.filter((one) => !one.blocked), now = chosen()
+      // 이름과 판이 같은 매뉴얼이 또 있으면 올린 때로 구별한다
+      const when = (one) => (one.created && usable.some((other) => other !== one && other.process === one.process && other.version === one.version) ? ` · ${nowLabel(one.created)} 올림` : '')
       top.innerHTML = `
         ${state.problem ? `<div class="notice orange small" role="status"><strong>${esc(state.problem)}</strong> 작업 순서를 묻는 질문은 지금도 답할 수 있어요. <button class="link" type="button" id="askReload">다시 확인</button></div>` : ''}
         ${usable.length ? `<label class="ask-pick">물어볼 매뉴얼
           <select id="askManual"><option value="">매뉴얼을 골라 주세요</option>
-            ${usable.map((one) => `<option value="${esc(one.id)}"${one.id === state.manual ? ' selected' : ''}>${esc(one.process)} (${esc(one.version)})${one.approved ? '' : ' · 확인 필요'}</option>`).join('')}
+            ${usable.map((one) => `<option value="${esc(one.id)}"${one.id === state.manual ? ' selected' : ''}>${esc(one.process)} (${esc(one.version)})${when(one)}${one.approved ? '' : ' · 확인 필요'}</option>`).join('')}
             ${state.list.length > usable.length ? `<optgroup label="물어볼 수 없는 매뉴얼">${state.list.filter((one) => one.blocked).map((one) => `<option disabled>${esc(one.process)} (${esc(one.version)}) · ${esc(one.blocked)}</option>`).join('')}</optgroup>` : ''}
           </select></label>`
           : state.list.length ? `<div class="notice blue small"><strong>지금 물어볼 수 있는 매뉴얼이 없어요.</strong><ul>${state.list.slice(0, 10).map((one) => `<li>${esc(one.process)} (${esc(one.version)}): ${esc(one.blocked)}</li>`).join('')}</ul></div>`

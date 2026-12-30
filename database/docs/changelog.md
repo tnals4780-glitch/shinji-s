@@ -1,5 +1,303 @@
 # 변경 기록 (database/)
 
+## 2026-12-29 — 8차 검토 반영: 매뉴얼 QA 문구, 지운 단계 재전송 400, 안 한 직원 보기의 지운 매뉴얼 제외, 퀴즈 결과만 집계
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 8차 결과 중 DB 담당 몫 D5·D4). 시작 때 로컬 DB `133f924` → `git merge --ff-only origin/DB`로 `9a85825`(PR #104, 내용은 develop `206cbf9`과 같음). 근거는 `206cbf9`의 파일·줄과 8차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·마이그레이션·권한·시험 파일과 `drafts/`는 그대로).
+
+### 변경
+
+- `docs/manual/README.md`
+  - 3장(새 번호 받기): "QA(`cbd3d2d`)에는 011·012가 아직 없다" → QA `a2216d3`(2026-12-29 develop 병합)에 011·012가 있음. 다음 새 번호 때도 QA 병합 전까지 같은 일이 생긴다는 안내는 남김(7차 때 `database/README.md`만 고치고 이 줄이 빠졌음).
+  - 6장 대응표 "아직 안 끝낸 직원" 줄: PR #101(`533b24c`)부터 지운 매뉴얼의 시청 기록이 `watches`에서 빠짐(`courses.py:563`, 매뉴얼 지우기는 `manual_work.deleted_at`만 적어 DB 기록은 남음), PR #102(`c1dedcf`)부터 화면이 `kind = 'quiz'` 결과만 합쳐 완료를 판정하고(`results.js:210`) 더 풀 수 없는 줄은 "아직 안 끝냄"에서 뺌(`results.js:143·162·172`, 다른 팀원 담당).
+  - 9.2 "읽는 법" 4번: 지운다고 보낸 단계 번호를 같은 요청의 저장할 단계에 다시 쓰면 400(`reviews.py:87-88`, `533b24c`), 저장 전에 막혀 기록도 남지 않음. 같은 글을 번호 없이 새 단계로 넣는 경우는 막지 않음(다른 팀원 담당, 확인 필요). 줄 번호를 `206cbf9` 기준으로 덧붙임(`reviews.py:90·82`, 순서 `128-129`).
+
+### 검증(8차 검토, 2026-12-29, 임시 PostgreSQL 19, 저장소 밖, trust, 127.0.0.1)
+
+- origin/develop `206cbf9` 사본: 시험 8개 408개 모두 통과, `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+- 앱 계정: 매뉴얼 A를 지운 뒤 learners watches `[('00101', '1', True), ('00102', '1', False), ('00102', '2', False)]` → `[('00102', '2', False)]`. results는 지운 매뉴얼의 퀴즈 기록을 계속 줌(`deleted=True`).
+- `results.js` `merge` 원문(node): 게임 5/5만 있는 직원이 `7ba1b0c`에서는 "완료", `206cbf9`에서는 "영상 보는 중"(완료 1 → 0).
+- `reviews.py` `check_steps` 원문: 2단계를 지우면서 같은 id 2를 다시 보냄 → `HTTP 400 지운 단계가 저장할 내용에 그대로 있어요.`
+- 이번 커밋은 문서만 바꿔 시험을 다시 돌리지 않음.
+
+### 고치지 않은 것(보고만)
+
+- 7차 기록의 "다른 팀원 담당, 확인 필요: removed 같은 id 재전송"은 `533b24c`로 해결(위 시험).
+- 다른 팀원 담당, 확인 필요: 지운 단계와 같은 글을 id 0(새 단계)으로 다시 넣으면 확인할 항목이 빠짐(`reviews.py:47`·`:50-52`), 서버를 켤 때 점검(`store.py:61-66`)은 적용 기록(`schema_migrations`)을 보지 않음(`check_db.py after`는 막음), 더 풀 수 없는 결과 줄의 상태 문구 "틀린 문제 남음"(`results.js:128·156`).
+- 검토 기록 낱말 `단계 삭제`(013): owner 결정 대기.
+
+## 2026-12-29 — 7차 검토 반영: check_db 점검 범위 문구, QA 상태, 단계 지우기·순서 바꾸기·안 한 직원 보기·영상 길이 문서
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 7차 결과 중 DB 담당 몫 D1·D2·D3). 시작 때 로컬 DB `2ece22b` → `git merge --ff-only origin/DB`로 `e79abb9`(PR #97, 내용은 develop `7ba1b0c`과 같음). 근거는 `7ba1b0c`의 파일·줄과 7차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·마이그레이션·권한·시험 파일과 `drafts/`는 그대로).
+
+### 변경
+
+- `docs/manual/README.md`
+  - 3.1의 4번: `generations` 삭제 줄을 `courses.py:173`, `check_db.py:41`로. "`contents`·`content_videos`의 UPDATE는 남겨야 합니다" 단락에서 "켤 때 점검은 이 두 표를 보지 않는다"는 옛 문구를 고침 — PR #89(`4f65561`)부터 `check_db.py:42-44`가 두 표의 UPDATE를 확인하고, 빠지면 서버가 켜지지 않음. `clean_old` 줄 번호를 `courses.py:160-175`(잠금 167~169줄)로.
+  - 6장 대응표: 직접 수정의 단계 지우기·순서 바꾸기, 학습 화면의 재생 시간(`content_videos.duration_seconds`), 학습 결과의 "아직 안 끝낸 직원" 보기(`GET /api/results/learners`, 사원 정보는 명단 담당 역할로 읽음) 네 줄을 더함.
+  - 9.4의 예전 생성 지우기 줄 번호 `courses.py:123-136` → `160-175`.
+  - 9.2: "단계 지우기·순서 바꾸기 기록"을 더함 — 단계 삭제는 `action='수정'` + `item='단계 지우기'`(007 CHECK에 `단계 삭제`가 없음, 넣으면 23514), 지운 줄의 `step`은 지우기 전 번호·다른 줄은 저장 뒤 번호, 지운 글은 `old_value`에만 남음, 번호만 밀린 단계는 순서 기록 없음.
+  - 9.6: `check_db.py` 줄 번호를 `7ba1b0c` 기준으로, `NEEDED` 13개 → 15개(008 `position_seconds`·`seen_seconds`), `USES` 10개 → 12개(`contents`·`content_videos`). "보지 않는 것"에서 두 표를 빼고, "점검이 놓치는 권한" 항목을 "`4f65561`부터 점검함"과 시험 결과로 바꿈.
+- `README.md`: 상태 줄의 "QA(`cbd3d2d`)에는 011·012가 아직 없음" → QA `a2216d3`(2026-12-29 develop 병합)의 `database/`가 develop과 같음.
+
+### 검증(7차 검토, 2026-12-29, 임시 PostgreSQL 19, 저장소 밖, trust, 127.0.0.1)
+
+- origin/develop `7ba1b0c` 사본: 시험 8개(`004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26) 모두 통과, `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+- `contents`·`content_videos` UPDATE를 하나씩 회수하면 `check_db.py after` 결과 코드 1(`- wisync.contents 표를 쓸 권한이 없어요. (UPDATE)`), 되돌리면 0.
+- 단계 지우기·순서 바꾸기(`reviews.py` 함수와 SQL 원문, 앱 계정): 저장 `UPDATE 1`, 기록 두 줄, 말없이 뺀 단계 409, 모두 지움·이유 없음 400, `단계 삭제` 낱말 23514.
+- 안 한 직원 보기 SQL(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`): 상태 `on`·`none`·`left` 확인. 역할을 바꾸지 않으면 42501.
+- 이번 커밋은 문서만 바꿔 시험을 다시 돌리지 않음.
+
+### 고치지 않은 것(보고만)
+
+- 검토 기록 낱말에 `단계 삭제`를 더할지(새 마이그레이션 013, 백엔드 `reviews.py`·`check_db.py` `ACTIONS`도 함께): owner 결정 대기.
+- 다른 팀원 담당, 확인 필요: `removed`에 넣은 단계를 같은 id로 `steps`에도 보내면 그 단계의 확인할 항목이 사라짐(`reviews.py:47`, `:107`. 화면은 이렇게 보내지 않음). 버전 안내 "시험은 17과 19"(`back-end/local_db.py:25`, `front-end/README.md:67`)와 `ai/README.md:26` "17~19" — DB 문서는 19만 시험 기록.
+
+## 2026-12-29 — 백엔드 47aaa28 반영 문서 정리(직원 지우기, wisync_server 삭제 권한, clean_old 잠금 권한), PostgreSQL 버전 안내
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 6차 결과 중 DB 담당 몫). 시작 때 로컬 DB = origin/DB `5c9d84f`(`git merge --ff-only`). 근거는 `git show origin/develop`(`010fe42`)으로 읽은 파일·줄과 6차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·권한·시험 파일과 `drafts/`는 그대로).
+
+### 변경
+
+- `docs/manual/README.md`
+  - 2.1의 1번: "PostgreSQL 16 이상 필요, 시험은 19"로 정리하고, 다른 팀원 문서의 버전 안내가 다르면 이 문서를 기준으로 한다고 적음.
+  - 3.1의 4번: `generations` 삭제 줄 번호를 `courses.py:171`(`010fe42`)로. 옛 문구 "`tables.sql:104`가 `wisync_server` 모든 표에 앱 DELETE를 줌"을 지우고, `tables.sql:103-107`(PR #83 `47aaa28`)이 SELECT·INSERT·UPDATE만 주고 DELETE를 회수한다고 고침. `clean_old`의 `FOR UPDATE`(`courses.py:165-167`)에 `contents`·`content_videos` UPDATE가 필요하고 `check_db`가 보지 않으므로 이 UPDATE는 남겨야 한다는 단락을 더함(`check_db` 수정은 다른 팀원 담당, 확인 필요).
+  - 4.2: 제목의 "권한만 준비"를 뺌. "백엔드는 아직 스키마 소유자 접속으로 지워 운영에서 503", "백엔드에 제안한 바꿈"을 지금 상태로 바꿈: `remove_person`(`members.py:245-260`)이 `store.directory()`로 지움, 권한 파일을 실행하지 않은 DB에서는 503 안내(`members.py:252-253`), `can_remove`(`members.py:90`)는 운영자 역할 기준, 409 두 가지, 시험 결과.
+  - 9.3: `wisync_server` 표의 앱 권한을 "SELECT·INSERT·UPDATE·DELETE" → "SELECT·INSERT·UPDATE(DELETE는 `tables.sql:106`이 회수)".
+  - 9.6: "점검이 놓치는 권한: `contents`·`content_videos`의 UPDATE" 항목과 시험 결과를 더함.
+  - 12장: "지우기" 503 줄의 원인을 "백엔드가 소유자 접속으로 지움" → "`directory_004.sql` 미실행으로 운영자 DELETE 없음", 해결을 소유자가 그 파일을 실행하는 것으로.
+- `README.md`: "PostgreSQL 16 이상 필요, 시험은 19" 한 줄을 더함.
+
+### 검증(6차 검토, 2026-12-29, 임시 PostgreSQL 19, 저장소 밖, trust, 127.0.0.1)
+
+- origin/develop `010fe42` 사본: 시험 8개(`004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26) 모두 통과, `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+- `tables.sql`: 예전처럼 `wisync_server`에 앱 DELETE를 준 DB(3개)를 다시 켜면 0개.
+- 직원 지우기(앱 계정 + `SET LOCAL ROLE`, 소유자 접속 없음): 미가입 사원 지워짐, 가입한 사원 23001·반입 사원 23503으로 막힘, 운영자 DELETE 회수 시 `can_remove` false와 503 안내.
+- `clean_old`와 시청·퀴즈 저장이 겹쳐도 커밋된 기록은 지워지지 않음. `contents` UPDATE를 회수하면 `check_db.py after`는 통과하고 `FOR UPDATE`는 `permission denied for table contents`.
+- 이번 커밋은 문서만 바꿔 시험을 다시 돌리지 않음.
+
+### 고치지 않은 것(보고만, 다른 팀원 담당, 확인 필요)
+
+- `back-end/check_db.py:37-48` `USES`에 `contents`·`content_videos` UPDATE 확인이 없음.
+- `clean_old`가 먼저 잠근 뒤 학습자의 첫 시청·퀴즈 제출이 오면 기록은 남지 않고(지워질 자료) 응답이 500(`courses.py:297`, `:526`의 `ForeignKeyViolation`을 잡지 않음). 드묾.
+- PostgreSQL 버전 안내: `front-end/README.md:67`, `back-end/local_db.py:25`("PostgreSQL 17 윈도우용 zip"), `ai/README.md:26`("PostgreSQL 17~19")를 "PostgreSQL 16 이상(시험은 19)"으로 맞추기 제안.
+
+## 2026-12-29 — 앱이 직접 지우지 않는 콘텐츠 표 여섯의 삭제 권한 회수
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner "문서 반영 후 커밋하고 푸시", 앞 항목의 "고치지 않은 것" 후속). 시작 때 로컬 DB = origin/DB `1ca2877`. 근거는 `git grep origin/develop`(`f0d9420`). `drafts/`는 건드리지 않음. 마이그레이션 파일은 바꾸지 않음.
+
+### 변경
+
+- `migrations/postgresql/grants/app.sql`: `generations`만 SELECT·INSERT·UPDATE·DELETE. `contents`, `content_videos`, `video_scenes`, `content_games`, `quiz_questions`, `quiz_choices`는 SELECT·INSERT·UPDATE만 주고 `REVOKE DELETE ON …`(여섯 표)를 넣음. 주석의 매뉴얼 참조를 3.1의 4번으로 바로잡음.
+- 표별 결정:
+  - 뺌(여섯 표): 백엔드·AI 코드에 직접 DELETE·TRUNCATE가 없고 `check_db.py` `USES`에도 없음. 생성 삭제 때는 FK CASCADE(표 소유자 권한)로 함께 지워지므로 앱의 DELETE가 필요 없음. UPDATE는 남김(검토 5차 B2 제안이 `contents`·`content_videos` UPDATE를 씀).
+  - 둠 `generations`: `courses.py:167` DELETE, `check_db.py:39` `USES`가 DELETE 요구.
+  - 둠 `account_sessions`: `auth.py:269·281·320·342`, `db/directory/accounts.py:70·80·95`.
+- `tests/check_postgres_app_manuals.py`(15 → 26개): 예전 권한 7개 재현, 없어진 권한 = 7개 DELETE, 앱이 DELETE할 수 있는 표 = `account_sessions`·`generations`, 여섯 표 SELECT·INSERT·UPDATE 그대로, 표마다 앱 DELETE 42501, `content_videos` UPDATE, `auth.py`와 같은 세션 넣기·지우기, 생성 삭제 CASCADE.
+- `docs/manual/README.md`: 3.1의 4번(011 칼럼 권한 문구, 콘텐츠 표 회수 단락: 생성 삭제 CASCADE, 남긴 두 표와 이유, 앞으로 "지우고 다시 넣는" 방식이면 DELETE를 다시 줘야 함, `tables.sql:104`), 3.3(예상 개수 26개, 시험 설명), 5장 CASCADE, 9.6, 9.7 표 "앱 권한" 줄, 12장 42501 줄.
+
+### 검증
+
+임시 PostgreSQL 19(저장소 밖, trust, 127.0.0.1), 저장소 `.venv`와 저장소 밖 최소 `psycopg_pool` 대체 모듈, `-B`. 방안 시험과 문서 반영 뒤 다시 실행(같은 날, 둘 다 같은 결과): `app_manuals` 26개, `004` 111개, `008` 44개, `009` 50개, `010` 49개, `011` 50개, `012` 52개, `remove_employee` 26개 모두 통과. 백엔드 사본 `f0d9420` `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+
+### 고치지 않은 것(보고만)
+
+- 백엔드 `back-end/tables.sql:104`가 `wisync_server` 모든 표에 앱 역할 DELETE를 줌. 실제로 지우는 표에만 주도록 바꿀지는 다른 팀원 담당, 확인 필요.
+- 백엔드가 장면·문항을 지우고 다시 넣는 방식으로 바뀌면 그 표의 DELETE를 `app.sql`에 다시 넣어야 함(다른 팀원 담당과 함께 확인).
+
+## 2026-12-29 — 앱 역할의 작업지침서(manuals) 삭제 권한 회수, 011 시험 문구
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 요청 "오류 쪽에 db문제 해결", 전체 검토 5차 결과 중 DB 담당 몫, 오래 기다리던 item 36). 시작 때 로컬 DB = origin/DB `0c50a1c`. 근거는 `git show origin/develop`(`f0d9420`)으로 읽은 파일·줄. `drafts/`는 건드리지 않음. 마이그레이션 파일은 바꾸지 않음.
+
+### 변경
+
+- `migrations/postgresql/grants/app.sql`: `wisync.manuals`를 `SELECT, INSERT, UPDATE, DELETE` 묶음에서 빼고 `GRANT SELECT, INSERT, UPDATE ON wisync.manuals`와 `REVOKE DELETE ON wisync.manuals FROM wisync_app_runtime`을 넣음. 이유: 매뉴얼 행을 지우면 FK CASCADE로 생성·콘텐츠·학습 결과·시청 기록·승인 내용·검토 기록이 함께 사라짐. 백엔드는 매뉴얼 행을 지우지 않음(`manuals.py:171` `deleted_at` 표시). `store.prepare`가 켤 때마다 이 파일을 다시 실행하므로 마이그레이션이 아니라 이 파일에 넣음(예전 DB도 다시 실행하면 회수).
+- 확인: `check_db.py`(PR #72 `dbac949` 이후 `USES` 방식)의 `manuals`는 SELECT·INSERT와 칼럼 UPDATE만 요구(`check_db.py:38`). `git grep origin/develop`에서 백엔드·AI 코드의 `wisync.manuals` DELETE 없음(AI 시험 `test_manuals.py:96,407`·`test_rag.py`는 스키마 소유자 `wisync_owner`로 지움).
+- `tests/check_postgres_app_manuals.py`(새 파일, 15개): 예전 권한 재현(앱이 지우면 딸린 7줄이 함께 사라짐) → `app.sql` 두 번 → 없어진 권한은 `manuals` DELETE 하나, 새 권한 없음 → 앱 계정의 DELETE·TRUNCATE 42501, 딸린 행 그대로 → 매뉴얼 수정·생성 삭제 그대로 → 소유자 삭제 CASCADE → `f0d9420` 백엔드 사본 `store.prepare` 두 번·`check_db.py after` 통과.
+- 앱이 매뉴얼을 지운다고 가정하던 기존 시험을 "앱은 42501, 소유자가 지우면 CASCADE"로 바꿈: `check_postgres_004`(14번, 110 → 111개), `check_postgres_008`(7번, 42 → 44개), `check_postgres_009`(8번, 49 → 50개), `check_postgres_010`(5번·8번, 48 → 49개).
+- `tests/check_postgres_011.py:256` 출력 문구 "(백엔드는 아직 caution을 쓰지 않음)" → "(백엔드는 PR #76부터 caution을 저장·전달)". 시험 동작은 그대로(50개).
+- `docs/manual/README.md`: 3.1의 4번(앱 권한 설명, `manuals` DELETE 회수 단락), 3.3(실행 목록·예상 개수·새 시험 설명, 004·008·009·010 설명), 5장 CASCADE 설명, 9.2(연쇄 삭제 "확인 필요" → 회수함), 9.6(check_db와의 관계), 12장(42501 `manuals` 줄).
+
+### 검증
+
+임시 PostgreSQL 19(저장소 밖, `initdb -A trust`, 127.0.0.1:55471), 저장소 `.venv`(Python 3.14.11, psycopg 3.3.10)와 저장소 밖 최소 `psycopg_pool` 대체 모듈, `-B`·`PYTHONDONTWRITEBYTECODE=1`. `check_postgres_004` 111개, `008` 44개, `009` 50개, `010` 49개, `011` 50개, `012` 52개, `remove_employee` 26개, `app_manuals` 15개 모두 통과. 백엔드 사본(`f0d9420`)은 `store.prepare OK wisync_app 12 012_login_id_lock.sql []` 두 번, `check_db.py after: 표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 끝난 뒤 서버를 끄고 임시 폴더를 지움.
+
+### 고치지 않은 것(보고만)
+
+- 앱 역할에 아직 DELETE가 있는 `wisync` 표: `generations`(백엔드 `courses.py:167`이 씀, check_db `USES`에 있음), `contents`, `content_videos`, `video_scenes`, `content_games`, `quiz_questions`, `quiz_choices`, `account_sessions`(백엔드 `auth.py`가 씀). `generations`를 지우면 콘텐츠·학습 결과·시청 기록이 함께 지워짐(백엔드가 일부러 쓰는 동작, 다른 팀원 담당, 확인 필요). `contents`·`content_videos`를 지워도 결과·시청 기록이 함께 지워짐. 이 여섯 표(`contents`~`quiz_choices`)는 백엔드·AI 코드가 직접 DELETE하지 않음(`git grep origin/develop` 확인, CASCADE로만 지워짐). 이번에는 `manuals`만 고침.
+- 백엔드 `tables.sql:104`가 `wisync_server` 모든 표에 앱 역할 DELETE를 줌(다른 팀원 담당).
+
+## 2026-12-29 — 문서의 옛 상태 문구 정리(012 병합, 장면 주의사항 사용, check_db 점검 방식)
+
+상태: **DB 브랜치 커밋·푸시**(owner 승인 "고치고 커밋·푸시", 전체 검토 5차 결과 3번과 개선 (다)). 시작 때 로컬 DB `00742ae` → `git merge --ff-only origin/DB`로 `43672d0`(PR #79). 문서만 고쳤고 마이그레이션·권한·SQL·시험 파일은 바꾸지 않음. `drafts/`는 건드리지 않음. 근거는 `git show origin/develop`(`f0d9420`)으로 읽은 파일·줄.
+
+### 변경
+
+- `README.md` 상태 줄: 012가 "DB 브랜치 로컬 커밋에만 있고 develop 병합 전" → 2026-12-29 PR #78(`f0d9420`)로 미가입 사원 지우기 권한(`00742ae`)과 함께 develop에 병합. QA(`cbd3d2d`)에는 011·012가 아직 없음.
+- `docs/manual/README.md`
+  - 1장 개요(백엔드와 저장소): "백엔드는 아직 caution을 쓰지 않음", "012 아직 develop 전" → PR #76(`124a25f`)부터 백엔드가 저장·전달하고 화면이 표시, 012는 PR #78로 develop에 들어감.
+  - 3.2(011 되돌리기 주의): 지금 develop 백엔드가 `caution`을 쓰고 켤 때 점검하므로 코드도 함께 되돌려야 함.
+  - 3.3(시험 설명): `check_postgres_011`의 "지금 백엔드 SQL"을 "`caution` 없이 넣는 예전 백엔드 SQL"로 풀어 씀(시험 파일은 그대로).
+  - 3.1(011이 하는 일): "지금 백엔드의 저장 SQL(`caution` 없이 넣음)" → 예전 SQL도 동작하고 지금 백엔드는 넣음.
+  - 3.8: 012가 PR #78로 develop에 들어감. QA에는 아직 없어 섞이면 멈춘다는 점.
+  - 4.2: `remove_person` 상태 근거를 `f0d9420` `members.py:244-259`, `:97`로. 레드팀 통합 빌드 `2ae8de7`(develop에 없음)도 소유자 접속 그대로.
+  - 6장 대응표(주의사항 줄): "화면 이름 미정", "`a567e57` 기준 저장·전달·표시 없음" → `courses.py:135-138`, `:235`, `live-course.js:70`, `preview.js:19,88`, `pkg.js:17-26`.
+  - 9.4: 백엔드 줄 번호를 `f0d9420` 기준으로(393~412 → 428~448, 383 → 435, 365·366 → 401·402, 378·408 → 414~421·444, 416~429 → 451~465, 425 → 461, 407 → 443, 396~397·419~420 → 432~433·455~456). 영상 길이는 `courses.py:94`(mp4에서 읽은 실제 길이, 못 읽으면 `llm.py` 값), `:134`에서 저장. 조건 자체는 같음.
+  - 9.6(check_db): PR #72(`dbac949`)에서 바뀐 점검 방식으로 다시 씀. `NEEDED` 13개(011 `caution` 포함), `USES`의 표별 권한과 UPDATE 칼럼을 `has_column_privilege`로 칼럼마다 봄. 2026-12-29 임시 PostgreSQL 19에서 `video_watches` 두 칼럼 UPDATE를 회수하면 `- wisync.video_watches 표를 쓸 권한이 없어요. (UPDATE position_seconds, UPDATE seen_seconds)`로 멈추는 것을 확인(전체 검토 5차).
+  - 9.7: 편집 화면 길이 근거 `edit.js:190`, 공백 처리(`reviews.py:60`), SQL 예가 지금 백엔드 SQL과 같은 모양이라는 점, "남은 일"을 "지금 쓰는 곳"(백엔드 저장·전달·점검, 주의사항만 있는 단계, 화면 표시, `questions.py:135`)으로 바꿈. AI 정리 단계를 그대로 넣을 때의 공백 처리는 확인 필요.
+- `docs/EMPLOYEE_DIRECTORY.md`: 제목 "(004~006 기준)" → "(001~012 기준, 2026-12-29)", 파일 표 `001`~`006` → `001`~`012`, 머리말에 012 잠금과 미가입 사원 지우기 권한 한 줄, 검증 줄에 `check_postgres_012`·`check_postgres_remove_employee` 추가.
+
+### 고치지 않은 것
+
+- `tests/check_postgres_011.py:256` 출력 문구 "(백엔드는 아직 caution을 쓰지 않음)": 시험 파일이라 이번 범위 밖(결과에는 영향 없음).
+- 이 파일의 예전 기록과 `design-draft.md`의 그때 상태 문구: 기록이라 그대로 둠.
+
+## 2026-12-29 — 미가입 사원 지우기 권한(grants/directory_004.sql), sync_training.py 삭제
+
+상태: **DB 브랜치 커밋·푸시**(owner 결정 item 43, 2026-12-28: "방안 만들기(시험 후 보고)", "지우기(관련 문서도 정리, 커밋 없음)". 시험 보고 뒤 2026-12-29 owner가 커밋·푸시 승인). `0d352e7`(= origin/DB) 위의 커밋, PR·병합은 하지 않음. origin/develop `df89cb0` 기준으로 읽음. `drafts/`는 건드리지 않음. 2026-12-28 시작, 세션이 끊겨 2026-12-29 이어서 함.
+
+### 변경
+
+- `migrations/postgresql/grants/directory_004.sql`: 운영자 역할 `wisync_directory_operator`에 `GRANT DELETE ON wisync.employees`(설명 주석 두 줄 포함), 머리 주석의 하는 일에 "미가입 사원 지우기". 역할에 권한을 주는 004 이후 운영자 권한 파일이고 `store.prepare`가 켤 때마다 다시 실행하므로 이 파일에 둠. `app.sql`(앱 역할)과 `exchange.sql`은 바꾸지 않음. 마이그레이션 번호는 새로 만들지 않음(표 구조 변경 없음).
+- `tests/check_postgres_remove_employee.py`(새 파일): 아래 시험.
+- `db/directory/sync_training.py` 삭제(파일만 지움, 스테이징 안 함). `git grep`(origin/develop과 모든 origin 브랜치)에서 참조는 `database/` 안 문서뿐. 실행할 수 없던 이유: 004가 지운 `wisync.account_roles`를 읽고, 저장소에 없는 `Back_end.app.api.auth`를 불러옴. 같이 쓰이던 `db/training.py`와 `migrations/sqlite/`·`rollback/sqlite_012_down.sql`은 이번 결정 밖이라 그대로 둠.
+- `README.md`: `sync_training` 안내·파일 구조·이전 기록 줄, 시험 파일 목록, 권한 규칙에 운영자 DELETE. `docs/EMPLOYEE_DIRECTORY.md` 머리말. `docs/manual/README.md`: 2.2(운영자 권한 파일), 3.3(시험 명령·개수), 4장(`sync_training` 지움), **4.2 잘못 등록한 미가입 사원 지우기(새 절)**, 9.6(check_db는 운영자 권한을 보지 않음), 12장(503·42501·23001·23503 네 줄, `sync_training` 줄을 "모듈 없음"으로).
+- 이 파일의 예전 기록에 있는 `sync_training` 언급은 그때의 기록이라 고치지 않음.
+
+### 방안 요점 (백엔드 담당에게 제안, 다른 팀원 담당, 확인 필요)
+
+- 지금 `back-end/members.py` `remove_person`(develop `df89cb0` 244~260줄)은 `WISYNC_MIGRATION_DATABASE_URL`(스키마 소유자)로 DELETE. 운영은 이 값을 비워 두므로 늘 503. **백엔드가 바뀌기 전까지 운영에서는 여전히 503**(권한만 준비됨).
+- 제안: `with store.directory() as db:`(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`, 직원 고치기와 같은 방법) 안에서 지금과 같은 SQL을 실행.
+
+  ```sql
+  DELETE FROM wisync.employees e WHERE employee_number=%s AND employment_status='employed'
+    AND NOT EXISTS (SELECT 1 FROM wisync.user_accounts a WHERE a.employee_id = e.employee_id)
+  RETURNING name
+  ```
+
+  `OWNER_URL` 검사와 503, `members()`의 `can_remove`(97줄) 조건을 없앰. 지금의 오류 처리(23001·23503을 `diag.table_name`으로 나눔)는 그대로 맞음(시험에서 `table_name`이 각각 `user_accounts`, `exchange_identity`). 동시 가입 대비로 `edit_person`처럼 먼저 `SELECT … FOR UPDATE`를 하면 가입과 겹칠 때 FK 오류 대신 0행이 됨(선택).
+- 백엔드 `check_db`: 운영자 역할 권한은 보지 않고, 앱 계정 표 권한(`USES`)도 바뀌지 않음 → 영향 없음(사본 `check_db.py after` 통과). `grants/app.sql`은 바꾸지 않음.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55481, trust, 저장소 밖 `%TEMP%\wisyncrm`, 끝난 뒤 끄고 지움)
+
+- `check_postgres_remove_employee` `모두 통과: 26개`. 핵심 줄: employees를 참조하는 FK는 `exchange_identity_employee_id_fkey ON DELETE a`, `user_accounts_employee_id_fkey ON DELETE r` 두 개. 바꾸기 전(DELETE 한 줄 회수): `InsufficientPrivilege sqlstate=42501 "permission denied for table employees"`, 운영자 DELETE 표 `['account_sessions']`. 바꾼 뒤(두 번 실행): `['account_sessions', 'employees']`. 앱 계정 + `SET LOCAL ROLE wisync_directory_operator`: 미가입 사원 `[{'name': '가짜 사원'}]`, 가입한 사원은 백엔드 조건으로 0행·조건 없이 `RestrictViolation sqlstate=23001 table=user_accounts`, 반입 연결 사원 `ForeignKeyViolation sqlstate=23503 table=exchange_identity`, 퇴사 사원 0행. 역할을 바꾸지 않은 앱 계정과 `wisync_app_runtime`은 `42501`, 운영자 역할의 다른 표 DELETE 아홉 개 모두 `42501`. origin/develop `df89cb0` 백엔드 사본(저장소 `.venv` + 저장소 밖 최소 `psycopg_pool` 대체 모듈): `store.prepare OK wisync_app 12 012_login_id_lock.sql []` 두 번, `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`
+- 운영자 로그인(`IN ROLE wisync_directory_operator`, 상속)으로 매뉴얼 4.2의 DELETE 직접 실행 → `[('가짜 사원',)]`.
+- 기존 시험: `check_postgres_004` 110개, `008` 42개, `009` 49개, `010` 48개, `011` 50개, `012` 52개 모두 통과(고치지 않음).
+- 삭제 뒤: `python -m database.db.directory.cli --help` 정상(명령 아홉 개), `accounts`·`roster`·`exchange`·`postgres`·`training` 불러오기 정상.
+
+### 검토와 반영 (1회)
+
+1. 설계 원칙(표·PK·FK 변경 없음, 권한은 꼭 필요한 한 줄), 회원가입 규칙(가입한 사원은 지울 수 없음, 012 시험 통과), 문서와 SQL·시험 결과 일치(매뉴얼 4.2의 SQL을 운영자 로그인으로 실행), 비밀 정보·실제 사원 정보 없음(가짜 `00123` 등), 001~012 마이그레이션 파일 바뀌지 않음, 저장소 안 캐시 없음 → 고칠 것 없음, 종료.
+
+### 확인 필요
+
+- 백엔드 `remove_person`을 `store.directory()`로 바꾸는 일과 `can_remove` 정리(다른 팀원 담당, 확인 필요). 바뀌기 전까지 운영 503.
+- 소유자 접속 주소를 비워 둔 운영 DB는 스키마 소유자가 `grants/directory_004.sql`을 한 번 실행해야 권한이 생김(백엔드가 바뀌어도 이 실행이 없으면 42501).
+- `db/training.py`, `migrations/sqlite/001~012`, `rollback/sqlite_012_down.sql`(SQLite 관련, 쓰는 곳 없음)의 정리 여부는 정하지 않음.
+
+## 2026-12-28 — 012: 사원 번호·관리자 ID 동시 등록 막기, 옛 010 복구 운영 분기 다시 확인
+
+상태: **DB 브랜치 로컬 커밋**(푸시·PR·병합 안 함). owner 요청(레드팀 봇 handoff, 4차 상위 5건 중 ③ 사번·관리자 ID 교차 동시 등록, ⑤ 운영 옛 010 복구 분기), 리더 판단으로 이 작업 폴더에서 로컬 커밋까지만. 시작 때 `git fetch` → 로컬 `21a1cae`를 origin/DB `72a9b25`(PR #75, develop → DB)로 ff. origin/DB와 origin/develop(`096cb79`)의 `database/` 차이 없음. 미추적 `drafts/`는 건드리지 않음. 출발점: 저장소 밖에 백업해 둔 옛 011 초안(`%LOCALAPPDATA%\shinji-s-backup\login-lock-draft-20261228-154004`, 읽기만 함).
+
+### 변경
+
+- `migrations/postgresql/012_login_id_lock.sql`(새 파일): 옛 011 초안을 012로 다시 씀. 004의 트리거 함수 `user_accounts_guard`(관리자 ID가 있을 때만)·`employees_admin_id_guard`(사원 번호를 넣거나 고칠 때)를 `CREATE OR REPLACE`로 바꿔 검사 전에 `pg_advisory_xact_lock(824178411, hashtext(lower(값)))`을 잡음. 표·칼럼·제약·트리거·권한·오류 문구·SQLSTATE 그대로. 앞에서 두 표를 `SHARE ROW EXCLUSIVE`로 잠그고 이미 겹친 값이 있으면 아무것도 바꾸지 않고 멈춤. 잠금 키는 두 정수 형식이라 마이그레이션 잠금 `824178381`·백엔드 `hashtext('wisync …')`(한 정수)와 겹치지 않고, 백엔드의 두 정수 잠금 `hashtext('wisync quiz')`(= 33131188, PG19에서 계산)와 첫 칸이 다름.
+- `rollback/postgresql_012_down.sql`(새 파일): 012 적용 확인, 013 이상이 남으면 멈춤, 두 함수를 004 본문(= 011 상태, 005~011은 두 함수를 바꾸지 않음) 그대로 되돌리고 기록 삭제.
+- `tests/check_postgres_012.py`(새 파일): 아래 시험. 옛 초안 시험을 012로 옮기고 사원 번호 고치기 두 방향, 문자 섞인 번호, `create_admin`의 앞뒤 공백, 오류의 SQLSTATE·문구, 백엔드 사본 켜기를 더함.
+- `tests/check_postgres_011.py`: 012 때문에 `001~011 열한 줄`에서 실패해(012까지 적용됨) 010 때와 같이 최소 수정. `migrate` 뒤 011 다음 번호를 높은 번호부터 되돌리는 `migrate_to_011`, 백엔드 사본의 기대값을 `11 011_…` 고정에서 "있는 파일 전체(지금 12 `012_login_id_lock.sql`)"로.
+- `docs/manual/README.md`: 012 기준. 머리·1장·2.2.1, 3.1(12줄, "012가 하는 일": 잠금 키·정규화 정책·SQLSTATE), 3.2(표·주의·순서 012 → 011 → …·예상 결과, 되돌리기 전 `PGCLIENTENCODING`), 3.3(시험 명령·개수·내용), 3.6(아래 ⑤), 3.7(다음 번호 013), **3.8(011·012: 011은 PR #74로 develop에 들어감, 012 공지 예, 운영 DB는 `not_ready`로 012 누락을 모름, 확인 SQL, 이미 겹친 값 처리 순서, 코드가 알아야 할 점: 기다림·READ COMMITTED·교착)**, 7.2(겹침과 동시 등록), 10장 1번(대소문자, 기다림), 12장(겹친 값 멈춤, 기다림, 40P01, 012 되돌리기 문구).
+- `README.md`: 001~012, 상태, 파일 목록, 규칙(다음은 013), 되돌리기. `docs/design-draft.md`: 0장 19번, 3.1 가입 차단에 한 줄.
+
+### 012 설계 요점 (백엔드가 알아야 할 점)
+
+- 새 오류 문구·SQLSTATE 없음: `관리자 ID가 사원 번호와 같습니다.` / `사원 번호가 관리자 ID와 같습니다.` 모두 23505(004와 같음). 동시에 들어온 뒤쪽은 앞 트랜잭션이 끝날 때까지 **기다림**(앞이 커밋하면 위 오류, 취소하면 성공).
+- 적용 때만 새 문구: `사원 번호와 같은 관리자 ID가 있어 아무것도 바꾸지 않았습니다: <ID>. …`(P0001, `migrate`·`store.prepare`가 멈춤).
+- 쓰기 트랜잭션은 READ COMMITTED(지금 코드 모두 기본값, `git grep`으로 확인). 여러 사원을 넣는 등록 두 개가 동시에 돌면 드물게 40P01(시험하지 않음, 확인 필요).
+- 012는 표를 바꾸지 않아 `check_db.not_ready`로는 누락을 모름. `check_db.py after`는 `- 012_login_id_lock.sql을 적용하지 않았어요.`로 알려 줌(임시 DB에서 확인).
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55472, trust, 저장소 밖 `%TEMP%\wisync012`, 끝난 뒤 끄고 지움)
+
+- `check_postgres_012` `모두 통과: 52개`. 핵심 줄(012 전): `012 전 결과: 기다림=False, 뒤에 온 쪽 오류=None`, `012 전 로그인 칸 "Admin7"로 찾히는 계정 수: 2`, 그 상태의 `migrate` → `사원 번호와 같은 관리자 ID가 있어 아무것도 바꾸지 않았습니다: admin7. …`(구조·함수·기록 그대로). (012 뒤): `012 뒤 결과: 기다림=True, 뒤에 온 쪽 오류=UniqueViolation sqlstate=23505 "관리자 ID가 사원 번호와 같습니다."`, `012 뒤 로그인 칸 "Admin7"로 찾히는 계정 수: 1`, 관리자 ID 먼저 → `ADMIN8` 거부, 앞이 취소하면 성공, 사원 번호 고치기 양방향 차단, 다른 값·관리자 ID 없는 가입은 기다리지 않음, 가입·앞자리 0·미등록·이미 가입·퇴사자, 012 되돌리기(함수 정의 전문 = 011 DB)·재적용, origin/develop(`096cb79`) 백엔드 사본: `store.prepare OK wisync_app 12 012_login_id_lock.sql []`(두 번), `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`
+- 기존 시험: `check_postgres_004` 110개, `008` 42개, `009` 49개, `010` 48개, `011` 50개(백엔드 사본 포함, `store.prepare OK wisync_app 12 012_login_id_lock.sql []`) 모두 통과. 004·008·009·010은 고치지 않아도 통과.
+- 백엔드 사본은 저장소 `.venv`(psycopg 3.3.10) + 저장소 밖 최소 `psycopg_pool` 대체 모듈로 실행(설치 없음, 작업 폴더의 백엔드는 켜지 않음).
+
+### ⑤ 옛 010 복구(매뉴얼 3.6) 다시 확인 — 지금 코드(011·012 포함)
+
+- `d31f5b7`의 백엔드(`store.prepare`, 소유자 주소 있음)로 옛 010 DB 두 개를 만듦(`010_drop_watches_and_embeddings.sql|518430cd…`). 지금 코드로 켜면 소유자 주소 있음 → `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`, 없음 → `video_watches의 watched_at 칼럼이 없어요. (008)`와 **`wisync_server.video_views의 watched_at에 예전 값이 남아 있어요. (tables.sql)`**.
+- 2번(PowerShell 7, `cmd /c`): `size=4292`, `45,45,32`, `BEGIN` … `DELETE 1`, `COMMIT`.
+- 3-가: 켜기 두 번 `[]`, 기록 `009, 010_drop_step_embeddings, 011, 012`, `check_db.py after` 통과. 3-나: 그냥 켜면 `video_views` 줄로 멈춤 → `check_db.py after` `문제가 4개 있어요.`(010·011·012 미적용 + `video_views`) → `migrate` `처리 완료` → 권한 세 개 → `tables.sql` → `check_db.py after` 통과 → 소유자 주소 없이 켜기 통과, 4번·3.8절 확인 SQL 예상대로, 넣어 둔 가짜 사원·관리자 ID 그대로.
+- 결과: 1~4번 순서는 011·012가 끼어도 맞음. 고친 문구: 3-나의 "켜지기는 하지만"을 "develop `tables.sql`을 실행한 DB는 켜지고, `d31f5b7` 백엔드로 켠 DB는 `video_views` 줄로 멈춤"으로, 3-가·3-나에 011·012, `check_db.py after`의 누락 줄 세 개, 머리말에 `video_views` 줄, 4번에 3.8절 확인 안내, 이번 확인 기록.
+
+### 검토와 반영 (1회)
+
+1. 설계 원칙(표·PK·FK·UQ 변경 없음, 기본 기능만), 회원가입 규칙(사원 번호 가입·미등록·이미 가입·퇴사자·앞자리 0·새 가입은 member·관리자 권한은 가입으로 못 얻음, 012 시험으로 다시 확인), SQL과 문서 일치(잠금 키, 오류 문구, 되돌리기 예상 결과는 psql 실행 원문으로 적음), 매뉴얼 12장의 대기 확인 SQL(`wait_event = 'advisory'`)을 임시 DB에서 실행해 `Lock|advisory` 한 줄 확인, 백엔드 사본 없이 돌린 `check_postgres_012` 개수(47개) 확인, 비밀 정보·실제 사원 정보 검색(가짜 `FakePassw0rd34`뿐), 001~011 마이그레이션 파일 바뀌지 않음, 저장소 안 캐시 없음 → 고칠 것 없음, 종료.
+
+### 확인 필요
+
+- 다른 팀원 담당(백엔드): 012로 새로 잡을 오류는 없음. 가입 경합·단건 등록은 레드팀 워커 담당. 3차 N2(번호 고치기 ↔ 가입)는 012로 풀리지 않음(백엔드 수정 필요, 3차 보고서).
+- 이미 겹친 값이 있을 때 012가 멈추는 정책(옛 초안 그대로). 멈추지 않고 적용만 하는 쪽을 원하면 owner 결정 필요.
+- 팀원·운영 DB에 겹친 값이 있는지는 확인하지 않음(접속 금지 범위).
+- 40P01 교착은 시험하지 않음.
+
+## 2026-12-28 — 011: 장면 주의사항 칸 `video_scenes.caution`
+
+상태: **커밋 전**(작업 폴더, DB 브랜치). develop에 들어가지 않았음. owner 요청(Home 채팅 "주의사항 칸 추가, 이제 시작해 주세요"). 시작 때 로컬 = origin/DB = `6d07ab1`(ff 할 것 없음). 기준 코드: origin/develop `a567e57`(전환하지 않고 `git show`·`git grep`으로 읽음).
+
+### 먼저 한 일: 멈춘 로그인 잠금 초안 치우기 (번호 충돌)
+
+- owner가 멈춘 "사원 번호·관리자 ID 동시 등록 막기" 초안(`011_login_id_lock.sql`, `postgresql_011_down.sql`, `check_postgres_011.py`, 고친 `check_postgres_010.py`)을 저장소 밖 `%LOCALAPPDATA%\shinji-s-backup\login-lock-draft-20261228-154004`에 원래 상대 경로대로 복사하고 `check_postgres_010.diff`를 저장. 네 파일 SHA-256이 원본과 같음을 확인한 뒤 미추적 세 파일을 지우고 `check_postgres_010.py`는 `git restore`. 백업 폴더 `README.txt`: 나중에 012로 다시 씀. `drafts/`는 건드리지 않음.
+
+### 변경
+
+- `migrations/postgresql/011_video_scene_caution.sql`(새 파일): `ALTER TABLE wisync.video_scenes ADD COLUMN caution text NOT NULL DEFAULT ''`. 예전 장면은 빈 글. CHECK 없음(같은 표의 `caption`도 NOT NULL만, 길이는 백엔드 `llm.py:34`·화면 `edit.js:187`이 4000자로 막음, 빈 글 = 주의사항 없음). GRANT 없음: 앱 역할의 `video_scenes` 권한이 표 단위라 새 칼럼도 포함(`grants/app.sql` 변경 없음).
+- `rollback/postgresql_011_down.sql`(새 파일): 칼럼과 011 기록을 지움. 012 이상이 남아 있거나, 표를 잠근 뒤 센 **빈 글이 아닌 주의사항이 하나라도 있으면** 아무것도 지우지 않고 멈춤(007·008·009 되돌리기처럼 데이터 보호. 안전 주의사항은 다시 만들 수 없는 업무 내용).
+- `tests/check_postgres_011.py`(새 파일): 아래 시험.
+- `tests/check_postgres_010.py`: `migrate` 뒤 010 다음 번호를 높은 번호부터 되돌리는 `migrate_to_010`을 더함(백업한 초안의 고침과 같은 내용). 그대로 두면 011까지 적용돼 `010 적용 기록, 001~010 열 줄`에서 실패함(커밋된 판으로 확인).
+- `docs/manual/README.md`: 011 기준. 1장, 2.2.1, 3.1(권한·11줄·"011이 하는 일"), 3.2(되돌리기 표·주의·순서 011 → 010 → 009 → 008), 3.3(시험 실행·개수·내용, 앱 계정 접속 조건, 백엔드 사본 시험), 3.7(새 번호는 012부터), **3.8(새 절: 모두 같은 날 develop 받기 공지, 운영 DB 반영, 확인 SQL)**, 5.1 칼럼 표, 6장 대응표(단계 `caution` → 장면 `caution`, 화면 이름 미정), 9장 표, **9.7(새 절: 칼럼, CHECK 없는 이유, 백엔드가 쓸 SQL, 남은 일)**, 9.6(`NEEDED`에 없음), 12장 오류 세 줄.
+- `README.md`: 001~011, 상태(011 커밋 전), 파일 목록, 트리, 규칙(다음은 012, 초안은 012로), 되돌리기·권한 설명.
+- `docs/design-draft.md`: 0장 18번 결정, `video_scenes` 칼럼 표에 `caution`.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55471, trust, 저장소 밖 `%TEMP%\wisync011_pg`, 끝난 뒤 끄고 지움)
+
+- `check_postgres_011` `모두 통과: 50개`: 001~010 + 가짜 장면 → `postgres.migrate`로 011(예전 장면 `''`, 다른 값 그대로, 구조 = 010 + 칼럼과 그 NOT NULL 제약), NULL 차단, 앱 역할을 나중에 만들고 `grants/app.sql`, 앱 계정 `wisync_app`(LOGIN)으로 직접 접속해 SELECT·INSERT(지금 백엔드 SQL은 빈 글, 새 SQL은 값)·UPDATE·NULL 차단, 되돌리기 머리 검사(012, 주의사항 1개, 010 되돌리기 차단), 비운 뒤 되돌리기 = 010 구조, 재적용, 011 없는 코드의 `migrate` 멈춤, 011 → 008 되돌리기와 다시 적용. origin/develop(`a567e57`) 백엔드 사본(임시 폴더, `git archive` + 이 `database/`, 자료 폴더도 임시)의 `store.prepare`가 010 상태 DB를 011까지 올림: `store.prepare OK wisync_app 11 011_video_scene_caution.sql []`(두 번), `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 백엔드 사본은 `psycopg_pool`이 있는 기존 파이썬(저장소 밖)으로 실행(설치 없음).
+- 기존 시험: `check_postgres_004` 110개, `check_postgres_008` 42개, `check_postgres_009` 49개, `check_postgres_010` 48개 모두 통과.
+- PostgreSQL 18부터 NOT NULL도 `pg_constraint`에 이름 있는 제약(`video_scenes_caution_not_null`)으로 남아 구조 비교에 넣음.
+
+### 검토와 반영 (3회)
+
+1. 매뉴얼 3.3의 백엔드 사본 없이 돌린 개수(44 → 실제 45), 1장 "더했습니다" → "더합니다(develop 전)", 2.2.1 `001~011`, 3.3의 009 시험 설명(되돌리는 번호 010·011), 3.8의 `check_db` 문구 근거 표기를 고침.
+2. `check_postgres_011.py`의 쓰지 않는 import 하나를 지움.
+3. 다섯 시험 다시 실행(011 50개, 004 110개, 008 42개, 009 49개, 010 48개 통과). 설계 원칙(PK·FK·UQ 표시, TIMESTAMPTZ 무관, 기본 기능만), 문서와 SQL 일치, 가짜 값만 씀, 비밀 정보 없음 확인. 더 고칠 것 없음 → 종료.
+
+### 확인 필요 (다른 팀원 담당)
+
+- 백엔드: 장면 저장(`courses.py:110`)에 `caution`을 넣고 화면에 주는 장면(`body_of`)에 더하기, `check_db.py`의 `NEEDED`에 `('wisync', 'video_scenes', 'caution', '011')` 더하기.
+- 화면: 학습(`live-course.js:69`)·미리보기(`preview.js:19`)에서 장면 주의사항을 보여 줄지와 이름. 지금은 장면 제목·작업 내용만 보여 줌.
+- 예전 장면을 승인 내용의 `caution`으로 다시 채울지(owner: 빈 글로 남아도 됨).
+
+## 2026-12-28 — 매뉴얼 보완: 옛 010 복구의 운영 분기, 행 수 비교 표 8개, 시청 완료 예외, 오프라인 문구
+
+상태: 커밋(DB 브랜치). owner 결정(item 46, "매뉴얼 보완 고치고 커밋하고 푸시해줘"). 4차 검토(N8, N9, N10, K5, K6)를 반영. 시작 때 로컬 `65ff28a` → origin/DB `388f318`로 ff만(파일 차이 없음). 기준 코드: origin/develop `a567e57`(`back-end/`는 `c64a7d8`과 같음).
+
+### 변경 (모두 `docs/manual/README.md`)
+
+- 3.6 "옛 010이 적용된 DB"(N8): 1번 확인 SQL에 `sha256`을 더하고 옛 010(`518430cd…`)과 지금 010(`dfff28a0…`)의 체크섬을 적음. 운영 DB는 1번 전에 서버 멈춤·백업. 3번을 둘로 나눔: 3-가 소유자 접속 주소(`WISYNC_MIGRATION_DATABASE_URL`)가 있는 개발·시험 PC는 서버를 켜면 적용, 3-나 비워 둔 운영 DB는 서버를 켜도 010이 적용되지 않으므로(`store.py` 54~55줄, `check_db.not_ready`는 기록을 보지 않음) `migrate` → 권한 파일 → `tables.sql` → `check_db.py after` → 기동. 4번 확인 SQL과 예상 결과를 새로 둠. 머리말에 소유자 주소가 없을 때 옛 010 DB로 켜면 나오는 문구(`… video_watches의 watched_at 칼럼이 없어요. (008)`)를 더함(임시 DB에서 확인).
+- 11.1의 3번(N9, K5): 행 수를 세는 표를 3개에서 8개로(`employees`, `user_accounts`, `manuals`, `wisync_server.manual_work`, `generations`, `quiz_questions`, `content_results`, `video_watches`). psql 종료 코드와 줄 수(8) 확인을 더함. `video_watches`가 없을 때 008 전 DB와 옛 010 DB를 `schema_migrations`(이름·체크섬)로 구분하게 함. 한계(행 수만 비교, 내용 차이와 8개 밖 표는 못 잡음)를 적음.
+- 11.2의 5번(K5): 같은 8개 표 명령, 종료 코드 확인, 실패하면 빈 파일과 `Compare-Object` null 오류가 난다는 안내.
+- 9.4 "끝까지 봤다고 인정하는 조건"(N10): 이미 끝까지 본 경우(seen과 무관하게 다시 받음, 위치 제한 없음), 영상 길이가 NULL이거나 약 2.1초 이하이면 바로 인정, 관리자 계정은 기록하지 않음을 `courses.py` 줄 번호와 함께 적음. "보기 시작한 곳"을 "보기 시작할 때 저장돼 있던 `seen_seconds`"로 바로잡음.
+- 12장: 서버를 켤 때 `… video_watches의 watched_at 칼럼이 없어요. (008)` 줄을 더함(옛 010 또는 008 전, 3.6·3.7절로 안내).
+- 2.1·2.2(K6): "인터넷에서 받으려다 실패"를 "pip 설정이 없으면"으로 한정. `--only-binary=:all:` 선택(미검증), 백엔드·AI 목록의 `pdfplumber` 범위는 한 번에 넘기면 pip가 교집합을 고름, 자료 폴더 `.env`에 `PIP_NO_INDEX`·`PIP_FIND_LINKS`를 적는 방법(코드 읽기, 미검증). AI 폐쇄망 준비는 "다른 팀원 담당, 확인 필요"로.
+
+### 바꾸지 않은 것
+
+- 마이그레이션·되돌리기·권한·시험 파일, `drafts/`, 011 초안(미커밋, owner가 중지시킨 작업).
+- `back-end/`(`start.py`의 wheelhouse 옵션, installed.txt 검사)는 다른 팀원 담당이라 매뉴얼에만 적음.
+
+### 시험 (임시 PostgreSQL 19, 127.0.0.1:55499, trust, 저장소 밖 임시 폴더, 끝난 뒤 끄고 지움)
+
+- 매뉴얼에서 명령 줄을 그대로 뽑아 포트·폴더만 바꿔 실행. 8개 표 행 수: 백업 `psql 종료 코드: 0`, 줄 수 8, 복원 뒤 `Compare-Object` 출력 없음. `--schema-only` 복원은 16줄 차이로 잡음. `wisync_server` 없는 DB는 rc 1, 빈 파일, `Compare-Object`의 `DifferenceObject … null` 오류.
+- 옛 010 DB(`d31f5b7`의 `migrate`): 행 수 명령 `relation "wisync.video_watches" does not exist`(rc 1), `schema_migrations`에 `010_drop_watches_and_embeddings.sql|518430cd…`. 3.6 1·2번 그대로 → `size=4292`, `DELETE 1`, `COMMIT`. 3-나: 소유자 주소 없이 서버 점검 통과·기록 `009`까지 → `check_db.py after` `- 010_drop_step_embeddings.sql을 적용하지 않았어요.`(rc 1) → `migrate` `처리 완료` → 권한 세 개 `BEGIN`…`COMMIT` → `tables.sql` rc 0 → `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` → 4번 SQL 예상 결과와 같음.
+- 미검증: `--only-binary=:all:` 내려받기, `.env`의 pip 값, `start.py`로 처음 켜는 전체 과정(설치가 필요해 하지 않음).
+
 ## 2026-12-28 — 매뉴얼: 옛 010 복구 명령(UTF-16 문제), 010 병합 상태, 시청 완료 판단 설명
 
 상태: 커밋 전(작업 폴더). owner 요청(Home 채팅) 1·2번. 시작 때 로컬 = origin/DB = `dda6aa5`(따라갈 것 없음). 기준 코드: origin/QA `45a32d8`(origin/develop `c64a7d8`를 포함하고, `back-end/courses.py`는 둘이 같음). 전환하지 않고 `git show`로 읽음.
