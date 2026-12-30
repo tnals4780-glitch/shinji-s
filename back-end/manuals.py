@@ -12,26 +12,15 @@ import courses
 import llm
 import pdf
 import store
-from ai import rag
-from ai.llm.pdf_parts import parts_of
-from ai.llm.pdf_vision import IMAGE_LOCATOR_SUFFIX, IMAGE_REVIEW_ISSUE
 from auth import Key, admin_user
-<<<<<<< HEAD
-from values import flat, unlike_source
-=======
 from values import OPTIONAL, differences, flat, measures, text_of, values
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_IMAGES = 300  # 문서 하나에서 그림으로 읽는 쪽 수. 한 쪽에 11초쯤이라 300쪽이면 55분쯤 걸린다
 router = APIRouter(prefix='/manuals')
 wake = threading.Event()
-<<<<<<< HEAD
-ai_on = threading.Event()  # AI가 켜져 있어 올린 PDF를 정리할 수 있다. 변환하는 쪽(convert_next)이 확인해 적는다
-=======
 ai_off = threading.Event()  # AI가 꺼져 있어 올린 PDF를 정리하지 못하고 기다린다. 변환하는 쪽(convert_next)이 확인해 적는다
 progress = {}  # 변환 중인 매뉴얼 번호 → 화면에 보일 진행 상황
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 LIST = '''SELECT m.manual_id::text AS id, m.title AS process, m.version_label AS version, m.revision_date::text AS revision_date,
                  m.source_filename AS filename, m.status, coalesce(m.error_message, '') AS error,
                  extract(epoch FROM m.created_at)::float8 AS created, w.mode, m.revision, m.outline, w.sections = '[]' AS unread
@@ -65,14 +54,9 @@ def summary(row, waiting):
     row['issues'] = issue_count(outline)
     row['steps'] = len(outline)
     row['ahead'] = waiting.index(row['id']) if row['id'] in waiting else 0
-<<<<<<< HEAD
-    if not row.pop('unread') and row['status'] == 'waiting' and row['mode'] != 'sample' and not ai_on.is_set():
-        row['status'] = 'llm_wait'  # 글자는 읽었고, 단계로 나눌 AI를 기다린다
-=======
     unread = row.pop('unread')
     if row['status'] == 'waiting' and (row['mode'] != 'sample' and ai_off.is_set() if llm.module else not unread):
         row['status'] = 'llm_wait'  # AI가 켜지기를 기다린다. LLM 담당의 기능이 없으면 글자까지 읽어 두고 기다린다
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     row['can_make'] = llm.can_make(row['mode'])
     row['progress'] = progress.get(int(row['id']), '')
     row['auto_delete'] = False  # 관리자가 지울 때까지 남긴다
@@ -80,14 +64,9 @@ def summary(row, waiting):
 
 
 def waiting_ids():
-<<<<<<< HEAD
-    """차례를 기다리는 작업. AI가 켜지기를 기다리는 것은 세지 않는다."""
-    left = '' if ai_on.is_set() else "AND (m.status = 'converting' OR w.sections = '[]' OR w.mode = 'sample')"
-=======
     """차례를 기다리는 작업. AI를 기다리는 것은 세지 않는다."""
     left = "AND (m.status = 'converting' OR w.sections = '[]' OR w.mode = 'sample')" if not llm.module \
         else "AND (m.status = 'converting' OR w.mode = 'sample')" if ai_off.is_set() else ''
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     return [row['id'] for row in store.many(f'''
         SELECT m.manual_id::text AS id FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
         WHERE w.deleted_at IS NULL AND m.status IN ('converting', 'waiting') {left} ORDER BY m.manual_id''')]
@@ -100,66 +79,20 @@ def get_manual(key):
     return row
 
 
-<<<<<<< HEAD
-def source_parts(step, places):
-    """원문 근거를 분석할 때와 같은 규칙으로 나눈 제목·내용·주의사항. places는 {원문 위치: 원문}."""
-    section = places.get(step['locator']) or {'locator': step['locator'], 'text': step['quote']}
-    return parts_of(section, step['quote'], step['caution'])
-
-
-def divided(outline, places):
-    """예전에 정리한 단계는 내용에 제목과 주의사항이 섞여 있다. 저장된 글은 두고, 읽을 때 AI 매뉴얼 도우미와 같은 규칙으로 나눈다."""
-    result = []
-    for step in outline:
-        split, source = rag.divided(step, places.get(step['locator'])), flat(step['quote'] + step['caution'])
-        # 원문에 없는 문장은 사람이 내용에 적은 것이라 옮기지 않는다
-        result.append(split if all(flat(line) in source for line in split['caution'].splitlines()) else step)
-    return result
-
-
-def for_screen(outline, sections):
-    """화면에만 쓰는 값을 더한 단계 목록. 저장하지 않는다.
-
-    source_detail은 원문에서 제목과 주의사항을 뺀 내용이고, 확인할 항목이 있는 단계에만 넣는다.
-    shown_title은 고친 내용과 제목의 값이 어긋날 때 교육 화면에 제목 대신 보일 글이다.
-    source_differs는 제목(title)과 주의사항(caution) 가운데 저장된 글이 원문과 다른 것이다. 원문에서 다시 가져올 수 있다.
-    """
-    places = {section['locator']: section for section in sections}
-    result = []
-    for step in divided(outline, places):
-        parts = source_parts(step, places)
-        differs = unlike_source(step, parts)
-        written = flat(step['detail'] + step['caution'])
-        if 'caution' not in differs and any(flat(line) not in written for line in parts.caution.splitlines()):
-            differs.append('caution')  # 원문의 주의사항이 빠졌다
-        extra = {'source_detail': parts.detail} if step['issues'] else {}
-        if (shown := rag.shown_title(step)) != step['title']:
-            extra['shown_title'] = shown
-        if differs:
-            extra['source_differs'] = differs
-        result.append({**step, **extra})
-    return result
-=======
 def read_from_image(step, sections):
     """저장된 원문 근거가 그림에서만 읽은 글인지. 같은 쪽의 글자로 읽은 글에도 있으면 글자로 읽은 단계로 본다."""
     page = step['locator'].removesuffix(llm.IMAGE_SUFFIX)
     return page != step['locator'] and not any(
         flat(step['quote']) in flat(section['text']) for section in sections
         if section['locator'].startswith(page) and not section['locator'].endswith(llm.IMAGE_SUFFIX))
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
 
 def detail(key):
     row = get_manual(key)
     sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
-<<<<<<< HEAD
-    outline = for_screen(row['outline'], sections)
-    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [], 'outline': outline,
-=======
     outline, source = llm.divided(row['outline'], sections), llm.source_of(sections)
     return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [],
             'outline': [{**step, 'id': number, 'together': together(step, source), 'from_image': read_from_image(step, sections)} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
             'analysis_available': row['status'] == 'approved'}
 
 
@@ -305,32 +238,6 @@ def read_source(row):
     return (store.FILES / row['source_path']).read_bytes()
 
 
-<<<<<<< HEAD
-def read_text(key, source, images=False):
-    """쪽마다 글자를 읽어 둔다. 내용 확인에서 원문과 대조할 때도 쓴다. 그림 속 글자는 AI가 켜져 있을 때(images) 읽는다."""
-    sections, blank, failed, count = [], [], [], 0
-    for page in pdf.read_pages(source):
-        count += 1
-        found = pdf.sections(page)
-        if images and page['artwork']:
-            try:
-                seen = llm.read_image(source, page['page'], '\n'.join(section['text'] for section in found if section['text']))
-            except llm.AiOff:
-                raise
-            except llm.LlmError as err:
-                failed.append((page['page'], err))
-            else:
-                found += [seen] if seen and seen['text'] else []
-        if not any(section['text'] for section in found) and (images or not page['artwork']):
-            blank.append(page['page'])
-        sections += found
-    if len(blank) == count:
-        raise failed[0][1] if failed else pdf.UnreadablePdf('PDF에서 읽을 수 있는 글자를 찾지 못했어요. 파일이 바르게 열리는지 확인해 주세요.')
-    notes = [f'글자를 읽지 못한 쪽: {page_names(blank)}. 빠진 작업이 있는지 원문에서 확인해 주세요.'] if blank else []
-    if failed:
-        notes.append(f'그림 속 글자를 읽지 못한 쪽: {page_names([number for number, _ in failed])}. 원문에서 확인해 주세요.')
-    sections, note = store.clean(sections), ' '.join(notes)
-=======
 UNREAD = '그림에서 글자를 읽지 못한 쪽'
 MARK = re.compile(r'\[(?:판독불가|병합)\]')  # ai/ai/prompts/pdf_image_text.md가 읽지 못한 칸과 이어진 칸에 적게 하는 표시
 
@@ -431,7 +338,6 @@ def read_text(key, source, images=False):
     if pictures := [page['page'] for page in pages if page['picture'] >= pdf.PICTURE and not page['scan'] and page['page'] not in blank]:
         notes.append(f'그림이 있는 쪽: {page_ranges(pictures, 10)}. 글자가 있는 쪽이라 그림 속 글자는 읽지 않았어요. 그림에만 있는 값이 있는지 원문에서 확인해 주세요.')
     note = '\n'.join(notes)
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     with store.tx() as db:
         db.execute('UPDATE wisync_server.manual_work SET sections=%s WHERE manual_id=%s', (store.as_json(sections), key))
         db.execute('UPDATE wisync.manuals SET error_message=%s WHERE manual_id=%s', (note, key))
@@ -450,16 +356,6 @@ def check_outline(outline, sections):
     """단계마다 원문 근거가 그 위치의 글에 그대로 있어야 한다. 내용 확인에서 원문과 대조하기 때문이다."""
     texts = {section['locator']: flat(section['text']) for section in sections}
     for number, step in enumerate(outline, 1):
-<<<<<<< HEAD
-        # 주의사항만 있는 단계는 내용이 비어 있다
-        if not step['title'].strip() or not step['quote'].strip() or not (step['detail'].strip() or step['caution'].strip()):
-            raise llm.broken(f'{number}단계의 title, quote 또는 detail이 비어 있어요.', number)
-        if flat(step['quote']) not in texts.get(step['locator'], ''):
-            raise llm.broken(f"{number}단계의 quote가 {step['locator']}의 글에 없어요.", number)
-        step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={})
-        if step['locator'].endswith(IMAGE_LOCATOR_SUFFIX) and IMAGE_REVIEW_ISSUE not in step['issues']:
-            step['issues'].append(IMAGE_REVIEW_ISSUE)
-=======
         if not step['title'].strip() or not step['quote'].strip():
             raise llm.broken(f'{number}단계의 title이나 quote가 비어 있어요.', number)
         if not step['detail'].strip() and not step['caution'].strip():  # 주의사항만 있는 단계도 있다
@@ -469,7 +365,6 @@ def check_outline(outline, sections):
         step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={})
         if llm.vision and step['locator'].endswith(llm.IMAGE_SUFFIX):
             step['issues'] = [issue for issue in step['issues'] if issue != llm.vision.IMAGE_REVIEW_ISSUE] + [image_issue(step)]
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
 
 def convert(key):
@@ -478,23 +373,14 @@ def convert(key):
     if not row:
         return
     source = read_source(row)
-<<<<<<< HEAD
-=======
     with_ai = bool(llm.module) and row['mode'] != 'sample'
     # AI 없이 읽어 둔 글에는 스캔 쪽이 빠져 있어, AI가 연결되면 다시 읽는다
     read = (row['sections'], row['error']) if row['sections'] and not with_ai else read_text(key, source, with_ai)
     if not read:
         return
     sections, note = read
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     if row['mode'] == 'sample':
-        sections, note = (row['sections'], row['error']) if row['sections'] else read_text(key, source)
         result = llm.sample_outline()
-<<<<<<< HEAD
-    elif ai_on.is_set():
-        sections, note = read_text(key, source, images=True)
-        result = llm.outline_of(source, sections, lambda text: None)
-=======
     elif with_ai:
         progress[key] = '작업 단계를 정리하는 중'
         try:
@@ -503,11 +389,9 @@ def convert(key):
                 raise llm.LlmError(str(llm.module.ManualError('model_unavailable')))
         except llm.LlmError as err:  # 읽지 못한 스캔 쪽 때문에 단계가 없을 수 있어 까닭을 함께 알린다
             raise llm.LlmError('\n'.join([str(err), *(line for line in note.split('\n') if line.startswith(UNREAD))])) from err
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     else:
-        if not row['sections']:
-            read_text(key, source)
-        return put_back(key)
+        store.execute("UPDATE wisync.manuals SET status='waiting' WHERE manual_id=%s AND status='converting'", (key,))
+        return
     outline = result['steps']
     check_outline(outline, sections)
     store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
@@ -515,24 +399,13 @@ def convert(key):
                    '\n'.join(filter(None, [note, result['note']])), key))
 
 
-<<<<<<< HEAD
-def put_back(key):
-    store.execute("UPDATE wisync.manuals SET status='waiting' WHERE manual_id=%s AND status='converting'", (key,))
-
-
-=======
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 def next_waiting(ready=''):
     return store.one(f'''SELECT m.manual_id AS id, w.mode FROM wisync.manuals m JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
                          WHERE w.deleted_at IS NULL AND m.status='waiting' {ready} ORDER BY m.manual_id LIMIT 1''')
 
 
 def wait_for_ai():
-<<<<<<< HEAD
-    """AI가 켜졌는지 10초 뒤에 다시 본다. 그사이 새로 올린 것이 있으면 바로 한다."""
-=======
     """AI가 켜졌는지 10초 뒤에 다시 본다. 그사이 새로 올린 것이 있으면 바로 본다."""
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     if wake.wait(10):
         wake.clear()
     return True
@@ -540,19 +413,6 @@ def wait_for_ai():
 
 def convert_next():
     """기다리는 것이 없으면 False."""
-<<<<<<< HEAD
-    row = next_waiting()
-    if not row:
-        return False
-    if row['mode'] != 'sample':
-        if llm.is_on():
-            ai_on.set()
-        else:
-            ai_on.clear()
-            row = next_waiting("AND (w.sections = '[]' OR w.mode = 'sample')")  # 글자 읽기와 예시 자료는 AI 없이도 한다
-            if not row:
-                return bool(llm.module) and wait_for_ai()  # 연결 파일이 없으면 서버를 다시 켜야 한다
-=======
     # LLM이 연결되지 않았으면 글자를 아직 안 읽은 것과 예시 자료만 꺼낸다
     row = next_waiting('' if llm.module else "AND (w.sections = '[]' OR w.mode = 'sample')")
     if not row:
@@ -565,17 +425,12 @@ def convert_next():
             row = next_waiting("AND w.mode = 'sample'")  # 예시 자료는 AI 없이도 한다
             if not row:
                 return wait_for_ai()
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     key = row['id']
     store.execute("UPDATE wisync.manuals SET status='converting' WHERE manual_id=%s", (key,))
     try:
         convert(key)
     except psycopg.OperationalError:
         raise
-    except llm.AiOff:  # 정리하는 중에 AI가 꺼졌다
-        ai_on.clear()
-        put_back(key)
-        return wait_for_ai()
     except Exception as err:
         known = isinstance(err, (pdf.UnreadablePdf, llm.LlmError))
         if not known:

@@ -743,20 +743,12 @@ class ScreenTest(FormCase):
         result = self.screen(document)
         self.assertEqual([item["type"] for item in result["items"]], ["값이 없음", "뜻이 애매함", "뜻이 애매함"])
         self.check_screen(document, result)
-<<<<<<< HEAD
-        # 제목과 주의사항은 보여 주기만 하고 입력 칸이 없다.
-        for html in result["edit"]:
-            self.assertNotRegex(html, r'name="(?:title|caution)"')
-        self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</p>", result["review"][0])
-        self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</p>", result["edit"][0])
-=======
         # 제목과 주의사항은 보여 주기만 하고 고칠 수 없다.
         for html in result["edit"]:
             self.assertRegex(html, r'name="title"[^>]* readonly>')
             self.assertRegex(html, r'name="caution"[^>]* readonly>')
         self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</dd>", result["review"][0])
         self.assertIn("주의: 장갑 &amp; 보안경을 쓴다.</textarea>", result["edit"][0])
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     def test_step_with_only_a_caution_can_be_confirmed(self):
         saved = self.read(self.analyze(pages=[["주의: 젖은 손으로 만지지 않는다.", "1. 덮개를 연다."]]))

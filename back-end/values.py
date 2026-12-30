@@ -95,8 +95,6 @@ def values(text):
     return found
 
 
-<<<<<<< HEAD
-=======
 # 그림에서 읽은 글에만 쓴다. UNIT에 없는 단위도 수치로 보려는 것이고, 원문과 값을 견주는 규칙(values, differences)은 이것을 쓰지 않는다
 SIZE = (r'[pnμmcdhkMG]?(?:Pa|Hz|Wh|VA|Ah|lx|lm|cd|bar|cal|Ω|N|g|L|l|V|W|A)|[pnμmckMG][JFT]|d[Bb][Am]?|mol|mmHg|mmAq|mmH2O|[Tt]orr|inch|[°˚]\s*\u030a?\s*[CF]|\u030a\s*[CF]|‰|″|′′'
         r'|도(?![면구금장색])|옴|와트|암페어|데시벨|럭스|뉴턴|헤르츠|파스칼|리터|그램|미터|밀리|센티|퍼센트|마력')
@@ -148,7 +146,6 @@ def measures(step):
     return list(dict.fromkeys(found + more + extra(text)))
 
 
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 def text_of(step, skip=()):
     return '\n'.join(step[name] for name in FIELDS if name not in skip)
 
@@ -235,30 +232,13 @@ def strange_names(step, source):
 
 
 def unlike_source(step, parts):
-<<<<<<< HEAD
-    """제목(title)과 주의사항(caution) 가운데 원문에서 온 그대로가 아닌 것. 고칠 수 없게 하기 전에 고친 매뉴얼에만 있다."""
-=======
     """제목(title)과 주의사항(caution) 가운데 원문에서 온 그대로가 아닌 것: 관리자가 적었거나 판독을 고쳤다."""
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     quote, title, caution = flat(step['quote']), flat(step['title']), step['caution'].strip()
     same = {'title': title in quote or flat(parts.title).startswith(title),
             'caution': flat(caution) == flat(parts.caution) or all(flat(line) in quote for line in SENTENCE.split(caution))}
     return [name for name in same if not same[name]]
 
 
-<<<<<<< HEAD
-def differences(step, parts):
-    """단계의 내용이 원문 근거와 다른 곳: [(화면에 보일 값, 안내)]. 관리자가 사유를 적고 확정해야 승인된다.
-
-    parts는 원문 근거를 제목·내용·주의사항으로 나눈 것이다(manuals.source_parts). 표의 내용은 "머리글: 값"으로 적고 제목은 위쪽 행에서
-    올 수도 있어, 원문 근거의 글만으로는 고친 것인지 알 수 없다. 제목과 주의사항은 원문에서 온 그대로면 견주지 않는다.
-    """
-    quote, caution = step['quote'], step['caution'].strip()
-    origin = f'{quote}\n{parts.detail}'
-    unlike = unlike_source(step, parts)
-    own = text_of(step, [name for name in ('title', 'caution') if name not in unlike])
-    text = text_of(step, [] if 'title' in unlike or flat(step['title']) in flat(quote) else ['title'])
-=======
 def differences(step, parts=None):
     """단계의 내용이 원문 근거와 다른 곳: [(화면에 보일 값, 안내)]. 관리자가 사유를 적고 확정해야 승인된다.
 
@@ -277,7 +257,6 @@ def differences(step, parts=None):
         text = text_of(step, [] if 'title' in unlike or title in flat(quote) and title not in flat(parts.detail) else ['title'])
         origin, needed, sources = f'{quote}\n{parts.detail}', parts.detail, [quote, parts.detail]
         other_caution = 'caution' in unlike
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     mine, source = values(own), values(origin)
     wrong = not_in(mine, source)
     wrong = [key for key in wrong if key[1] or not any(number == key[0] and unit for number, unit in wrong)]  # '토크(N·m): 40'의 40과 40 N·m은 한 값이다
@@ -285,35 +264,21 @@ def differences(step, parts=None):
     numbers = {number for number, _ in mine}
     changed = {kind(unit) for _, unit in wrong}  # 같은 단위의 값을 바꿨다고 이미 알렸으면 또 알리지 않는다
     result += [(shown + ONLY_SOURCE, '원문에 있는 값이 정리한 내용에서 빠졌어요.')
-<<<<<<< HEAD
-               for key, shown in values(parts.detail).items() if key[1] not in OPTIONAL and key not in mine and kind(key[1]) not in changed
-               and not (key[1] == '토크' and key[0] in numbers)]
-    result += moved(step, own, [quote, parts.detail], mine.keys() & source.keys())
-=======
                for key, shown in values(needed).items() if key[1] not in OPTIONAL and key not in mine and kind(key[1]) not in changed
                and not (key[1] == '토크' and key[0] in numbers)]
     result += moved(step, own, sources, mine.keys() & source.keys())
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     result += strange_names(step, origin)
     turns = turned(text, origin)
     result += [(f'"{here}"', f'원문에는 "{there}"라고 적혀 있어요. 뜻이 뒤집히지 않았는지 확인해 주세요.') for here, there in turns]
     warned = len(result)
-<<<<<<< HEAD
-    if 'caution' in unlike:
-=======
     if other_caution:
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         result.append((f'주의사항: {caution}', '원문 근거에 그대로 없는 주의사항이에요.'))
     elif not caution:
         result += [(f'주의사항: {line.strip()}{ONLY_SOURCE}', '원문의 주의사항이 정리한 내용에서 빠졌어요.')
                    for line in WARNING.findall(normalize('NFKC', quote)) if flat(line) not in flat(text)]
     if len(result) == warned:  # 주의사항이 다르다고 이미 알렸으면 같은 문장을 또 알리지 않는다
         result += [(f'"{words}"', '원문과 한쪽에만 있는 말이에요. 뜻이 뒤집히지 않았는지 확인해 주세요.')
-<<<<<<< HEAD
-                   for words in reversed_not(text, quote)]
-=======
                    for words in reversed_not(text, origin)]
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     return list(dict.fromkeys(result))
 
 

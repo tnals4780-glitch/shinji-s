@@ -1,9 +1,5 @@
 // CVT_HOME_01 매뉴얼 변환 홈
-<<<<<<< HEAD
-// 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (서버 PC의 AI가 꺼져 있으면 "AI 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
-=======
 // 화면에 보이는 상태는 4가지: 진행 중 · 확인 필요 · 완료 · 실패. (LLM 담당의 기능이 없거나 AI가 꺼져 있으면 "AI 연결 대기"도 나온다) 데이터와 서버의 상태 값은 더 자세하고, SHOWN에서 합쳐 보여 준다.
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 // 관리자만 연다. 올린 매뉴얼과 만든 자료는 관리자가 지울 때까지 남는다. 게시한 작업은 "게시 내리기"로 학습 메뉴에서 뺄 수 있다.
 // 작업마다 "삭제" 버튼 → 확인 창 → 목록과 학습 메뉴에서 뺀다.
 // 서버에 연결하면(LIVE) GET /api/manuals 목록을 보여 주고, 삭제는 DELETE /api/manuals/{id}. 서버는 화면에서만 빼고 학습 기록과 자료는 남긴다.
@@ -263,15 +259,9 @@ Pages['/home'] = {
         }[last.status]
         const st = course || MANUAL_STATUS[m.status] || { next: '/review', btn: '열기' }
         return {
-<<<<<<< HEAD
-          id: m.id, name: m.process, open: st.wait || m.status === 'llm_wait' ? '' : st.see || st.next, status: course ? course.status : m.status,
-          info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}${course?.done ? `<br>${course.done}` : ''}`,
-          note: esc(m.status === 'unreadable' ? m.error : m.status === 'llm_wait' && llm?.connected ? 'AI가 꺼져 있어요. 서버 PC에서 AI를 켜면 저절로 이어서 정리해요.' : course?.note || ''),
-=======
           id: m.id, name: m.process, open: st.wait || ['llm_wait', 'unreadable'].includes(m.status) ? '' : st.see || st.next, status: course ? course.status : m.status,
           info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}${course?.done || m.progress ? `<br>${course?.done || esc(m.progress)}` : ''}`,
           note: esc(m.status === 'unreadable' ? m.error : m.status === 'llm_wait' ? 'AI가 켜지면 저절로 이어서 정리해요. 다시 올리지 않아도 돼요.' : course?.note || ''),
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
           side: (live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '')
             + (m.status === 'unreadable' ? `<a class="link" href="#/upload" aria-label="${esc(m.process)} 새 파일로 올리기">새 파일로 올리기</a>` : '')
             + (st.see ? `<a class="link" href="#${st.see}" data-see="${esc(m.id)}" aria-label="${esc(m.process)} 미리보기">미리보기</a>` : ''),

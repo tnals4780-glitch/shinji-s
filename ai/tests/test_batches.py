@@ -217,39 +217,21 @@ class RecoveryCallTest(unittest.TestCase):
 
 
 class StopTest(unittest.TestCase):
-<<<<<<< HEAD
-    def stops(self, sections, fail, code, calls, kind=ValueError):
-=======
     def stops(self, sections, fail, code, calls):
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         model = FakeModel(fail)
         with self.assertRaises(LocalModelError) as caught:
             analyze_sections(sections, model.client)
         self.assertEqual((caught.exception.code, len(model.sent)), (code, calls))
-<<<<<<< HEAD
-        # 서버가 부르는 함수에서는 이유를 적은 ValueError다. AI를 켜면 풀리는 실패는 서버가 기다리도록 ConnectionError다.
-        with mock.patch.object(connect, "client", lambda: FakeModel(fail).client), self.assertRaises(kind) as shown:
-=======
         # 서버가 부르는 함수에서는 지금처럼 이유를 적은 ValueError다.
         with mock.patch.object(connect, "client", lambda: FakeModel(fail).client), self.assertRaises(ValueError) as shown:
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
             connect.make_steps(b"", sections, lambda text: None)
         return str(shown.exception)
 
     def test_useless_failures_stop_at_once(self):
-<<<<<<< HEAD
-        for code, kind, reason in (("connection", ConnectionError, "로컬 AI 서버 연결을 확인하세요."),
-                                   ("http_404", ConnectionError, "로컬 모델 요청 실패 (HTTP 404). 모델과 서버 설정을 확인하세요."),
-                                   ("http_401", ValueError, "모델에 연결하지 못했거나 시간이 초과됐습니다.")):
-            with self.subTest(code=code):
-                text = self.stops(simple(30), lambda rows, count: code if count >= 5 else None, code, 5, kind)
-                self.assertEqual(text, reason)
-=======
         for code in ("connection", "http_404", "http_401"):
             with self.subTest(code=code):
                 text = self.stops(simple(30), lambda rows, count: code if count >= 5 else None, code, 5)
                 self.assertEqual(text, "모델에 연결하지 못했거나 시간이 초과됐습니다.")
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     def test_three_silent_batches_stop(self):
         for code in ("timeout", "http_503"):
