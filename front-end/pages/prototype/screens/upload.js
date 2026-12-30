@@ -15,7 +15,7 @@ Pages['/upload'] = {
           <label class="drop" id="drop">
             <input type="file" id="file" accept="application/pdf" class="hidden-file" aria-label="PDF 고르기" />
             <span id="dropText">PDF를 끌어 놓거나 눌러서 고르세요<br />
-              <span class="muted small">텍스트형 PDF · 50MB·500쪽 이하</span></span>
+              <span class="muted small">PDF(스캔도 가능) · 50MB·500쪽 이하</span></span>
           </label>
           <div class="card form">
             <label>매뉴얼 이름<input id="name" placeholder="예: 판넬 조립 작업지침서" /></label>
@@ -187,7 +187,7 @@ ${`
           return go('/home')
         }
         openJob(m)
-        if (m.status === 'unreadable') throw Object.assign(new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.'), { kept: true })
+        if (m.status === 'unreadable') throw Object.assign(new Error(m.error || '파일을 읽지 못했어요. PDF가 열리는지, 글자가 또렷한지 확인해 주세요.'), { kept: true })
         setTimeout(() => { if (onPage()) go('/review') }, 300)
       } catch (err) {
         const failed = sending // 보내다가 실패했다

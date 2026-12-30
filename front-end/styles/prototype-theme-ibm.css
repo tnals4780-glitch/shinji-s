@@ -148,8 +148,10 @@ label input:focus, label select:focus, .choice-input:focus, .caption-edit input:
 .choice:hover { background: var(--surface-1); }
 .choice.sel { border: 2px solid var(--primary); background: #edf5ff; }
 .choice-value { font-size: 20px; font-weight: 400; min-width: 0; text-align: left; overflow-wrap: anywhere; }
-.choice { gap: 16px; }
-.choice > .muted { flex: none; }
+/* 고를 글이 길면 설명을 글 아래로 내린다. 원문의 줄바꿈은 살린다 */
+.choice { gap: 4px 16px; flex-wrap: wrap; }
+.choice-value { white-space: pre-line; }
+.choice > .muted { flex: none; max-width: 100%; }
 .missed { padding: 0; }
 .missed summary { padding: 14px 16px; cursor: pointer; }
 .missed ul { max-height: 240px; margin: 0; padding: 0 16px 14px 32px; overflow: auto; }
