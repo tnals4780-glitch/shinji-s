@@ -1,5 +1,35 @@
 # 변경 기록 (database/)
 
+## 2026-12-30 — 10차 검토 반영: 내장 서버 백업·복구(D7), 예상 결과(D8), 001·002 되돌리기(D9), 사원 CSV 미리보기 검사(L2·L3)
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 항목 74). 시작 때 로컬 DB `b9fc0e3` → `git merge --ff-only origin/DB`로 `aacc31d`(PR #118). 근거는 10차 검토 보고와 origin/develop `4a0a0d1`의 `back-end/local_db.py`, `back-end/store.py`, `back-end/main.py`, `front-end/pages/prototype/screens/admin.js`. 마이그레이션·권한 파일·`drafts/`는 그대로.
+
+### 변경
+
+- `db/directory/roster.py` (사원 CSV 미리보기, `import`·`exchange`·백엔드 직원 등록이 함께 씀)
+  - L2: 사원 번호를 소문자로 바꾼 값이 이미 있는 관리자 ID와 같으면 미리보기 오류 `사원 번호가 관리자 ID와 같습니다(대소문자 무시). 다른 번호를 쓰세요.`(`ADMIN_RULE`). 전에는 미리보기를 통과하고 승인에서 23505로 파일 전체가 취소되며 반입 기록도 남지 않았음. 운영자 역할의 기존 `user_accounts.admin_login_id` 칼럼 SELECT로 읽음.
+  - L3: **새로 넣는** 사원 번호에 공백 문자(가운데 공백 등)나 NFKC로 모양이 바뀌는 글자(전각 숫자·영문, 원 숫자)가 있으면 오류 `사원 번호에 가운데 공백이나 전각 숫자·영문 같은 글자가 있습니다. 반각 글자로 고쳐 주세요.`(`NUMBER_RULE`, `odd_number`). 값을 바꾸지 않음. 앞자리 0·영문·`-`·한글은 그대로 받음. 이미 DB에 있는 번호의 줄에는 적용하지 않음. 기준은 코드 주석과 매뉴얼 4.3절.
+- `tests/check_postgres_roster.py` (새 시험, 30개): 운영자 로그인으로 미리보기·승인(`rejected` 기록, 23505 없음), 관리자 ID 한 줄 재현, 고른 번호 글자 그대로 저장, 예전 번호 줄 통과, 앱 계정 + `SET LOCAL ROLE`로 `make_plan`, 기준 함수.
+- `docs/manual/README.md`
+  - 3.2절 끝: 001·002 되돌리기 파일이 없는 이유와 방법(`DROP SCHEMA wisync CASCADE`, 001 파일 머리 안내, 또는 DB 새로 만들기), 시험 결과(D9).
+  - 3.3절: `check_postgres_roster` 실행 줄과 예상 개수(합계 438개).
+  - 4.3절(새): 미리보기 검사 두 개, 받는 것·막는 것, 실제 CLI 출력.
+  - 10장 3번: 관리자 확인 SELECT의 실제 psql 출력(`account_id` 칸 포함)(D8).
+  - 11.1의 6번: `roles.sql` 실제 줄(`WITH INHERIT FALSE GRANTED BY postgres`, `SET TRUE`는 기본값이라 생략)(D8).
+  - 11.2의 3번: 내장 서버에서 `wisync_operator` 줄이 실패한다는 안내.
+  - 11.3절(새): 한 PC 내장 서버의 구성(코드 줄 근거), 가. 자료 폴더 통째 복사(화면 안내와 같음), 나. `pg_dump` 방법(접속 권한은 `wisync_app`에만), 다른 PC로 옮기기(일부 미검증).
+- `README.md`(database): 파일 구조에 새 시험과 4.3절.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55920): database/tests 9개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 438개 통과, 실패 0**. 백엔드 사본(origin/develop `4a0a0d1`) `store.prepare` 두 번 + `check_db.py after` 통과(4개 파일).
+- 내장 서버 절차(11.3): `local_db.py`와 같게 만든 자료 폴더(`scram-sha-256`, 비밀번호 파일, 역할 네 개, 포트 55922)에서 문서 명령 그대로 — 가: `pg_ctl status` 종료 코드 3, `robocopy` 1, 되돌린 폴더로 앱 계정 접속. 나: 행 수 8줄, `pg_dump`·`pg_dumpall` 0, 3번 SQL `CREATE DATABASE`·`REVOKE`·`GRANT`, (11.2의 3번 그대로는 `role "wisync_operator" does not exist`), `pg_restore` 0, 행 수 같음, 넘긴 DB에 앱 계정 접속.
+- D9: 001~012 → 012~003 되돌리기 → `DROP SCHEMA wisync CASCADE`(`drop cascades to 12 other objects`) → `migrate` 적용 기록 12줄.
+
+### 남은 것
+
+- 다른 팀원 담당, 확인 필요: 새 미리보기 문구를 백엔드 `auth.py`의 `WORDING`(화면 말투)에 더할지. 내장 서버 자료 폴더를 다른 PC로 옮길 때 `venv`를 서버가 다시 만드는지. 9차 N7b(백엔드), 서버를 켤 때 적용 기록을 보지 않음, 검토 기록 낱말 `단계 삭제`(owner 결정 대기)는 그대로.
+
 ## 2026-12-30 — 9차 검토 반영(D6): 제목·주의사항 잠금, 검토 기록을 저장 검사에 다시 읽음, 스캔 PDF 글
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner 항목 70). 시작 때 로컬 DB `7fc8421` → `git merge --ff-only origin/DB`로 `13e028e`(PR #115, 내용은 develop `9f640c5`와 같음). 근거는 origin/develop `9f640c5`의 `back-end/reviews.py`, `back-end/manuals.py`와 9차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·마이그레이션·권한·시험 파일과 `drafts/`는 그대로).
