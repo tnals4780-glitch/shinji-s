@@ -198,9 +198,9 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
    **콘텐츠 표 여섯도 앱이 직접 지울 수 없습니다(2026-12-29부터).** `contents`, `content_videos`, `video_scenes`, `content_games`, `quiz_questions`, `quiz_choices`는 SELECT·INSERT·UPDATE만 받고, `app.sql`의 `REVOKE DELETE ON …`이 예전 DELETE를 회수합니다. 백엔드·AI 코드가 이 표들을 직접 지우지 않고(`git grep origin/develop` `f0d9420`), `check_db`도 DELETE를 요구하지 않기 때문입니다. 이 표들을 지우면 학습 결과(`content_results`)와 시청 기록(`video_watches`)도 CASCADE로 함께 사라집니다.
    - **생성 삭제는 그대로 됩니다.** 앱이 `generations` 행을 지우면 그 생성의 콘텐츠·영상·장면·게임·문항·보기·결과·시청 기록이 FK CASCADE로 함께 지워집니다. CASCADE는 표 소유자 권한으로 동작하므로 자식 표의 DELETE 권한이 없어도 됩니다(`check_postgres_app_manuals`로 확인).
-   - **DELETE를 남긴 표**: `generations`(백엔드 `courses.py:171`(origin/develop `010fe42`)이 게시하지 않은 예전 생성을 지우고, `check_db.py:39` `USES`가 DELETE를 요구), `account_sessions`(백엔드 `auth.py:269·281·320·342`와 사원 디렉터리 CLI `accounts.py`가 로그아웃·만료 세션을 지움). 앱 역할이 DELETE할 수 있는 `wisync` 표는 이 둘뿐입니다.
+   - **DELETE를 남긴 표**: `generations`(백엔드 `courses.py:173`(origin/develop `7ba1b0c`)이 게시하지 않은 예전 생성을 지우고, `check_db.py:41` `USES`가 DELETE를 요구), `account_sessions`(백엔드 `auth.py:269·281·320·342`와 사원 디렉터리 CLI `accounts.py`가 로그아웃·만료 세션을 지움). 앱 역할이 DELETE할 수 있는 `wisync` 표는 이 둘뿐입니다.
    - **앞으로 주의**: 백엔드가 장면·문항 등을 "지우고 다시 넣는" 방식으로 바뀌면 42501로 실패합니다. 그때는 그 표의 DELETE를 `app.sql`에 다시 넣어야 합니다(다른 팀원 담당 코드와 함께 확인).
-   - **`contents`·`content_videos`의 UPDATE는 남겨야 합니다.** 백엔드는 이 두 표의 값을 고치지 않지만, 예전 자료를 치우는 `clean_old`(`back-end/courses.py:158-171`, origin/develop `010fe42`, 다른 팀원 담당)가 지우기 전에 `SELECT … FROM wisync.contents … FOR UPDATE`와 `SELECT … FROM wisync.content_videos … FOR UPDATE`(165~167줄)로 잠급니다. 같은 때 저장 중인 시청 기록·퀴즈 결과가 함께 지워지지 않게 하려는 잠금이고, PostgreSQL에서 `FOR UPDATE`는 그 표의 UPDATE 권한이 있어야 합니다. 그런데 켤 때 점검(`check_db.py`의 `USES`, 9.6절)은 이 두 표를 보지 않으므로, UPDATE를 빼도 점검은 통과하고 `clean_old`만 `42501 permission denied for table contents`로 실패합니다(2026-12-29 임시 PostgreSQL 19에서 확인). 앞으로 앱 권한을 줄일 때 이 두 표의 UPDATE는 빼지 마세요. `check_db`에 이 확인을 더할지는 다른 팀원 담당, 확인 필요입니다.
+   - **`contents`·`content_videos`의 UPDATE는 남겨야 합니다.** 백엔드는 이 두 표의 값을 고치지 않지만, 예전 자료를 치우는 `clean_old`(`back-end/courses.py:160-175`, origin/develop `7ba1b0c`, 다른 팀원 담당)가 지우기 전에 `SELECT … FROM wisync.contents … FOR UPDATE`와 `SELECT … FROM wisync.content_videos … FOR UPDATE`(167~169줄)로 잠급니다. 같은 때 저장 중인 시청 기록·퀴즈 결과가 함께 지워지지 않게 하려는 잠금이고, PostgreSQL에서 `FOR UPDATE`는 그 표의 UPDATE 권한이 있어야 합니다. 2026-12-29 PR #89(`4f65561`)부터 켤 때 점검(`check_db.py:42-44`의 `USES`, 9.6절)이 이 두 표의 SELECT·INSERT·UPDATE를 확인합니다. 그래서 UPDATE를 빼면 `- wisync.contents 표를 쓸 권한이 없어요. (UPDATE)`(또는 `content_videos`)로 알리고 서버가 켜지지 않습니다(2026-12-29 임시 PostgreSQL 19, `7ba1b0c` 사본 `check_db.py after` 결과 코드 1 확인). 그 전 코드(`010fe42`)는 이 두 표를 보지 않아, UPDATE를 빼도 점검은 통과하고 `clean_old`만 `42501 permission denied for table contents`로 실패했습니다. 앞으로 앱 권한을 줄일 때 이 두 표의 UPDATE는 빼지 마세요.
    - **`wisync_server` 표도 앱이 지울 수 없습니다.** 백엔드 `back-end/tables.sql:103-107`(origin/develop `010fe42`, PR #83 `47aaa28`, 다른 팀원 담당)이 `manual_work`, `generation_work`, `step_embeddings`에 앱 역할 SELECT·INSERT·UPDATE만 주고 `REVOKE DELETE ON ALL TABLES IN SCHEMA wisync_server FROM wisync_app_runtime;`으로 예전 DELETE를 회수합니다. 이 표들의 행은 매뉴얼·생성을 지울 때 FK CASCADE로 함께 지워집니다. 예전 DELETE를 받은 DB도 `tables.sql`을 다시 실행하면(백엔드를 켤 때 포함) 회수됩니다(2026-12-29 임시 DB에서 DELETE 권한 3개 → 0개 확인).
 
    마이그레이션을 적용한 뒤 앱 역할을 만들었다면 `grants/app.sql`을 다시 실행하면 됩니다(2026-12-24부터. 그 전에는 007 권한을 SQL로 따로 줘야 했음). 아직 적용하지 않은 번호의 표는 건너뛰므로 004 이후 어느 DB에서 실행해도 됩니다.
@@ -576,7 +576,7 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 
 - 011이나 012를 적용한 DB를 그 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인, 3.6절의 010과 같은 일).
 - 백엔드의 내장 DB(`%USERPROFILE%\WI-Sync`)는 한 PC의 모든 작업 폴더가 같이 쓰므로, 한 사람이 새 번호가 든 코드로 한 번 켜면 그 PC의 그 번호가 없는 다른 브랜치·작업 폴더는 모두 켜지지 않습니다.
-- 그래서 새 번호는 develop에 넣고 **모든 팀원이 같은 날 develop을 받습니다.** 011은 2026-12-28 PR #74(`096cb79`)로 develop에 들어갔습니다. 012는 2026-12-29 PR #78(`f0d9420`)로 develop에 들어갔습니다. QA 브랜치(`cbd3d2d`)에는 011·012가 아직 없으므로, develop으로 011·012를 적용한 DB를 QA 코드로 켜면 위 오류로 멈춥니다(develop → QA 병합 시점은 담당자 결정).
+- 그래서 새 번호는 develop에 넣고 **모든 팀원이 같은 날 develop을 받습니다.** 011은 2026-12-28 PR #74(`096cb79`)로 develop에 들어갔습니다. 012는 2026-12-29 PR #78(`f0d9420`)로 develop에 들어갔습니다. QA 브랜치에도 2026-12-29 develop 병합(`a2216d3`)으로 011·012가 들어갔습니다(`git ls-tree origin/QA -- database/migrations/postgresql`로 확인. 그 전 QA `cbd3d2d`에는 없어서, develop으로 011·012를 적용한 DB를 그 QA 코드로 켜면 위 오류로 멈췄음). 다음에 새 번호가 생기면 QA에 develop이 병합되기 전까지 같은 일이 생기므로, develop → QA 병합 시점은 담당자가 정합니다.
 
 팀원에게 보낼 공지(예, 012가 develop에 들어간 날):
 
@@ -816,6 +816,8 @@ schema_migrations (PK name)
 | 업로드 `upload.js` | 매뉴얼 이름, 판, 개정일, PDF | manuals.title, version_label, revision_date, source_path |
 | 내용 확인 `review.js`, 직접 수정 `edit.js` | `outline` | manuals.outline |
 | 내용 확인, 직접 수정 (저장 요청의 `revision`) | `revision` | manuals.revision |
+| 직접 수정 `edit.js` 단계 지우기 (2026-12-29 PR #94 `380f05c`부터) | 지울 단계, 지우는 이유(필수, 500자까지, `edit.js:172`) → 저장 요청의 `removed: [{id, reason}]` | manuals.outline에서 그 단계가 빠짐(새 칸 없음). 지운 단계의 글 전체와 이유는 review_logs에만 남음(9.2절 "단계 지우기·순서 바꾸기 기록") |
+| 직접 수정 `edit.js` 단계 순서 바꾸기 (같은 때부터) | 저장 요청 `steps`의 차례 | manuals.outline 안의 배열 순서(새 칸 없음). 자리를 옮긴 단계는 review_logs에 한 줄(9.2절) |
 | 미리보기 `preview.js` | course `id`, `status`, `revision` | generations.generation_id, status, manual_revision (아래 상태 대응 참고) |
 | 미리보기 | 영상, 재생 시간, 장면 자막 | content_videos.file_path, duration_seconds, video_scenes |
 | 미리보기, 작업자 화면 | 퀴즈 `prompt`, `choices`, 정답, `explanation` | quiz_questions.prompt, quiz_choices.label·is_correct, quiz_questions.explanation |
@@ -827,7 +829,9 @@ schema_migrations (PK name)
 | 작업자 화면 | 퀴즈 `locator` | 같은 단계(`step_label`) 장면의 video_scenes.locator |
 | 게시 `publish.js` | 게시, 게시 내리기 | generations.published_at (매뉴얼당 하나) |
 | 학습 `learn.js` | 게시된 영상·퀴즈 목록(이름, 판) | generations(published_at 있음) + manuals.title, version_label |
+| 학습 `learn.js` 영상 목록의 재생 시간 (2026-12-29 PR #96 `4c84297`부터) | `seconds`(`learn.js:32·67`) | 그 생성의 content_videos.duration_seconds (백엔드 `courses.py:29-30`의 목록 SQL이 읽음. 값이 없으면 화면이 표시하지 않음) |
 | 학습 결과 `results.js` | 이름, 사원 번호, 매뉴얼, 첫 점수, 최고 점수, 푼 횟수, 일시 | employees.name, employee_number, manuals.title·version_label, content_results(score, total, created_at) |
+| 학습 결과 `results.js` "아직 안 끝낸 직원" 보기 (2026-12-29 PR #94 `380f05c`부터, `GET /api/results/learners`, 관리자만) | 직원 `people`(사원 번호, 이름, 부서, 상태 `on`·`off`·`none`·`left`), 게시한 자료 `courses`(id, 이름, 판), 영상을 연 기록 `watches`(사원 번호, 자료, 끝까지 봤는지 `done`) | people: employees(employee_number, name, employment_status) + departments.name + user_accounts.status — 사원 정보라 **명단 담당 역할**(`store.directory()`, SET LOCAL ROLE wisync_directory_operator)로 읽음(`courses.py:551-556`). 상태는 퇴사(`terminated`)면 `left`, 계정 없음 `none`, 계정 `active`면 `on`, 그 밖 `off`. courses: generations(published_at 있음) + manuals. watches: video_watches(watched_at 있으면 done) + contents + user_accounts + employees(앱 역할). 2026-12-29 PR #101(`533b24c`)부터 **지운 매뉴얼(`wisync_server.manual_work.deleted_at` 있음)의 시청 기록은 watches에서 빠집니다**(`courses.py:563`, origin/develop `206cbf9`). 매뉴얼 지우기는 `deleted_at`만 적는 것이라 DB의 시청·퀴즈 기록은 지워지지 않고 그대로 있습니다. courses도 지운 매뉴얼을 빼고 줍니다(`courses.py:33`). 저장하는 값은 없음. 화면은 `on`·`none` 직원만 줄을 만들고 퀴즈 결과(content_results)와 합쳐 가입 전·시작 전·영상 보는 중·퀴즈 남음·틀린 문제 남음·완료로 나눔(`results.js:125-160`, 다른 팀원 담당). 2026-12-29 PR #102(`c1dedcf`)부터 화면은 `GET /api/results`에서 **`kind = 'quiz'`인 결과만 합쳐** 완료(모두 맞힘)를 판정하고(게임 점수는 세지 않음, `results.js:210`), 지운 매뉴얼·내린 자료의 결과나 `on`이 아닌 직원의 결과는 표에는 남기되 더 풀 수 없으므로 "아직 안 끝냄"에서 뺍니다(`results.js:143·162·172`). 이 화면 동작은 다른 팀원 담당입니다 |
 | 내용 확인 `review.js` (승인) | 승인한 내용 | approved_outlines (007) |
 | 결과물 검수기록.csv | 일시, 관리자 ID, 동작, 단계, 제목, 항목, 전·후 값, 사유, 원문 위치 | review_logs + user_accounts.admin_login_id (007) |
 | 첫 관리자 만들기 `setup.js` | 관리자 ID, 비밀번호 | user_accounts.admin_login_id (서버 창에 나온 한 번용 주소로만. 백엔드가 스키마 소유자 접속으로 `create-admin`과 같은 함수를 부름) |
@@ -1002,6 +1006,22 @@ VALUES (1, 4, 2, '수정', 2, '가짜 단계', '설명', '옛 값', '새 값'),
 - 검토 기록을 남긴 계정은 지울 수 없습니다. 계정은 이용 정지로 처리합니다.
 - `action`은 정해진 여섯 낱말만 받습니다. 백엔드가 낱말을 바꾸면 새 마이그레이션이 필요합니다.
 
+**단계 지우기·순서 바꾸기 기록 (2026-12-29 PR #94 `380f05c`부터).** 직접 수정 화면(`edit.js`)에서 단계를 지우거나 차례를 바꿔 저장하면, 백엔드(`back-end/reviews.py`, origin/develop `7ba1b0c`, 다른 팀원 담당)가 같은 저장 번호로 아래 줄을 넣습니다. DB 구조는 바뀌지 않았습니다(새 칸·새 낱말 없음, `manuals.outline` UPDATE와 `review_logs` INSERT만, 둘 다 기존 앱 권한).
+
+| 한 일 | `action` | `step` | `item` | `old_value` | `new_value` | `reason` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 단계 지우기 (`reviews.py:78-86`) | `수정` | **지우기 전** 번호 | `단계 지우기` | 지운 단계의 글 전체(`제목: …`, `작업 설명: …`, `원문 근거: …`, `원문 위치: …`처럼 칸 이름과 값을 줄마다) | 빈 글자 | 지우는 이유(필수) |
+| 순서 바꾸기 (`reviews.py:126-127`) | `수정` | **저장 뒤** 번호 | `단계 순서` | 예: `3단계`(옮기기 전 번호) | 예: `1단계`(옮긴 뒤 번호) | 빈 글자 |
+
+읽는 법:
+1. **단계 삭제는 `action`이 `수정`으로 기록됩니다.** 007의 CHECK(`단계 추가`, `수정`, `확인`, `보류`, `원문과 다른 값 확정`, `승인`)에 `단계 삭제`가 없어, 백엔드가 `수정`으로 적고 `item`으로 구분합니다(`reviews.py:84` 주석). 지우기만 찾으려면 `action = '수정' AND item = '단계 지우기'`로 고릅니다. `단계 삭제`를 바로 넣으면 SQLSTATE 23514 `review_logs_action_check`로 막힙니다(2026-12-29 임시 PostgreSQL 19에서 확인).
+2. **같은 저장 번호 안에서 지운 줄의 `step`은 옛 번호, 다른 줄의 `step`은 새 번호입니다.** 예: 4단계 중 2단계를 지우고 3단계를 맨 앞으로 옮기면, `('수정', 2, '나', '단계 지우기')`의 2는 지우기 전 번호이고, `('수정', 1, '다', '단계 순서', '3단계', '1단계')`의 1은 저장 뒤 번호입니다(같은 revision). 검수기록.csv의 "단계" 칸도 같으므로, 지운 줄의 번호를 저장 뒤 단계와 맞춰 보지 마세요. 지운 단계의 원래 내용은 그 줄의 `old_value`에 있습니다.
+3. 앞 단계를 지우거나 새로 넣어 번호만 밀린 단계는 `단계 순서` 줄을 남기지 않고, 실제로 다른 단계와 앞뒤가 바뀐 단계만 남깁니다(`reviews.py:63-67`의 `moved`).
+4. 저장 요청에서 빠졌는데 지운다고 하지 않은 단계가 있으면 저장하지 않습니다(409 `…단계를 찾지 못했어요.`, `reviews.py:59`). 모든 단계를 지우거나(400) 이유 없이 지우면(400) 저장하지 않습니다(origin/develop `206cbf9` 기준 `reviews.py:90·82`). 2026-12-29 PR #101(`533b24c`)부터는 **지운다고 보낸 단계 번호를 같은 요청의 저장할 단계에 다시 쓰면** 400 `지운 단계가 저장할 내용에 그대로 있어요. 화면을 새로 고친 뒤 다시 해 주세요.`로 저장하지 않습니다(`reviews.py:87-88`. 전에는 그 단계가 새 단계로 저장되며 확인할 항목이 빠졌음). 아무 기록도 남지 않습니다. 같은 글을 번호 없이 새 단계로 다시 넣는 경우는 막지 않으며, 이때는 `단계 지우기`와 `단계 추가` 두 줄이 남습니다(이것을 막을지는 다른 팀원 담당, 확인 필요). 표의 줄 번호는 `7ba1b0c` 기준이며, `206cbf9`에서는 단계 지우기 `reviews.py:78-86`, 순서 바꾸기 `reviews.py:128-129`입니다.
+5. 지운 단계의 글은 `review_logs`에만 남고 `manuals.outline`에서는 사라집니다. 그 전에 승인한 적이 있으면 승인 내용(`approved_outlines`)의 예전 저장 번호 행에는 지우기 전 내용이 그대로 있습니다(쌓기만 하는 표).
+
+2026-12-29 임시 PostgreSQL 19(origin/develop `7ba1b0c` 사본, 앱 계정, 가짜 단계)에서 `reviews.py`의 함수와 SQL 원문으로 확인: 지우기(2)+순서 [3,1,4] 저장 → `UPDATE 1`, 기록 `('수정', 2, '나', '단계 지우기', 43자, '', '중복 단계')`, `('수정', 1, '다', '단계 순서', '3단계', '1단계', '')`, 단계 수 3. 화면 동작과 앞으로의 낱말 변경(`단계 삭제`를 새 마이그레이션으로 더할지)은 다른 팀원 담당, 확인 필요입니다.
+
 ### 9.3 백엔드의 `wisync_server` 표 (2026-12-28 PR #60 `9ccbbaa` 기준)
 
 백엔드(`back-end/tables.sql`, 다른 팀원 담당)는 켤 때 `wisync_server` 스키마를 만들고, wisync에 자리가 없는 값만 둡니다. 예전에 `wisync_server`에 두던 값은 PR #41(`854a71f`)부터 007의 자리로 옮겨 직접 씁니다.
@@ -1049,7 +1069,7 @@ VALUES (1, 4, 2, '수정', 2, '가짜 단계', '설명', '옛 값', '새 값'),
 - 계정은 '참조'이고 RESTRICT입니다. 계정은 지우지 않고 정지하는 규칙(5장)과 점수(`content_results`)와 같습니다. 백엔드의 예전 표(`video_views`)는 CASCADE였습니다.
 - 위치 칸을 둘로 나눴습니다. 되감아 다시 보면 이어 볼 위치는 앞으로 가지만, 이미 본 곳까지는 계속 건너뛸 수 있어야 하기 때문입니다(`pkg.js`의 `seen`).
 - 위치가 영상 길이(`content_videos.duration_seconds`)보다 큰지는 다른 테이블 값이라 DB가 검사하지 않습니다. 백엔드가 넣을 때 영상 길이와 실제로 볼 수 있었던 곳까지로 줄입니다(`courses.py`의 `position`).
-- 매뉴얼의 생성을 새로 만들 때 백엔드가 지우는 예전 생성(`courses.py:123-136`의 `clean_old`: 게시되지 않았고, 밀린 자료도 아니고, 점수가 없는 생성)의 시청 기록은 영상과 함께 지워집니다(CASCADE, 임시 DB에서 확인). 점수는 지켜집니다. 이 동작이 맞는지는 다른 팀원 담당, 확인 필요.
+- 매뉴얼의 생성을 새로 만들 때 백엔드가 지우는 예전 생성(`courses.py:160-175`(origin/develop `7ba1b0c`)의 `clean_old`: 게시되지 않았고, 밀린 자료도 아니고, 점수가 없는 생성)의 시청 기록은 영상과 함께 지워집니다(CASCADE, 임시 DB에서 확인). 점수는 지켜집니다. 이 동작이 맞는지는 다른 팀원 담당, 확인 필요.
 
 백엔드가 쓰는 SQL(`origin/develop` `9ccbbaa`의 `back-end/courses.py`, 앱 역할. 요약):
 
@@ -1109,13 +1129,18 @@ WHERE w.account_id=%s AND w.watched_at IS NOT NULL;
 
 ### 9.6 백엔드의 켤 때 점검(`check_db`)이 보는 범위
 
-백엔드 `back-end/check_db.py`(다른 팀원 담당, origin/develop `f0d9420` 20~34줄 `NEEDED`, 37~48줄 `USES`, 50~52줄 `OLD`, 64~85줄 `not_ready`, 155줄부터 `main`에서 확인. 2026-12-28 PR #72(`dbac949`)에서 권한 보는 방법이 바뀜)는 값을 바꾸지 않고 읽기만 합니다. `store.prepare`도 켤 때 같은 `not_ready`를 앱 계정으로 실행합니다.
+백엔드 `back-end/check_db.py`(다른 팀원 담당, origin/develop `7ba1b0c` 20~36줄 `NEEDED`, 39~53줄 `USES`, 55줄부터 `OLD`, 69~90줄 `not_ready`, 160줄부터 `main`에서 확인. 2026-12-28 PR #72(`dbac949`)에서 권한 보는 방법이 바뀜)는 값을 바꾸지 않고 읽기만 합니다. `store.prepare`도 켤 때 같은 `not_ready`를 앱 계정으로 실행합니다.
 
-- **보는 것**: `NEEDED`에 적힌 표·칼럼 13개(007의 다섯 자리, `manuals.revision`, `wisync_server`의 `manual_work`·`generation_work`·`step_embeddings`, 008의 `video_watches.watched_at`, 011의 `video_scenes.caution`)가 있는지, `OLD`에 적힌 예전 자리(`video_views` 등)가 남아 있지 않은지, `USES`에 적힌 표 10개의 스키마 USAGE와 권한이 있는지. `after`일 때는 마이그레이션 파일이 모두 적용됐는지도 봅니다.
-- **권한을 보는 방법**: `USES`에 표마다 "표 전체에 필요한 권한"과 "UPDATE로 고치는 칼럼"을 적어 둡니다. 예: `generations`는 SELECT·INSERT·DELETE와 `status`·`finished_at`·`error_message`·`published_at`의 UPDATE, `video_watches`는 SELECT·INSERT와 `position_seconds`·`seen_seconds`·`watched_at`의 UPDATE, `video_scenes`·`content_results`·`approved_outlines`·`review_logs`는 SELECT·INSERT만. 표 권한은 `has_table_privilege`, 칼럼 UPDATE는 `has_column_privilege`로 **칼럼마다** 봅니다. 그래서 고치는 칼럼 하나의 UPDATE만 빠져도 `- wisync.video_watches 표를 쓸 권한이 없어요. (UPDATE position_seconds, UPDATE seen_seconds)`처럼 알리고 서버가 켜지지 않습니다(2026-12-29 임시 PostgreSQL 19에서 두 칼럼 UPDATE를 회수해 확인).
-- **보지 않는 것**: `USES`에 없는 표(`user_accounts`, `employees`, `account_sessions`, `contents`, `content_videos`, 퀴즈 표 등)의 권한, CHECK·FK·인덱스 모양. 그래서 이 점검이 통과해도 다른 표의 권한이 모자라면 그 기능을 쓸 때 오류가 납니다. 권한은 3.1의 4번 권한 파일로 줍니다. 운영자 역할의 권한(4.2절 사원 DELETE 포함)도 보지 않습니다. 권한을 늘리는 바꿈이라 점검 결과에는 영향이 없습니다(2026-12-29 develop `df89cb0` 사본 `check_db.py after` 통과).
-- **매뉴얼·콘텐츠 표 DELETE 회수(2026-12-29)와의 관계**: 콘텐츠 표 여섯(`contents`~`quiz_choices`)은 `USES`에 없고, `generations`만 DELETE를 요구합니다(그래서 남김). `USES`의 `manuals`는 SELECT·INSERT와 `outline`·`status`·`error_message`·`revision`의 UPDATE만 요구하고 DELETE는 요구하지 않습니다(`f0d9420` `check_db.py:38`). 백엔드·AI 코드에도 `wisync.manuals`를 지우는 SQL이 없습니다(`git grep origin/develop`, AI 시험 파일이 스키마 소유자 `wisync_owner`로 지우는 것만 있음). 그래서 `grants/app.sql`에서 DELETE를 회수해도 서버는 켜집니다(임시 PostgreSQL 19에서 `f0d9420` 사본 `store.prepare` 두 번 `[]`, `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 확인). 예전 점검(모든 표에 SELECT·INSERT·UPDATE·DELETE 요구)이었다면 서버가 켜지지 않았을 것입니다.
-- **점검이 놓치는 권한: `contents`·`content_videos`의 UPDATE(2026-12-29 확인)**: 백엔드 `clean_old`(`courses.py:158-171`, origin/develop `010fe42`)는 예전 자료를 지우기 전에 이 두 표를 `FOR UPDATE`로 잠그고(165~167줄), PostgreSQL에서 `FOR UPDATE`는 UPDATE 권한이 필요합니다. 그러나 두 표는 `USES`(`check_db.py:37-48`)에 없습니다. 임시 PostgreSQL 19에서 `REVOKE UPDATE ON wisync.contents FROM wisync_app_runtime` 뒤 `check_db.py after`는 `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`(결과 코드 0)였고, 같은 앱 계정의 `SELECT 1 FROM wisync.contents … FOR UPDATE`는 `ERROR:  permission denied for table contents`였습니다. 지금은 `grants/app.sql`이 UPDATE를 주므로 문제가 생기지 않습니다. 앞으로 앱 권한을 줄일 때 이 두 표의 UPDATE는 남겨야 합니다(3.1의 4번). `USES`에 두 표의 UPDATE 확인을 더할지는 다른 팀원 담당, 확인 필요입니다.
+- **보는 것**: `NEEDED`에 적힌 표·칼럼 15개(007의 다섯 자리, `manuals.revision`, `wisync_server`의 `manual_work`·`generation_work`·`step_embeddings`, 008의 `video_watches`의 `position_seconds`·`seen_seconds`·`watched_at`(앞의 둘은 `4f65561`부터), 011의 `video_scenes.caution`)가 있는지, `OLD`에 적힌 예전 자리(`video_views` 등)가 남아 있지 않은지, `USES`에 적힌 표 12개(`4f65561`부터 `contents`·`content_videos` 포함)의 스키마 USAGE와 권한이 있는지. `after`일 때는 마이그레이션 파일이 모두 적용됐는지도 봅니다.
+- **권한을 보는 방법**: `USES`에 표마다 "표 전체에 필요한 권한"과 "UPDATE로 고치는 칼럼"을 적어 둡니다. 예: `generations`는 SELECT·INSERT·DELETE와 `status`·`finished_at`·`error_message`·`published_at`의 UPDATE, `contents`·`content_videos`는 SELECT·INSERT·UPDATE(표 전체, `clean_old`의 `FOR UPDATE` 잠금용), `video_watches`는 SELECT·INSERT와 `position_seconds`·`seen_seconds`·`watched_at`의 UPDATE, `video_scenes`·`content_results`·`approved_outlines`·`review_logs`는 SELECT·INSERT만. 표 권한은 `has_table_privilege`, 칼럼 UPDATE는 `has_column_privilege`로 **칼럼마다** 봅니다. 그래서 고치는 칼럼 하나의 UPDATE만 빠져도 `- wisync.video_watches 표를 쓸 권한이 없어요. (UPDATE position_seconds, UPDATE seen_seconds)`처럼 알리고 서버가 켜지지 않습니다(2026-12-29 임시 PostgreSQL 19에서 두 칼럼 UPDATE를 회수해 확인).
+- **보지 않는 것**: `USES`에 없는 표(`user_accounts`, `employees`, `departments`, `account_sessions`, `content_games`, 퀴즈 표 등)의 권한, CHECK·FK·인덱스 모양. 그래서 이 점검이 통과해도 다른 표의 권한이 모자라면 그 기능을 쓸 때 오류가 납니다. 권한은 3.1의 4번 권한 파일로 줍니다. 운영자 역할의 권한(4.2절 사원 DELETE 포함)도 보지 않습니다. 권한을 늘리는 바꿈이라 점검 결과에는 영향이 없습니다(2026-12-29 develop `df89cb0` 사본 `check_db.py after` 통과).
+- **매뉴얼·콘텐츠 표 DELETE 회수(2026-12-29)와의 관계**: 콘텐츠 표 여섯(`contents`~`quiz_choices`) 가운데 `contents`·`content_videos`만 `USES`에 있고(`4f65561`부터, SELECT·INSERT·UPDATE), 여섯 모두 DELETE는 요구하지 않습니다. DELETE를 요구하는 것은 `generations`뿐입니다(그래서 남김). `USES`의 `manuals`는 SELECT·INSERT와 `outline`·`status`·`error_message`·`revision`의 UPDATE만 요구하고 DELETE는 요구하지 않습니다(`f0d9420` `check_db.py:38`). 백엔드·AI 코드에도 `wisync.manuals`를 지우는 SQL이 없습니다(`git grep origin/develop`, AI 시험 파일이 스키마 소유자 `wisync_owner`로 지우는 것만 있음). 그래서 `grants/app.sql`에서 DELETE를 회수해도 서버는 켜집니다(임시 PostgreSQL 19에서 `f0d9420` 사본 `store.prepare` 두 번 `[]`, `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 확인). 예전 점검(모든 표에 SELECT·INSERT·UPDATE·DELETE 요구)이었다면 서버가 켜지지 않았을 것입니다.
+- **`contents`·`content_videos`의 UPDATE 점검(2026-12-29 PR #89 `4f65561`부터)**: 백엔드 `clean_old`(`courses.py:160-175`, origin/develop `7ba1b0c`)는 예전 자료를 지우기 전에 이 두 표를 `FOR UPDATE`로 잠그고(167~169줄), PostgreSQL에서 `FOR UPDATE`는 UPDATE 권한이 필요합니다. 이 두 표는 지금 `USES`(`check_db.py:42-44`)에 있어, UPDATE가 빠지면 점검이 알리고 서버가 켜지지 않습니다. 임시 PostgreSQL 19(`7ba1b0c` 사본)에서 확인한 결과:
+  - `REVOKE UPDATE ON wisync.contents FROM wisync_app_runtime` 뒤 `check_db.py after` → 결과 코드 1, `문제가 1개 있어요.` `- wisync.contents 표를 쓸 권한이 없어요. (UPDATE)`
+  - `content_videos`도 같은 방법으로 → `- wisync.content_videos 표를 쓸 권한이 없어요. (UPDATE)`
+  - 되돌린 뒤 → 결과 코드 0, `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`
+
+  그 전 코드(`010fe42`)는 이 두 표를 보지 않아, UPDATE를 빼도 점검은 통과하고 `clean_old`만 `ERROR:  permission denied for table contents`로 실패했습니다(6차 검토). `grants/app.sql`이 UPDATE를 주므로 지금 DB에서는 생기지 않습니다. 앞으로 앱 권한을 줄일 때도 이 두 표의 UPDATE는 남겨야 합니다(3.1의 4번).
 
 ### 9.7 장면 주의사항 (`video_scenes.caution`, 011)
 

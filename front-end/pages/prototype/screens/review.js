@@ -7,7 +7,7 @@
 //   남은 항목을 모두 보류했으면 보류한 단계만 빼고(without_held) 승인해 만들 수 있다.
 //   고른 값이 원문과 다르면 서버가 source_mismatch로 거절한다 → 사유를 적고 "이 값으로 확정"하면 단계의 confirmed에 넣어 다시 저장한다.
 function freshReview() {
-  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', saved: '', bulk: '' }
+  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', typedFor: '', saved: '', bulk: '' }
 }
 let reviewState = freshReview()
 
@@ -176,7 +176,9 @@ function reviewItems() {
         : field === 'title' ? [[step.title, '제목이 맞아요', null, '원문과 비교해 작업 제목이 맞는 것을 확인함']]
         : isImageCheck(issue) ? [[fieldValue(step, field), '위의 모든 칸이 원문 그림과 같아요', null, '원문 그림과 비교해 같은 것을 확인함']]
         : [[fieldValue(step, field), `지금 ${fieldName(field)} 그대로`]]
-      if (field === 'detail' && step.quote !== step.detail && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장으로 바꾸기', (st) => { st.detail = step.quote }])
+      // 앞 번호나 띄어쓰기만 다르면 같은 글이라 고를 것이 없다
+      const bare = (text) => plainText(String(text).replace(/^\s*\d+[.)]\s*/, ''))
+      if (field === 'detail' && bare(step.quote) !== bare(step.detail) && step.quote.length <= 1600) candidates.push([step.quote, '원문 문장으로 바꾸기', (st) => { st.detail = step.quote }])
       list.push({
         type: issueType(issue), title: `${stepIndex + 1}단계 · ${step.title}`, page, locator: step.locator,
         diff: issue, problem: issue, source: step.quote, candidates, stepIndex, issue, field, order, automatic,
@@ -448,7 +450,12 @@ Pages['/review'] = {
     document.querySelectorAll('.choice').forEach((el) => {
       el.onclick = () => {
         s.choice = el.dataset.v; s.mismatch = null
-        if (LIVE && s.choice === 'change') { const step = s.doc.outline[ITEMS[s.index].stepIndex]; s.field = fixField(step, ITEMS[s.index].field); s.typed = fieldValue(step, s.field) }
+        if (LIVE && s.choice === 'change') {
+          const { stepIndex, issue, field: asked } = ITEMS[s.index], step = s.doc.outline[stepIndex]
+          const now = `${s.doc.id}|${s.doc.revision}|${stepIndex}|${issue}`
+          // 같은 항목에서 다시 누르면 적던 글을 그대로 둔다. 글자 단계의 제목과 주의사항은 고칠 수 없어 작업 설명을 연다
+          if (s.typedFor !== now) { const field = fixField(step, asked); Object.assign(s, { typedFor: now, field, typed: fieldValue(step, field) }) }
+        }
         rerender()
         if (LIVE && s.choice === 'change') document.getElementById('typed').focus()
       }

@@ -173,7 +173,7 @@ if (LIVE) {
         <button class="btn danger-line" type="button" id="removeOk" ${reason.trim() ? '' : 'disabled'}>지우기</button>
         <button class="link" type="button" id="removeNo">그만두기</button></div>` : ''}
       <div id="step-note" class="${note ? `notice small ${unsaved ? 'orange' : 'green'}` : ''}" role="status">${esc(note)}</div>
-      ${note && unsaved ? `<div class="step-tools">${undo ? `<button class="btn" type="button" id="undo-remove">지운 단계 되돌리기</button>` : ''}
+      ${(note || undo) && unsaved ? `<div class="step-tools">${undo ? `<button class="btn" type="button" id="undo-remove">지운 단계 되돌리기</button>` : ''}
         <button class="btn primary" type="submit" form="step-editor" id="save-top">저장</button></div>` : ''}`
   }
   // 그림에서 읽은 단계는 원문 쪽 그림을 함께 보여 준다
@@ -392,6 +392,9 @@ if (LIVE) {
         leftover = null
         selected = draft.outline.length ? selected + 1 : 0
         draft.outline.splice(selected, 0, blank())
+        // 지운 단계를 되돌릴 자리도 새 단계만큼 민다. 마지막에 지운 것부터 되돌린다
+        let at = selected
+        for (const one of [...draft.removed].reverse()) one.place >= at ? one.place++ : at++
         removing = false
         reason = note = ''
         mark()

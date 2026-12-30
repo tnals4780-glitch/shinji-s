@@ -12,6 +12,7 @@ Pages['/setup'] = {
             <label>비밀번호<input id="pw" type="password" placeholder="12자 이상, 영문+숫자" autocomplete="new-password" /></label>
             <label>비밀번호 확인<input id="pw2" type="password" placeholder="한 번 더" autocomplete="new-password" /></label>
           </div>
+          ${showPassword()}
           <div class="error" id="error" role="alert"></div>
           <button class="btn primary big" id="submit">관리자 만들기</button>`
     const closed = '<div class="notice orange small">서버를 켠 창에 나온 "첫 관리자 만들기" 주소로 열어 주세요. 관리자를 이미 만들었다면 로그인하면 돼요.</div>'

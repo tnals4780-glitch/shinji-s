@@ -83,7 +83,7 @@ def ready(admin=Depends(admin_user)):
         newer = [other for other in rows if other['process'] == row['process'] and not blocked(other, admin)
                  and (other['dated'], other['created']) > (row['dated'], row['created'])]
         found.append({'id': str(row['id']), 'process': row['process'], 'version': row['version'],
-                      'revision_date': row['revision_date'], 'approved': row['status'] == 'approved',
+                      'revision_date': row['revision_date'], 'created': row['created'].timestamp(), 'approved': row['status'] == 'approved',
                       'blocked': blocked(row, admin),
                       'newer': max(newer, key=lambda one: (one['dated'], one['created']))['version'] if newer else ''})
     return {'problem': problem, 'manuals': found}

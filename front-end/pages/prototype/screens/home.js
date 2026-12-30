@@ -7,7 +7,7 @@
 // 여러 개 삭제: 작업마다 체크박스, 맨 위 "전체 선택"과 "선택 삭제" → 확인 창 → 하나씩 DELETE. 못 지운 작업은 이유와 함께 알려 주고 체크를 남긴다.
 // 대기 중·변환 중이거나 AI를 기다리는 작업이 있으면 5초마다 목록만 다시 불러온다(홈을 떠나면 멈춤).
 let homeTimer = null
-const homeState = { deleted: [], asking: null, done: '', error: '', remade: [], liveAsk: null, busy: false, selected: [], bulkAsk: null, unpubAsk: null }
+const homeState = { deleted: [], asking: null, done: '', error: '', remade: [], liveAsk: null, busy: false, selected: [], bulkAsk: null, unpubAsk: null, retrying: null }
 // 목록 위 도구줄: 전체 선택 · n개 선택 · 선택 삭제
 const bulkBar = () => `
   <div class="bulk-bar" id="bulkBar">
@@ -67,7 +67,7 @@ Pages['/home'] = {
           <a href="#/upload" class="btn primary big">+ 새 매뉴얼 변환</a>
         </div>
         <div id="serverNote"></div>
-        ${homeState.done ? `<div class="notice green small" role="status">${homeState.done}</div>` : ''}
+        ${homeState.done ? `<div class="notice green small" role="status" id="doneNote">${homeState.done}</div>` : ''}
         ${homeState.error ? `<div class="notice red small" role="alert">${esc(homeState.error)}</div>` : ''}
         ${LIVE || jobs.length ? bulkBar() : ''}
         ${LIVE ? '<div id="jobs"><p class="muted">불러오는 중…</p></div>' : jobs.length ? jobList(rows) : `<div class="empty card"><strong>아직 변환한 매뉴얼이 없어요</strong><p class="muted">PDF를 올리면 여기에서 진행 상태를 볼 수 있어요.</p><a href="#/upload" class="btn primary">+ 새 매뉴얼 변환</a></div>`}
@@ -208,12 +208,11 @@ Pages['/home'] = {
     // 목록 위의 안내. 자동 삭제 안내가 먼저이고, 그다음이 AI를 지금 쓸 수 없다는 안내다
     const showNote = () => {
       const note = document.getElementById('serverNote')
-      const html = autoDelete || (llm?.problem ? `<div class="notice orange small" id="llmNote" role="status">${esc(llm.problem)}</div>` : '')
-      if (html || !llm || (llm.connected && llm.content)) { note.innerHTML = html; return }
-      note.innerHTML = `<div class="notice blue small" id="llmNote">${llm.connected
-        ? '<b>영상·퀴즈 만들기는 아직 연결되지 않았어요.</b> 매뉴얼 정리와 내용 확인까지 할 수 있고, 연결되면 이어서 만들 수 있어요.'
+      if (autoDelete || !llm || (!llm.problem && llm.connected && llm.content)) { note.innerHTML = autoDelete; return }
+      note.innerHTML = `<div class="notice ${llm.problem ? 'orange' : 'blue'} small" id="llmNote" ${llm.problem ? 'role="status"' : ''}>${llm.problem ? esc(llm.problem.replace('매뉴얼 변환에서 ', '아래 목록에서 '))
+        : llm.connected ? '<b>영상·퀴즈 만들기는 아직 연결되지 않았어요.</b> 매뉴얼 정리와 내용 확인까지 할 수 있고, 연결되면 이어서 만들 수 있어요.'
         : '<b>AI 연결 대기 중이에요.</b> 올린 PDF는 저장해 두고, AI가 연결되면 이어서 정리해요.'}
-        ${llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
+        ${llm.sample && llm.problem ? '예시 자료는 AI가 없어도 써 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : llm.sample ? '그 전에는 예시 자료로 내용 확인부터 게시, 학습까지 해 볼 수 있어요. <button class="link" id="addSample">예시 자료 넣기</button>' : ''}</div>`
       const add = document.getElementById('addSample')
       if (add) add.onclick = async () => {
         add.disabled = true; homeState.done = ''; homeState.error = ''
@@ -241,6 +240,13 @@ Pages['/home'] = {
       autoDelete = rows.some((m) => m.auto_delete) ? '<div class="notice orange small" role="alert"><b>올린 지 7일이 지나면 자동으로 지우게 되어 있어요.</b> 계속 두려면 서버 담당자에게 WISYNC_AUTO_DELETE를 0으로 바꿔 달라고 해 주세요.</div>' : ''
       showNote()
       Api.llm().then((state) => { llm = state; if (document.body.contains(box)) showNote() }, () => {}) // AI가 꺼져 있으면 답이 늦으므로 목록은 먼저 보여 준다
+      // 다시 정리하기가 끝났으면(또 실패했거나 됐거나) "정리하고 있어요"를 지운다
+      const again = homeState.retrying && rows.find((m) => m.id === homeState.retrying)
+      if (homeState.retrying && !MANUAL_STATUS[again?.status]?.wait) {
+        homeState.retrying = null
+        homeState.done = ''
+        document.getElementById('doneNote')?.remove()
+      }
       rows.forEach((m) => (names[m.id] = { id: m.id, name: m.process, rev: m.version }))
       const html = rows.length ? jobList(rows.map((m) => {
         const { last, live } = made(m)
@@ -253,7 +259,7 @@ Pages['/home'] = {
         }[last.status]
         const st = course || MANUAL_STATUS[m.status] || { next: '/review', btn: '열기' }
         return {
-          id: m.id, name: m.process, open: st.wait || m.status === 'llm_wait' ? '' : st.see || st.next, status: course ? course.status : m.status,
+          id: m.id, name: m.process, open: st.wait || ['llm_wait', 'unreadable'].includes(m.status) ? '' : st.see || st.next, status: course ? course.status : m.status,
           info: `${esc(m.version)} · ${m.revision_date ? '개정일 ' + esc(m.revision_date) : ymd(m.created)} · ${esc(m.filename)}${course?.done || m.progress ? `<br>${course?.done || esc(m.progress)}` : ''}`,
           note: esc(m.status === 'unreadable' ? m.error : m.status === 'llm_wait' ? 'AI가 켜지면 저절로 이어서 정리해요. 다시 올리지 않아도 돼요.' : course?.note || ''),
           side: (live ? `<button class="link unpub" data-unpub-live="${esc(live.id)}" data-name="${esc(m.process)}" aria-label="${esc(m.process)} 게시 내리기">게시 내리기</button>` : '')
@@ -280,6 +286,7 @@ Pages['/home'] = {
         homeState.done = ''; homeState.error = ''
         try {
           await Api.retryManual(b.dataset.retry)
+          homeState.retrying = b.dataset.retry
           homeState.done = `"${esc(names[b.dataset.retry].name)}"을(를) 다시 정리하고 있어요.`
         } catch (err) { homeState.error = err.message }
         if (location.hash === '#/home') rerender()

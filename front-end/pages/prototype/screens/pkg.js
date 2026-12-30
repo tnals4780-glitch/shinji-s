@@ -168,7 +168,10 @@ function learnSteps(now) {
 // 영상 다음 화면. 미니게임을 뺀 동안에는 바로 퀴즈로 간다(사전 평가 답이 남지 않게 새로 시작).
 const AFTER_VIDEO = SHOW_GAME ? '미니게임으로' : '퀴즈로'
 function goAfterVideo() {
+  const s = pkgState
   if (SHOW_GAME) return go('/pkg/game')
+  // 퀴즈를 낸 뒤 영상을 다시 봤으면 틀린 문제부터 푼다
+  if (s.quiz.sent) s.quiz = s.wrong?.length ? { mode: 'retry', i: 0, ans: [], list: s.wrong, warn: '' } : { mode: 'post', i: 0, ans: [], list: null, warn: '' }
   if (!LIVE || pkgState.quiz.mode === 'pre') pkgState.quiz = { mode: 'post', i: 0, ans: [], list: null, warn: '' } // 서버에서는 풀던 퀴즈를 이어 푼다
   go(pkgPath('quiz'))
 }
@@ -233,6 +236,11 @@ Pages['/pkg'] = {
 }
 
 // PKG_VIDEO_01 교육영상
+// 휴대폰을 옆으로 눕히면 영상이 화면에 꽉 차니, 영상이 보이는 자리로 옮긴다
+const PHONE_WIDE = matchMedia('(orientation: landscape) and (max-height: 500px)')
+const showPlayer = () => { if (PHONE_WIDE.matches) document.getElementById('player')?.scrollIntoView({ block: 'center' }) }
+PHONE_WIDE.addEventListener?.('change', () => requestAnimationFrame(showPlayer))
+const VIDEO_HINT = '영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.'
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 let keepPosition = () => {} // 보던 곳을 서버에 적는다. 영상 화면이 열려 있을 때만 한다
 window.addEventListener('pagehide', () => keepPosition())
@@ -241,11 +249,13 @@ Pages['/pkg/video'] = {
   render() {
     const s = pkgState
     if (lesson) return `${pkgHeader('교육영상')}<main class="page worker">${learnSteps('video')}${LIVE ? missingNote(lesson.held) : ''}
-      ${s.position >= 1 ? `<div class="notice blue small" id="resumed">지난번에 보던 ${clock(s.position)}부터 이어서 보여 드려요. <button class="link" type="button" id="fromStart">처음부터 보기</button></div>` : ''}
-      <video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
+      ${s.position >= 1 ? `<div class="notice blue small" id="resumed">${s.jump ? `퀴즈에 나온 ${esc(s.jump)} 장면부터 보여 드려요.` : `지난번에 보던 ${clock(s.position)}부터 이어서 보여 드려요.`} <button class="link" type="button" id="fromStart">처음부터 보기</button></div>` : ''}
+      <div class="player-box"><video id="player" controls playsinline width="100%" src="${LIVE ? Api.videoUrl(lesson.id) : 'lesson.mp4'}"></video>
+        <div class="player-end" id="playerEnd" hidden><strong>영상을 끝까지 봤어요</strong>
+          <button class="btn primary big" type="button" id="endNext">${SHOW_GAME ? AFTER_VIDEO : '퀴즈 풀기'}</button><button class="btn" type="button" id="endAgain">다시 보기</button></div></div>
+      ${s.watched ? '' : `<p class="hint" id="videoHint" role="status">${VIDEO_HINT}</p>`}
       ${LIVE ? lessonCautions(lesson.scenes) : ''}
       <button class="btn primary" id="next" ${s.watched?'':'disabled'}>${AFTER_VIDEO}</button>
-      ${s.watched ? '' : '<p class="hint" id="videoHint">영상을 끝까지 보면 퀴즈 버튼이 켜져요. 아직 안 본 곳으로는 건너뛸 수 없어요.</p>'}
       <p class="error" id="watchError" role="alert"></p></main>`
     const fill = s.watched ? 100 : 55
     const ticks = [20, 40, 60, 80]
@@ -296,6 +306,7 @@ Pages['/pkg/video'] = {
       keepPosition = () => { if (player.isConnected) save().catch(() => {}) } // 한 번 못 적어도 다음에 다시 적는다
       if (s.position >= 1) {
         player.onloadedmetadata = () => { player.currentTime = s.position }
+        s.jump = ''
         document.getElementById('fromStart').onclick = () => { player.currentTime = 0; document.getElementById('resumed').remove() }
       }
       player.ontimeupdate = () => {
@@ -303,9 +314,22 @@ Pages['/pkg/video'] = {
         s.seen = seen = Math.max(seen, player.currentTime)
         if (!player.paused && Date.now() - sent > 5000) keepPosition()
       }
-      player.onplay = keepPosition
+      const end = document.getElementById('playerEnd')
+      player.onplay = () => { end.hidden = true; showPlayer(); keepPosition() }
       player.onpause = () => save().catch(() => {}) // 다른 화면으로 가면 영상이 화면에서 빠지면서 멈춘다
-      player.onseeking = () => { if (!s.watched && player.currentTime > seen + 0.5) player.currentTime = seen }
+      let hintTimer = null
+      player.onseeking = () => {
+        if (!player.ended) end.hidden = true
+        if (s.watched || player.currentTime <= seen + 0.5) return
+        player.currentTime = seen
+        // 왜 안 옮겨지는지 영상 바로 아래에 잠깐 알린다
+        const hint = document.getElementById('videoHint')
+        if (!hint) return
+        hint.className = 'notice orange small'
+        hint.textContent = `아직 안 본 곳으로는 건너뛸 수 없어요. ${clock(seen)}까지 봤어요.`
+        clearTimeout(hintTimer)
+        hintTimer = setTimeout(() => { hint.className = 'hint'; hint.textContent = VIDEO_HINT }, 5000)
+      }
       player.onratechange = () => { if (!s.watched && player.playbackRate > 2) player.playbackRate = 2 }
       const finish = async () => {
         if (s.watched) return
@@ -320,7 +344,7 @@ Pages['/pkg/video'] = {
             return
           }
           error.innerHTML = `본 기록을 남기지 못했어요. ${esc(err.message)} <button class="link" type="button">다시 시도</button>`
-          error.querySelector('button').onclick = finish
+          error.querySelector('button').onclick = ended
           return
         }
         s.watched = true
@@ -328,7 +352,18 @@ Pages['/pkg/video'] = {
         next.disabled = false
         document.getElementById('videoHint')?.remove()
       }
-      player.onended = finish
+      // 끝나면 영상 위에 다음 할 일을 보여 준다. 전체 화면이면 먼저 빠져나온다
+      const ended = async () => {
+        await finish()
+        if (!s.watched || !player.ended || !player.isConnected) return
+        if (document.fullscreenElement) await document.exitFullscreen().catch(() => {})
+        else if (player.webkitDisplayingFullscreen) player.webkitExitFullscreen()
+        end.hidden = false
+        document.getElementById('endNext').focus({ preventScroll: true })
+      }
+      player.onended = ended
+      document.getElementById('endNext').onclick = goAfterVideo
+      document.getElementById('endAgain').onclick = () => { player.currentTime = 0; player.play().catch(() => {}); player.focus({ preventScroll: true }) }
       if (s.autoplay) {
         player.play().catch(() => {}) // 브라우저가 막으면 재생 버튼을 누르면 된다
         player.inert = true // 목록에서 두 번 누르면 두 번째가 영상에 닿아 멈춘다. 잠깐 받지 않는다
@@ -423,9 +458,9 @@ Pages['/pkg/quiz'] = {
         ${qz.mode === 'pre' ? '<div class="learn-steps"><span class="now">사전 평가</span></div>' : learnSteps('quiz')}
         <div class="quiz card">
           <div class="row-between"><strong>${title}</strong>
-            <div class="dots">${list.map((_, k) => `<button class="${k === qz.i ? 'now' : qz.ans[k] ? 'done' : ''}" data-k="${k}" aria-label="${k + 1}번 문제"></button>`).join('')}<span class="small">${qz.i + 1} / ${list.length}</span></div>
+            <div class="dots">${list.map((_, k) => `<button class="${k === qz.i ? 'now' : qz.ans[k] ? 'done' : ''}" data-k="${k}" aria-label="${list[k] + 1}번 문제"></button>`).join('')}<span class="small">${qz.i + 1} / ${list.length}</span></div>
           </div>
-          <h2 class="q" tabindex="-1">${qz.i + 1}. ${esc(q.q)}</h2>
+          <h2 class="q" tabindex="-1">${list[qz.i] + 1}. ${esc(q.q)}</h2>
           <div class="options">${(qz.mode === 'retry' ? [...q.opts].reverse() : q.opts).map((o) => `<button class="option ${qz.ans[qz.i] === o ? 'sel' : ''}" data-o="${esc(o)}" aria-pressed="${qz.ans[qz.i] === o}">${esc(o)}</button>`).join('')}</div>
           ${qz.warn ? `<div class="notice orange small">${qz.warn}</div>` : ''}
         </div>
@@ -463,7 +498,7 @@ Pages['/pkg/quiz'] = {
       if (empty.length) {
         qz.filling = true
         qz.i = empty[0] - 1
-        qz.warn = `${empty.join(', ')}번 문제를 아직 풀지 않았어요. 풀고 나면 제출할 수 있어요.`
+        qz.warn = `${empty.map((n) => list[n - 1] + 1).join(', ')}번 문제를 아직 풀지 않았어요. 풀고 나면 제출할 수 있어요.`
         return ask()
       }
       if (qz.mode === 'pre') { s.pre = courseQuiz.filter((q,i) => q.a === qz.ans[i]).length; s.watched = false; return go('/pkg/video') } // 사전 평가는 점수만 기록
@@ -502,6 +537,9 @@ Pages['/pkg/pretest'] = {
   mount() { Pages['/pkg/quiz'].mount() },
 }
 
+// 퀴즈 문제의 근거가 나오는 영상 장면. 시각을 모르는 자료에는 없다
+const sceneOf = (i) => lesson?.scenes?.find((one) => `${one.id}단계` === courseQuiz[i]?.step && Number.isFinite(one.start))
+
 // PKG_DONE_01 학습 완료: 점수 발표·해설 보기·틀린 문제만 다시 풀기. 모두 맞혀야 다음 교육영상이 열린다
 Pages['/pkg/done'] = {
   title: '학습 완료',
@@ -509,6 +547,7 @@ Pages['/pkg/done'] = {
     const s = pkgState
     const wrong = s.wrong || [3] // 바로 열었을 때 보여 줄 예시: 4번 문제를 틀림
     const first = s.firstScore ?? 4
+    const now = courseQuiz.length - wrong.length // 이번까지 맞힌 문제
     const game = s.gameScore ?? 2
     const pass = wrong.length === 0
     const again = !pass && s.finished // 전에 모두 맞힌 퀴즈를 다시 풀다 틀렸다. 완료는 그대로 남는다
@@ -522,11 +561,12 @@ Pages['/pkg/done'] = {
         </div>
         <div class="result-cards">
           ${SHOW_GAME ? `<div class="card"><span class="muted small">미니게임 (참고)</span><strong class="huge">${game} / ${courseGames.length}</strong><span class="small">게임 맞힘</span></div>` : ''}
-          <div class="card"><span class="muted small">퀴즈 첫 점수</span><strong class="huge">${first} / ${courseQuiz.length}</strong>
+          <div class="card"><span class="muted small">${now === first ? '퀴즈 첫 점수' : '맞힌 문제'}</span><strong class="huge">${now} / ${courseQuiz.length}</strong>
+            ${now === first ? '' : `<span class="small">첫 점수는 ${first} / ${courseQuiz.length}였어요</span>`}
             <button class="link left" id="why">${pass ? '해설 보기 ▾' : '틀린 문제 보기 ▾'}</button>
             <div id="whyBox" hidden>${pass
               ? courseQuiz.map((q, i) => `<p class="small">✓ ${i + 1}. ${esc(q.q)} → <b>${esc(q.a)}</b><br><span class="muted">${esc(q.why)} · 영상의 ${esc(q.step)}</span></p>`).join('')
-              : wrong.map((i) => `<p class="small">✕ ${i + 1}. ${esc(courseQuiz[i].q)}<br><span class="muted">영상의 ${esc(courseQuiz[i].step)}를 다시 확인해 주세요. 정답과 해설은 모두 맞힌 뒤 보여요</span></p>`).join('')}</div>
+              : wrong.map((i) => `<p class="small">✕ ${i + 1}. ${esc(courseQuiz[i].q)}<br><span class="muted">영상의 ${esc(courseQuiz[i].step)}를 다시 확인해 주세요. 정답과 해설은 모두 맞힌 뒤 보여요</span>${sceneOf(i) ? `<br><button class="link" type="button" data-scene-of="${i}">영상에서 ${esc(courseQuiz[i].step)} 보기</button>` : ''}</p>`).join('')}</div>
           </div>
         </div>
         ${lesson ? '' : `<div class="card">
@@ -547,6 +587,11 @@ Pages['/pkg/done'] = {
     const s = pkgState
     const wrong = s.wrong || [3]
     document.getElementById('why').onclick = () => { const b = document.getElementById('whyBox'); b.hidden = !b.hidden }
+    document.querySelectorAll('[data-scene-of]').forEach((b) => (b.onclick = () => {
+      const i = Number(b.dataset.sceneOf)
+      Object.assign(s, { position: Math.max(sceneOf(i).start, 1), jump: courseQuiz[i].step, autoplay: true })
+      go(pkgPath('video'))
+    }))
     const retry = document.getElementById('retry')
     if (retry) retry.onclick = () => {
       if (s.firstScore === null) s.firstScore = 4

@@ -190,10 +190,19 @@ def check_steps(old, new, sections, every, removed, history=()):
         gone = old[number - 1]
         # 기록의 동작은 데이터베이스가 받는 낱말만 쓸 수 있어 '수정'으로 적는다. 지운 글은 여기에만 남으므로 모두 적는다
         log.append(('수정', number, gone['title'], '단계 지우기', fields_text(gone), '', reason, gone['locator']))
+    if any(step['id'] in removed for step in new):  # 지운 단계를 새 단계로 다시 넣으면 확인할 항목이 빠진다
+        raise HTTPException(400, '지운 단계가 저장할 내용에 그대로 있어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if not new:
         raise HTTPException(400, '단계를 모두 지울 수는 없어요. 하나는 남겨 주세요.')
     fixing = [step.pop('fix_reading') for step in new]
     pairs = pair_steps(old, new, removed)
+    # 확인할 항목이 남은 단계를 지우고 같은 원문으로 새로 넣으면, 확인하지 않은 채 항목만 없어진다
+    unchecked = {(old[number - 1]['locator'], flat(old[number - 1]['quote'])): number for number in removed if old[number - 1]['issues']}
+    for was_number, step in zip(pairs, new):
+        number = None if was_number else unchecked.get((step['locator'].strip(), flat(step['quote'])))
+        if number:
+            raise HTTPException(400, f'지운 {number}단계에 확인할 항목이 남아 있어서 같은 원문으로 새 단계를 넣을 수 없어요. '
+                                     '"지운 단계 되돌리기"를 눌러 그 단계를 고치고, 새로 넣은 단계는 지워 주세요.')
     gone = gone_steps([old[number - 1] for number in sorted(removed)], history, sections)
     written = gone + [{**step, 'lines': source_lines([step['quote']], [step['locator']], sections)} for step in old if not read_from_image(step, sections)] \
         if None in pairs else []

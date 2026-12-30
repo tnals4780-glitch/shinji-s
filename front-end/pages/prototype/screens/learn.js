@@ -29,7 +29,7 @@ const learnRows = (rows, kind) => rows.length
   ? `<ul class="job-list">${rows.map((r, i) => {
     const { badge, note, open } = learnStateOf(r, kind)
     return `
-    <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${note ? ' · ' + note : ''}</div></div>
+    <li class="learn-row"><div class="grow"><strong>${esc(r.name)}</strong><div class="muted small">${esc(r.rev)}${r.published ? ` · ${ymd(r.published)} 게시` : ''}${r.seconds ? ` · ${clock(r.seconds)}` : ''}${note ? ' · ' + note : ''}</div></div>
       ${badge ? `<span class="badge green">${badge}</span>` : ''}
       <button class="btn" type="button" data-open="${i}" aria-label="${esc(r.name)} ${open}">${open}</button></li>`
   }).join('')}</ul>`
@@ -64,7 +64,7 @@ const learnList = (kind) => ({
     let rows = LIVE ? [] : samplePublished()
     if (LIVE) {
       try {
-        rows = (await Api.courses()).filter((c) => c.status === 'published').map((c) => ({ id: c.id, name: c.process, rev: c.version, watched: isAdmin() || c.watched, quiz: c.quiz }))
+        rows = (await Api.courses()).filter((c) => c.status === 'published').map((c) => ({ id: c.id, name: c.process, rev: c.version, watched: isAdmin() || c.watched, quiz: c.quiz, published: c.published, seconds: kind === 'video' ? c.seconds : 0 }))
       } catch (err) { box.innerHTML = ''; error.textContent = err.message; return }
     }
     let picked = null

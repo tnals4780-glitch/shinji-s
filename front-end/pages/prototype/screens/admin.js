@@ -22,7 +22,7 @@ const adminActs = (m) => (m.number === Store.company.number ? ['hand'] : m.state
 const heirs = () => adminState.members.filter((m) => m.role === 'admin' && m.state === 'on' && !m.temporary && m.number !== Store.company.number)
 const MAX_ROWS = 200 // 한 번에 보여 줄 직원 수. 나머지는 찾기로 본다
 
-const adminState = { q: '', memberFilter: 'all', ask: null, error: '', done: '', busy: false, members: [], logs: [] }
+const adminState = { q: '', memberFilter: 'all', ask: null, error: '', done: '', busy: false, members: [], logs: [], more: new Set() } // more: 휴대폰에서 펼쳐 둔 직원
 
 // ── 예시 직원 (파일로 열었을 때). 서버와 같은 모양으로 답한다 ──
 const SampleMembers = (() => {
@@ -176,15 +176,22 @@ function importBody(a) {
 }
 const busyText = () => (adminState.busy ? '<span class="muted small" role="status">확인하는 중…</span>' : '')
 
+// 숫자로만 된 사원 번호에서 가장 많은 자릿수. 앞의 0이 빠진 번호를 찾을 때 쓴다
+function usualLength(members) {
+  const count = {}
+  for (const m of members) if (m.role !== 'admin' && /^\d+$/.test(m.number)) count[m.number.length] = (count[m.number.length] || 0) + 1
+  return Number(Object.keys(count).sort((a, b) => count[b] - count[a])[0] || 0)
+}
+
 // 표 안쪽만 따로 그린다. 검색 칸을 다시 그리면 한글 입력이 중간에 끊긴다.
 function memberRows() {
   const s = adminState, q = s.q.trim().toLowerCase()
   const rows = s.members.filter((m) => `${m.name} ${m.number} ${m.department}`.toLowerCase().includes(q) && (s.memberFilter === 'all' || s.memberFilter === m.state))
   const button = (m, kind) => `<button class="link" type="button" data-ask="${kind}" data-n="${esc(m.number)}" aria-label="${esc(m.name)} ${MEMBER_ASK[kind][0]}">${MEMBER_ASK[kind][0]}</button>`
   const empty = !s.loaded ? '불러오는 중…' : q ? '맞는 직원이 없어요. 이름, 사원 번호, 부서를 다시 확인해 주세요.' : '이 상태인 직원이 없어요.'
-  return rows.slice(0, MAX_ROWS).map((m) => `<tr><td data-l="사원 번호">${esc(m.number)}</td><td data-l="이름"><strong>${m.role === 'admin' ? `관리자${m.number === Store.company.number ? ' (나)' : ''}` : esc(m.name)}</strong></td><td data-l="부서">${esc(m.department) || '-'}</td>
+  return rows.slice(0, MAX_ROWS).map((m) => `<tr class="${s.more.has(m.number) ? 'open' : ''}"><td data-l="사원 번호">${esc(m.number)}</td><td data-l="이름"><strong>${m.role === 'admin' ? `관리자${m.number === Store.company.number ? ' (나)' : ''}` : esc(m.name)}</strong></td><td data-l="부서">${esc(m.department) || '-'}</td>
         <td data-l="가입일">${m.joined ? ymd(m.joined) : '-'}</td><td data-l="마지막 로그인">${m.last ? nowLabel(m.last) : '-'}</td>
-        <td data-l="상태"><span class="badge ${MEMBER_STATE[m.state][1]}">${MEMBER_STATE[m.state][0]}</span></td>
+        <td data-l="상태"><span class="badge ${MEMBER_STATE[m.state][1]}">${MEMBER_STATE[m.state][0]}</span><button class="link more" type="button" data-more="${esc(m.number)}" aria-expanded="${s.more.has(m.number)}" aria-label="${esc(m.name)} 자세히">${s.more.has(m.number) ? '접기' : '펼치기'}</button></td>
         <td data-l="관리"><span class="adm-act">${(m.role === 'admin' ? adminActs(m) : MEMBER_ACTS[m.state]).map((kind) => button(m, kind)).join('')}</span></td></tr>`).join('')
     + (rows.length > MAX_ROWS ? `<tr><td colspan="7" class="muted">${rows.length}명 중 ${MAX_ROWS}명만 보여요. 직원 찾기로 좁혀 주세요.</td></tr>` : '')
     || `<tr><td colspan="7" class="muted">${empty}</td></tr>`
@@ -226,10 +233,19 @@ Pages['/admin/members'] = {
     const s = adminState, $ = (id) => document.getElementById(id)
     const redraw = () => this.redraw()
     const open = (ask) => { this.from = ask.member ? `[data-ask="${ask.kind}"][data-n="${CSS.escape(ask.member.number)}"]` : `#${ask.kind}Open`; Object.assign(s, { ask, error: '', done: '', busy: false }); redraw() }
-    const bindRows = () => document.querySelectorAll('[data-ask]').forEach((b) => (b.onclick = () => {
-      const member = s.members.find((m) => m.number === b.dataset.n)
-      open({ kind: b.dataset.ask, member, ...(b.dataset.ask === 'edit' && { number: member.number, name: member.name, department: member.department }) })
-    }))
+    const bindRows = () => {
+      document.querySelectorAll('[data-ask]').forEach((b) => (b.onclick = () => {
+        const member = s.members.find((m) => m.number === b.dataset.n)
+        open({ kind: b.dataset.ask, member, ...(b.dataset.ask === 'edit' && { number: member.number, name: member.name, department: member.department }) })
+      }))
+      document.querySelectorAll('[data-more]').forEach((b) => (b.onclick = () => {
+        const on = !s.more.has(b.dataset.more)
+        s.more[on ? 'add' : 'delete'](b.dataset.more)
+        b.closest('tr').classList.toggle('open', on)
+        b.setAttribute('aria-expanded', on)
+        b.textContent = on ? '접기' : '펼치기'
+      }))
+    }
     $('q').oninput = (e) => { s.q = e.target.value; document.querySelector('#memberTable tbody').innerHTML = memberRows(); bindRows() }
     document.querySelectorAll('#memberFilter [data-f]').forEach((b) => (b.onclick = () => { s.memberFilter = b.dataset.f; redraw() }))
     $('addOpen').onclick = () => open({ kind: 'add' })
@@ -263,6 +279,11 @@ Pages['/admin/members'] = {
         Object.assign(a, { number: $('addNumber').value.trim(), name: $('addName').value.trim(), department: $('addDepartment').value.trim() })
         const blank = [['number', 'addNumber'], ['name', 'addName'], ['department', 'addDepartment']].find(([key]) => !a[key])
         if (blank) return fail('사원 번호, 이름, 부서를 모두 적어 주세요.', blank[1])
+        const usual = usualLength(s.members.filter((m) => m !== a.member))
+        if (a.number !== a.member?.number && a.sure !== a.number && /^\d+$/.test(a.number) && a.number.length < usual) {
+          a.sure = a.number // 맞는 번호면 한 번 더 눌러 등록한다
+          return fail(`다른 직원의 번호는 ${usual}자리인데 ${a.number.length}자리예요. 앞의 0이 빠지지 않았나요? 이 번호가 맞으면 한 번 더 눌러 주세요.`, 'addNumber')
+        }
         if (a.kind === 'edit') return send(() => Members.editMember({ number: a.member.number, new_number: a.number, name: a.name, department: a.department }))
         return send(() => Members.addMember({ number: a.number, name: a.name, department: a.department }))
       }
@@ -293,6 +314,11 @@ Pages['/admin/members'] = {
     }
     if ($('importFile')) $('importFile').onchange = async (e) => {
       if (!e.target.files[0]) return
+      if (/\.(xlsx?|xlsm|xlsb)$/i.test(e.target.files[0].name)) {
+        Object.assign(a, { file: null, check: null })
+        s.error = '엑셀 파일은 그대로 올릴 수 없어요. 엑셀에서 "다른 이름으로 저장"을 누르고 파일 형식을 "CSV UTF-8"로 골라 저장한 뒤 그 파일을 올려 주세요.'
+        return redraw()
+      }
       Object.assign(a, { file: e.target.files[0], check: null }); s.error = ''; s.busy = true; redraw()
       try { a.check = await Members.importMembers(a.file) } catch (err) { s.error = err.message }
       s.busy = false

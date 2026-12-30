@@ -53,6 +53,31 @@ async function copyText(text) {
   return done
 }
 
+// 표 복사. 엑셀이 00012를 12로, 4/8을 날짜로 바꾸지 않게 모든 칸을 글자로 적은 표도 함께 넣는다
+async function copyTable(rows) {
+  const text = rows.map((row) => row.join('\t')).join('\n')
+  const html = `<meta charset="utf-8"><table>${rows.map((row) => `<tr>${row.map((cell) => `<td style="mso-number-format:'\\@'">${esc(cell)}</td>`).join('')}</tr>`).join('')}</table>`
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })])
+    return true
+  } catch (e) {}
+  const put = (e) => { e.preventDefault(); e.clipboardData.setData('text/plain', text); e.clipboardData.setData('text/html', html) }
+  document.addEventListener('copy', put)
+  try { return await copyText(text) } finally { document.removeEventListener('copy', put) }
+}
+
+// 비밀번호 보기. 같은 양식의 비밀번호 칸을 모두 보이게 하고, 보낼 때는 다시 가린다
+const showPassword = () => '<label class="check small show-password"><input type="checkbox" data-show-password /> 비밀번호 보기</label>'
+const maskPasswords = (form, show) => form.querySelectorAll('input[type=password], input[data-shown]').forEach((input) => {
+  input.type = show ? 'text' : 'password'
+  input.toggleAttribute('data-shown', show)
+})
+document.addEventListener('change', (e) => { if (e.target.matches('[data-show-password]')) maskPasswords(e.target.form, e.target.checked) })
+document.addEventListener('submit', (e) => {
+  const box = e.target.querySelector('[data-show-password]')
+  if (box) { box.checked = false; maskPasswords(e.target, false) }
+}, true)
+
 // 회사 로고. 밝은 화면은 남색 글자, 다크 모드는 흰 글자 (그림은 styles/prototype.css에서 고른다)
 const BRAND_LOGO = '<span class="brand-logo" role="img" aria-label="WI-Sync"></span>'
 

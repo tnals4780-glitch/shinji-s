@@ -1,5 +1,57 @@
 # 변경 기록 (database/)
 
+## 2026-12-29 — 8차 검토 반영: 매뉴얼 QA 문구, 지운 단계 재전송 400, 안 한 직원 보기의 지운 매뉴얼 제외, 퀴즈 결과만 집계
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 8차 결과 중 DB 담당 몫 D5·D4). 시작 때 로컬 DB `133f924` → `git merge --ff-only origin/DB`로 `9a85825`(PR #104, 내용은 develop `206cbf9`과 같음). 근거는 `206cbf9`의 파일·줄과 8차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·마이그레이션·권한·시험 파일과 `drafts/`는 그대로).
+
+### 변경
+
+- `docs/manual/README.md`
+  - 3장(새 번호 받기): "QA(`cbd3d2d`)에는 011·012가 아직 없다" → QA `a2216d3`(2026-12-29 develop 병합)에 011·012가 있음. 다음 새 번호 때도 QA 병합 전까지 같은 일이 생긴다는 안내는 남김(7차 때 `database/README.md`만 고치고 이 줄이 빠졌음).
+  - 6장 대응표 "아직 안 끝낸 직원" 줄: PR #101(`533b24c`)부터 지운 매뉴얼의 시청 기록이 `watches`에서 빠짐(`courses.py:563`, 매뉴얼 지우기는 `manual_work.deleted_at`만 적어 DB 기록은 남음), PR #102(`c1dedcf`)부터 화면이 `kind = 'quiz'` 결과만 합쳐 완료를 판정하고(`results.js:210`) 더 풀 수 없는 줄은 "아직 안 끝냄"에서 뺌(`results.js:143·162·172`, 다른 팀원 담당).
+  - 9.2 "읽는 법" 4번: 지운다고 보낸 단계 번호를 같은 요청의 저장할 단계에 다시 쓰면 400(`reviews.py:87-88`, `533b24c`), 저장 전에 막혀 기록도 남지 않음. 같은 글을 번호 없이 새 단계로 넣는 경우는 막지 않음(다른 팀원 담당, 확인 필요). 줄 번호를 `206cbf9` 기준으로 덧붙임(`reviews.py:90·82`, 순서 `128-129`).
+
+### 검증(8차 검토, 2026-12-29, 임시 PostgreSQL 19, 저장소 밖, trust, 127.0.0.1)
+
+- origin/develop `206cbf9` 사본: 시험 8개 408개 모두 통과, `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+- 앱 계정: 매뉴얼 A를 지운 뒤 learners watches `[('00101', '1', True), ('00102', '1', False), ('00102', '2', False)]` → `[('00102', '2', False)]`. results는 지운 매뉴얼의 퀴즈 기록을 계속 줌(`deleted=True`).
+- `results.js` `merge` 원문(node): 게임 5/5만 있는 직원이 `7ba1b0c`에서는 "완료", `206cbf9`에서는 "영상 보는 중"(완료 1 → 0).
+- `reviews.py` `check_steps` 원문: 2단계를 지우면서 같은 id 2를 다시 보냄 → `HTTP 400 지운 단계가 저장할 내용에 그대로 있어요.`
+- 이번 커밋은 문서만 바꿔 시험을 다시 돌리지 않음.
+
+### 고치지 않은 것(보고만)
+
+- 7차 기록의 "다른 팀원 담당, 확인 필요: removed 같은 id 재전송"은 `533b24c`로 해결(위 시험).
+- 다른 팀원 담당, 확인 필요: 지운 단계와 같은 글을 id 0(새 단계)으로 다시 넣으면 확인할 항목이 빠짐(`reviews.py:47`·`:50-52`), 서버를 켤 때 점검(`store.py:61-66`)은 적용 기록(`schema_migrations`)을 보지 않음(`check_db.py after`는 막음), 더 풀 수 없는 결과 줄의 상태 문구 "틀린 문제 남음"(`results.js:128·156`).
+- 검토 기록 낱말 `단계 삭제`(013): owner 결정 대기.
+
+## 2026-12-29 — 7차 검토 반영: check_db 점검 범위 문구, QA 상태, 단계 지우기·순서 바꾸기·안 한 직원 보기·영상 길이 문서
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 7차 결과 중 DB 담당 몫 D1·D2·D3). 시작 때 로컬 DB `2ece22b` → `git merge --ff-only origin/DB`로 `e79abb9`(PR #97, 내용은 develop `7ba1b0c`과 같음). 근거는 `7ba1b0c`의 파일·줄과 7차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·마이그레이션·권한·시험 파일과 `drafts/`는 그대로).
+
+### 변경
+
+- `docs/manual/README.md`
+  - 3.1의 4번: `generations` 삭제 줄을 `courses.py:173`, `check_db.py:41`로. "`contents`·`content_videos`의 UPDATE는 남겨야 합니다" 단락에서 "켤 때 점검은 이 두 표를 보지 않는다"는 옛 문구를 고침 — PR #89(`4f65561`)부터 `check_db.py:42-44`가 두 표의 UPDATE를 확인하고, 빠지면 서버가 켜지지 않음. `clean_old` 줄 번호를 `courses.py:160-175`(잠금 167~169줄)로.
+  - 6장 대응표: 직접 수정의 단계 지우기·순서 바꾸기, 학습 화면의 재생 시간(`content_videos.duration_seconds`), 학습 결과의 "아직 안 끝낸 직원" 보기(`GET /api/results/learners`, 사원 정보는 명단 담당 역할로 읽음) 네 줄을 더함.
+  - 9.4의 예전 생성 지우기 줄 번호 `courses.py:123-136` → `160-175`.
+  - 9.2: "단계 지우기·순서 바꾸기 기록"을 더함 — 단계 삭제는 `action='수정'` + `item='단계 지우기'`(007 CHECK에 `단계 삭제`가 없음, 넣으면 23514), 지운 줄의 `step`은 지우기 전 번호·다른 줄은 저장 뒤 번호, 지운 글은 `old_value`에만 남음, 번호만 밀린 단계는 순서 기록 없음.
+  - 9.6: `check_db.py` 줄 번호를 `7ba1b0c` 기준으로, `NEEDED` 13개 → 15개(008 `position_seconds`·`seen_seconds`), `USES` 10개 → 12개(`contents`·`content_videos`). "보지 않는 것"에서 두 표를 빼고, "점검이 놓치는 권한" 항목을 "`4f65561`부터 점검함"과 시험 결과로 바꿈.
+- `README.md`: 상태 줄의 "QA(`cbd3d2d`)에는 011·012가 아직 없음" → QA `a2216d3`(2026-12-29 develop 병합)의 `database/`가 develop과 같음.
+
+### 검증(7차 검토, 2026-12-29, 임시 PostgreSQL 19, 저장소 밖, trust, 127.0.0.1)
+
+- origin/develop `7ba1b0c` 사본: 시험 8개(`004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26) 모두 통과, `store.prepare` 두 번 `[]`, `check_db.py after` 통과.
+- `contents`·`content_videos` UPDATE를 하나씩 회수하면 `check_db.py after` 결과 코드 1(`- wisync.contents 표를 쓸 권한이 없어요. (UPDATE)`), 되돌리면 0.
+- 단계 지우기·순서 바꾸기(`reviews.py` 함수와 SQL 원문, 앱 계정): 저장 `UPDATE 1`, 기록 두 줄, 말없이 뺀 단계 409, 모두 지움·이유 없음 400, `단계 삭제` 낱말 23514.
+- 안 한 직원 보기 SQL(앱 계정 + `SET LOCAL ROLE wisync_directory_operator`): 상태 `on`·`none`·`left` 확인. 역할을 바꾸지 않으면 42501.
+- 이번 커밋은 문서만 바꿔 시험을 다시 돌리지 않음.
+
+### 고치지 않은 것(보고만)
+
+- 검토 기록 낱말에 `단계 삭제`를 더할지(새 마이그레이션 013, 백엔드 `reviews.py`·`check_db.py` `ACTIONS`도 함께): owner 결정 대기.
+- 다른 팀원 담당, 확인 필요: `removed`에 넣은 단계를 같은 id로 `steps`에도 보내면 그 단계의 확인할 항목이 사라짐(`reviews.py:47`, `:107`. 화면은 이렇게 보내지 않음). 버전 안내 "시험은 17과 19"(`back-end/local_db.py:25`, `front-end/README.md:67`)와 `ai/README.md:26` "17~19" — DB 문서는 19만 시험 기록.
+
 ## 2026-12-29 — 백엔드 47aaa28 반영 문서 정리(직원 지우기, wisync_server 삭제 권한, clean_old 잠금 권한), PostgreSQL 버전 안내
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner, 전체 검토 6차 결과 중 DB 담당 몫). 시작 때 로컬 DB = origin/DB `5c9d84f`(`git merge --ff-only`). 근거는 `git show origin/develop`(`010fe42`)으로 읽은 파일·줄과 6차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·권한·시험 파일과 `drafts/`는 그대로).
