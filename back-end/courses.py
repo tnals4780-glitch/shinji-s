@@ -14,13 +14,8 @@ from pydantic import BaseModel, Field
 import llm
 import questions
 import store
-from ai.rag import shown_title
 from auth import Key, admin_user, current_user
-<<<<<<< HEAD
-from values import flat, written_answers, wrong_answers
-=======
 from values import measures, written_answers, wrong_answers
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
 NUMERIC = re.compile(r'토크|규격|치수|길이|온도|압력|수치|단위|N·m|(?<![a-z])mm(?![a-z])|(?<![a-z])M\d', re.I)  # 화면의 NUMERIC_ITEM과 같다
 router = APIRouter()
@@ -80,12 +75,7 @@ def generate(key: Key, options: dict | None = Body(None), admin=Depends(admin_us
 
 
 def for_lesson(steps):
-<<<<<<< HEAD
-    """교육 자료에 쓸 단계. 승인한 제목은 원문 그대로라, 고친 내용과 값이 어긋나면 내용의 첫 줄을 제목으로 쓴다."""
-    return [{**step, 'title': shown_title(step)} for step in steps]
-=======
     return [{**step, 'title': llm.lesson_title(step)} for step in steps]
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
 
 def approved_steps(course):
@@ -267,16 +257,13 @@ def body_of(row):
                              JOIN wisync.quiz_choices h ON h.question_id = q.question_id
                              WHERE c.generation_id=%s GROUP BY q.question_id ORDER BY q.question_no''', (row['id'],)).fetchall()
     seconds = found[0]['seconds'] if found else None
-    steps, held = approved_steps(row['id'])
-    # 장면 표에 자리가 없는 주의사항은 승인한 단계에서 가져온다. 예전에 승인한 단계는 내용에 이미 들어 있다
-    cautions = {step['no']: step['caution'] for step in steps if flat(step['caution']) not in flat(step['detail'])}
-    scenes = [{**{name: value for name, value in scene.items() if name != 'seconds'}, 'caution': cautions.get(scene['id'], '')} for scene in found]
+    scenes = [{name: value for name, value in scene.items() if name != 'seconds'} for scene in found]
     places = {scene['id']: scene['locator'] for scene in scenes}
     ready = {'status': 'ready', 'error': ''}
-    return {'study_steps': [{name: scene[name] for name in ('id', 'title', 'detail', 'caution', 'locator')} for scene in scenes],
+    return {'study_steps': [{name: scene[name] for name in ('id', 'title', 'detail', 'locator')} for scene in scenes],
             'scenes': scenes, 'quiz': [{**one, 'locator': places.get(one['step'], '')} for one in quiz],
             'cards': [], 'order': [], 'items': {'video': ready, 'quiz': ready}, 'video_seconds': seconds,
-            'held': [{'id': step['no'], 'title': step['title']} for step in held]}
+            'held': [{'id': step['no'], 'title': step['title']} for step in approved_steps(row['id'])[1]]}
 
 
 @router.get('/llm')
@@ -345,15 +332,10 @@ def run_checks(row):
     made = [items.get(kind, {}).get('status') == 'ready' for kind in ('video', 'quiz')] + [video_path(row['id']) is not None]
     scenes, questions = body.get('scenes', []), body.get('quiz', [])
     lesson = for_lesson(steps)
-<<<<<<< HEAD
-    same = [(one['id'], one['detail']) for one in scenes] == [(s['no'], s['detail']) for s in steps] and all(
-        one['title'] in (step['title'], shown['title']) for one, step, shown in zip(scenes, steps, lesson))
-=======
     # 011 전에 만든 장면은 주의사항이 빈 글이다. 비어 있으면 견주지 않는다. 예전에 만든 장면의 제목은 승인한 제목 그대로다
     same = len(scenes) == len(steps) and all(
         (one['id'], one['detail'], one['caution'] or s['caution']) == (s['no'], s['detail'], s['caution']) and one['title'] in (s['title'], shown['title'])
         for one, s, shown in zip(scenes, steps, lesson))
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     known = {step['no'] for step in steps}
     grounded = bool(questions) and all(one['step'] in known and len(set(one['choices'])) == len(one['choices']) >= 2 for one in questions)
     wrong = wrong_answers(questions, lesson) if grounded else []  # 원문 제목에 남은 옛 값을 정답의 근거로 치지 않는다

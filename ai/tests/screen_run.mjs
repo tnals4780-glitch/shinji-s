@@ -19,11 +19,7 @@ const document = {
     const tag = html.match(new RegExp(`<[^>]*\\sid="${id}"[^>]*>`))?.[0]
     if (!tag) return null
     return elements[id] ??= { id, value: attribute(tag, 'value') ?? '', disabled: /\sdisabled[\s>]/.test(tag),
-<<<<<<< HEAD
-      isConnected: true, focus() {}, remove() {}, addEventListener() {}, elements: { image: {}, locator: {}, spec: {} } }
-=======
       isConnected: true, focus() {}, remove() {}, scrollIntoView() {}, addEventListener() {}, elements: tag.startsWith('<form') ? fields(id) : {} }
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
   },
 }
 // 브라우저처럼 폼에 그려진 칸(고른 option, 체크한 칸)을 읽는다: {이름: {value, readOnly}}
@@ -99,16 +95,10 @@ async function drive(text) {
       if (index < 0) throw new Error('항목이 없음: ' + action.issue)
       reviewState.index = index
       if (action.do === 'confirm') {
-<<<<<<< HEAD
-        if (action.value === undefined) reviewState.choice = reviewItems()[index].candidates[0][0]
-        render()
-        if (action.value !== undefined) el('typed').oninput({ target: { value: action.value } })
-=======
         const item = reviewItems()[index], step = reviewState.doc.outline[item.stepIndex], field = fixField(step, item.field)
         Object.assign(reviewState, action.value === undefined ? { choice: '0' } : { choice: 'change', field, typed: fieldValue(step, field) })
         render()
         if (action.value !== undefined) { el('typed').value = action.value; el('typed').oninput() }
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         await press('next')
       } else {
         render()

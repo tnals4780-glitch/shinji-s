@@ -1,41 +1,26 @@
 """내용 확인: 고친 단계 저장, 승인, 확인 기록. 관리자만 쓴다. 화면은 review.js, edit.js.
 
-<<<<<<< HEAD
-제목과 주의사항은 원문 그대로 두고 고치지 않는다. 고칠 수 있는 것은 내용과 부품·공구·규격 같은 칸이다.
-=======
 글자로 읽은 단계의 제목과 주의사항은 고치지 못한다. 그림에서 읽은 단계는 "판독 고치기"(fix_reading)로 보낼 때만 고친다.
 글자로 읽은 단계를 지우고 같은 원문으로 다시 넣을 때도 지운 단계의 제목과 주의사항을 그대로 써야 한다.
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 """
 import csv
 import difflib
 import io
 import json
 import re
-from bisect import bisect_left, bisect_right
-from itertools import accumulate
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import store
-from ai.llm.pdf_parts import parts_of, whole_sentences
-from ai.manuals import TITLE_LIMIT
 from auth import Key, admin_user
-<<<<<<< HEAD
-from llm import Step
-from manuals import detail, divided, issue_count, source_parts
-from values import differences, flat, not_in, values
-=======
 from llm import IMAGE_SUFFIX, Step, divided, source_of
 from manuals import detail, issue_count, read_from_image, together
 from values import differences, flat
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
 router = APIRouter(prefix='/manuals')
-LOCKED = {'title': '제목은', 'caution': '주의사항은'}
-TEXTS = {'title': '제목', 'detail': '내용', 'part': '부품', 'tool': '공구', 'spec': '규격',
+TEXTS = {'title': '제목', 'detail': '작업 설명', 'part': '부품', 'tool': '공구', 'spec': '규격',
          'condition': '적용 조건', 'direction': '방향', 'caution': '주의사항', 'quote': '원문 근거', 'locator': '원문 위치'}
 
 LOCKED = {'title': '제목은', 'caution': '주의사항은'}
@@ -65,76 +50,6 @@ def is_held(step):
     return bool(step['holds'])
 
 
-<<<<<<< HEAD
-def has_spec(text, spec):
-    """규격이 글에 있는지. M8과 M80, 2.5와 12.5는 다른 규격이다. "M8, M10"처럼 여러 값이면 모두 있어야 한다."""
-    literal, found = re.escape(' '.join(spec.split())), values(spec)
-    return bool(literal and (re.search(rf'(?<![A-Za-z0-9])(?<!\d[.,]){literal}(?![A-Za-z0-9]|[.,]\d)', ' '.join(text.split()))
-                             or found and not not_in(found, values(text))))
-
-
-def source_rows(section, quote):
-    """근거가 든 원문의 행 전체. 원문에 없으면 빈 글자.
-
-    행이나 문장의 일부만 남기면 제목이 잘리거나 주의사항이 내용으로 바뀌므로 통째로 넣는다.
-    """
-    rows, wanted = [flat(row) for row in section['text'].splitlines()], ''.join(map(flat, quote.splitlines()))
-    text, starts, found = ''.join(rows), [0, *accumulate(map(len, rows))], []
-    at = text.find(wanted)
-    while at >= 0:
-        end = at + len(wanted)
-        first, last = bisect_right(starts, at), bisect_left(starts, end)
-        found.append(((starts[first - 1], starts[last]) != (at, end), first, last))  # 행 전체와 같은 자리를 먼저 쓴다
-        at = text.find(wanted, at + 1)
-    return whole_sentences(section, *min(found)[1:]).strip() if found else ''
-
-
-def take(left, step):
-    """원문 근거, 제목, 주의사항이 그대로인 단계를 left에서 꺼낸다. 없으면 None."""
-    for index, one in enumerate(left):
-        if (one['locator'] == step['locator'] and all(one[key].strip() == step[key] for key in LOCKED)
-                and flat(one['quote']) == flat(step['quote'])):
-            return left.pop(index)
-
-
-def from_source(number, step, left, old, places):
-    """(제목과 주의사항을 원문에서 가져온 단계, 그 전 단계). 더하거나 원문 근거를 바꾼 단계면 전 단계가 None이다."""
-    locator, section = step['locator'], places.get(step['locator'])
-    if not flat(step['quote']):
-        raise HTTPException(400, f'{number}단계의 원문 근거를 적어 주세요.')
-    if not section:
-        raise HTTPException(400, f'{number}단계의 원문 위치를 골라 주세요.')
-    same = next((one for one in left if one['locator'] == locator and flat(one['quote']) == flat(step['quote'])), None)
-    if same and (step['title'] or step['caution']):  # 원문에서 다시 가져올 단계는 둘 다 비워 보낸다
-        for key, name in LOCKED.items():
-            if step[key] != same[key].strip():
-                raise HTTPException(400, f'{number}단계의 {name} 원문 그대로 두어야 해서 고칠 수 없어요. 내용은 고칠 수 있어요.')
-    quote = source_rows(section, step['quote'])
-    if not quote:
-        raise HTTPException(400, f'{number}단계의 원문 근거가 {locator}에 없어요. 원문 글자를 그대로 넣어 주세요.')
-    if same:
-        left.remove(same)
-    parts = parts_of(section, quote, '\n'.join(one['caution'] for one in old if one['locator'] == locator))
-    return {**step, 'quote': quote, 'title': parts.title[:TITLE_LIMIT].rstrip(), 'caution': parts.caution,
-            'detail': step['detail'] or parts.detail}, same
-
-
-def lost_caution(left, old, new, places):
-    """근거를 바꾼 단계(left)에 있었는데 이제 어느 단계의 근거에도 없는 주의사항. 다른 단계로 옮긴 것은 괜찮다."""
-    def quoted(steps, locator):
-        return flat('\n'.join(step['quote'] for step in steps if step['locator'] == locator))
-
-    for step in left:
-        texts = quoted(old, step['locator']), flat(places[step['locator']]['text'])
-        after = quoted(new, step['locator'])
-        for line in filter(flat, step['caution'].splitlines()):
-            if after.count(flat(line)) < min(text.count(flat(line)) for text in texts):
-                return line.strip()
-    return ''
-
-
-def check_steps(old, new, sections, every=False):
-=======
 def pair_steps(old, new, removed=()):
     """새 단계마다 고치기 전의 단계 번호를 찾는다. 새로 넣은 단계는 None이다. 원문 근거나 위치를 고쳐도 같은 단계로 알아본다."""
     left = {number: step for number, step in enumerate(old, 1) if number not in removed}
@@ -259,25 +174,12 @@ def check_locked(number, before, step, sections, fixing):
 
 
 def check_steps(old, new, sections, every, removed, history=()):
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     """새 단계 목록을 확인하고 (정리한 목록, 원문과 다른 값, 기록할 일)을 돌려준다.
 
     원문과 다른 값은 고치거나 항목을 확인한 단계에서만 알리고, 승인할 때(every)는 보류해서 뺄 단계만 빼고 모두 알린다.
     확인할 때 함께 알려야, 확정한 단계가 승인할 때 다시 나오지 않는다.
     history는 이 매뉴얼의 확인 기록이다. 지운 단계의 제목과 주의사항을 여기서 안다.
     """
-<<<<<<< HEAD
-    places = {section['locator']: section for section in sections}
-    left, result, mismatches, log = list(old), [], [], []
-    new = [{**step, **{key: step[key].strip() for key in TEXTS}} for step in new]
-    # 그대로인 단계부터 짝을 지어야, 같은 근거로 더한 단계를 고친 단계로 잘못 보지 않는다
-    for number, (step, before) in enumerate([(step, take(left, step)) for step in new], 1):
-        if not before:
-            step, before = from_source(number, step, left, old, places)
-            before = before or take(left, step)
-        if before and flat(before['quote']) == flat(step['quote']):
-            step['quote'] = before['quote']  # 띄어쓰기만 다른 근거는 고친 것으로 남기지 않는다
-=======
     texts, source = {section['locator']: flat(section['text']) for section in sections}, source_of(sections)
     result, mismatches, log = [], [], []
     for number, reason in sorted(removed.items()):
@@ -320,32 +222,16 @@ def check_steps(old, new, sections, every, removed, history=()):
             raise HTTPException(400, f"{number}단계의 원문 근거가 {step['locator']}에 없어요. 원문 글자를 그대로 넣어 주세요.")
         fixed = bool(before) and check_locked(number, before, step, sections, fixing[number - 1])
         check_returned(number, before, step, gone, history, sections)
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         base = before or Step(title='', detail='', quote='', locator='').model_dump()
-        if not step['detail'] and (base['detail'] or not step['caution']):
-            raise HTTPException(400, f'{number}단계의 내용을 적어 주세요.')
-        spec, old_spec = step['spec'], base['spec']
-        spec_changed = spec.split() != old_spec.split()
-        detail_changed_with_spec = step['detail'] != base['detail'] and has_spec(base['detail'], spec)
-        if spec and (spec_changed or detail_changed_with_spec):
-            # 근거를 바꾼 단계의 규격은 고칠 수 없는 원문 제목에만 있을 수 있다
-            if not has_spec(step['detail'], spec) and (before or not has_spec(step['quote'], spec)):
-                raise HTTPException(400, f'{number}단계의 규격과 내용이 달라요. 전체 내용 보기·수정에서 두 값을 맞춰 주세요.')
-            if spec_changed and step['detail'] == base['detail'] and has_spec(step['detail'], old_spec) and not has_spec(spec, old_spec):
-                raise HTTPException(400, f'{number}단계 내용에 이전 규격이 남아 있어요. 전체 내용 보기·수정에서 확인해 주세요.')
         # 확인할 문구는 LLM이 준 것만 남긴다. 화면은 해결한 문구를 빼고 보낸다
         held = base['holds'] if fixed else {}  # 판독을 고치는 저장에서는 보류가 풀리지 않는다. 보류는 따로 푼다
         step['issues'] = [issue for issue in base['issues'] if issue in step['issues'] or issue in held]
         step['holds'] = {issue: reason.strip()[:500] for issue, reason in step['holds'].items()
                          if issue in step['issues'] and reason.strip()}
-<<<<<<< HEAD
-        found, reasons = differences(step, source_parts(step, places)), step['confirmed']
-=======
         step['holds'] = held | step['holds']
         # 바꾸지 않고 확정한 값도 없는 단계는 저장할 때 다시 견주지 않는다. 승인할 때는 모두 견준다
         same = not every and before and all(base[key] == step[key] for key in (*TEXTS, 'issues', 'confirmed')) and not step['confirmed']
         found, reasons = [] if same else differences(step, source(step)), step['confirmed']
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         step['confirmed'] = {value: step['confirmed'][value].strip()[:500] for value, _ in found
                              if step['confirmed'].get(value, '').strip()}
         if (every and not is_held(step)) or not before or any(base[key] != step[key] for key in (*TEXTS, 'issues', 'confirmed')):
@@ -377,14 +263,6 @@ def check_steps(old, new, sections, every, removed, history=()):
             if base['confirmed'].get(value) != reason:
                 note('원문과 다른 값 확정', now=value, reason=reason)
         result.append(step)
-<<<<<<< HEAD
-    if len(result) < len(old):
-        raise HTTPException(400, '단계 수가 줄었어요. 화면을 새로 고친 뒤 다시 해 주세요.')
-    if lost := lost_caution(left, old, result, places):
-        raise HTTPException(400, f'원문 근거를 바꾸면서 주의사항이 빠졌어요: 「{lost[:80]}」 주의사항은 지울 수 없으니, '
-                                 '이 글이 든 원문 근거를 그대로 두거나 다른 단계의 근거에 넣어 주세요.')
-=======
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     return result, mismatches, log
 
 
@@ -400,10 +278,6 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
     stale = HTTPException(409, '다른 창에서 먼저 고쳤어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if row['revision'] != form.revision:
         raise stale
-<<<<<<< HEAD
-    old = divided(row['outline'], {section['locator']: section for section in row['sections']})
-    outline, mismatches, log = check_steps(old, store.clean([step.model_dump() for step in form.steps]), row['sections'], form.approve)
-=======
     old = divided(row['outline'], row['sections'])  # 화면에 보낸 모양과 견준다
     if form.together:
         known, source = dict(enumerate(old, 1)), source_of(row['sections'])
@@ -416,7 +290,6 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
     outline, mismatches, log = check_steps(old, store.clean([step.model_dump() for step in form.steps]),
                                            row['sections'], form.approve,
                                            {one.id: store.clean(one.reason).strip() for one in form.removed}, history)
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     if mismatches:
         return JSONResponse({'detail': '사유가 필요한 항목이 있어요. 사유를 적고 확정해 주세요.', 'code': 'source_mismatch',
                              'mismatches': mismatches}, status_code=422)

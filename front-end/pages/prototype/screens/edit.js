@@ -41,12 +41,12 @@ function editLower() {
     list = VIDEO_STEPS.map((v) => v.name)
     const v = VIDEO_STEPS[s.sel]
     editor = `
-      ${lockedPart({ title: v.name.replace(/^\d+단계 /, '') }, 'title')}
-      ${field('내용', v.caption)}
+      ${field('단계 이름', v.name)}
+      ${field('작업 내용', v.caption)}
       ${field('부품', 'M10 볼트')}
       ${field('공구', '토크 렌치')}
       ${field('규격', '40 N·m')}
-      ${lockedPart({ caution: '주의: 이미 조인 볼트는 다시 조이지 않는다.' }, 'caution')}
+      ${field('주의사항', '조인 볼트는 다시 조이지 않아요')}
       <p class="muted small">문제없다고 본 항목도 여기서 고칠 수 있어요.</p>`
   }
   return `
@@ -192,12 +192,6 @@ if (LIVE) {
   // 있던 작업 설명은 비울 수 없다. 처음부터 비어 있던 단계는 작업 설명이나 주의사항 중 하나만 있으면 된다
   const needsDetail = (doc, step) => Boolean(doc.outline.find((one) => one.id === step.id)?.detail) || !step.caution.trim()
   const blank = () => ({title: '', detail: '', part: '', tool: '', spec: '', condition: '', direction: '', caution: '', locator: '', quote: '', ordered: false, issues: []})
-  // 같은 제목 아래 단계가 여럿이면 내용의 첫 줄로 구별한다
-  const nameOf = (step, all) => {
-    const line = (step.detail || step.caution || '').split('\n')[0].slice(0, 60)
-    return (all.filter((other) => other.title === step.title).length < 2 ? step.title || line : [step.title, line].filter(Boolean).join(' · ')) || '새 단계'
-  }
-  const REFILL = '저장하면 원문 근거에서 가져와요.' // 새 단계와 원문에서 다시 가져올 단계는 제목과 주의사항이 비어 있다
 
   Pages['/edit'] = {
     title: '작업 단계 수정',
@@ -225,19 +219,10 @@ if (LIVE) {
         <p class="sub">${esc(doc.process)} · ${esc(doc.version)}</p>
         <div class="two-col">
           <section class="card form"><label>작업 단계<select id="step-select">
-            ${draft.outline.map((entry,i)=>`<option value="${i}" ${i===selected?'selected':''}>${i+1}. ${esc(nameOf(entry, draft.outline))}</option>`).join('')}
+            ${draft.outline.map((entry,i)=>`<option value="${i}" ${i===selected?'selected':''}>${i+1}. ${esc(entry.title || '새 단계')}</option>`).join('')}
           </select></label><button class="btn" type="button" id="append-step">단계 추가</button>
             ${step ? stepTools() : ''}
             ${step ? `<form id="step-editor" class="form">
-<<<<<<< HEAD
-              ${lockedPart(step, 'title', REFILL)}
-              ${step.shown_title ? `<p class="notice blue small">고친 내용과 제목의 값이 달라요. 제목은 원문 그대로 두고, 교육 자료에는 "${esc(step.shown_title)}"(으)로 넣어요.</p>` : ''}
-              <label>내용<textarea name="detail" maxlength="4000" ${step.detail ? 'required' : `placeholder="${step.title ? '주의사항만 있는 단계라 내용이 비어 있어요.' : '비워 두면 원문 근거에서 가져와요.'}"`}>${esc(step.detail)}</textarea></label>
-              ${STEP_FIELDS.map(([name, label]) => `<label>${label}<textarea name="${name}" maxlength="4000" class="short">${esc(step[name])}</textarea></label>${name === 'spec'
-                ? '<p class="muted small">규격만 바꾸면 내용에 한 번 적힌 같은 규격도 바뀌어요. 여러 곳에 있으면 내용에서 직접 고쳐 주세요.</p>' : ''}`).join('')}
-              ${hasCaution(step) || !step.title ? lockedPart(step, 'caution', step.title ? undefined : REFILL) : ''}
-              ${step.source_differs ? '<p class="notice orange small">고칠 수 없게 하기 전에 고친 글이라 원문과 달라요. <button class="link" type="button" id="refill">제목과 주의사항을 원문에서 다시 가져오기</button></p>' : ''}
-=======
               <label>작업 제목<input name="title" maxlength="${canWrite(step) ? 180 : 200}" value="${esc(step.title)}" required aria-describedby="lock-note" ${canWrite(step) ? '' : 'readonly'}></label>
               ${lockNote(step)}
               <label>작업 설명<textarea name="detail" maxlength="1600" ${needsDetail(doc, step) ? 'required' : ''}>${esc(step.detail)}</textarea></label>
@@ -247,12 +232,10 @@ if (LIVE) {
                 ? `<label>${label}<textarea name="caution" maxlength="4000" aria-describedby="caution-note lock-note" ${canWrite(step) ? '' : 'readonly'}>${esc(step.caution)}</textarea></label>
                   <p class="notice orange small" id="caution-note" ${cautionDiffers(step) ? '' : 'hidden'}>${CAUTION_NOTE} 그대로 쓰려면 저장할 때 사유를 적어요.</p>`
                 : `<label>${label}<textarea name="${name}" maxlength="4000" class="short">${esc(step[name])}</textarea></label>`).join('')}
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
               <label>원문 위치<select name="locator" required><option value="">원문 위치 선택</option>
                 ${doc.sections.map(section => `<option value="${esc(section.locator)}" ${step.locator===section.locator?'selected':''}>${esc(section.locator)}</option>`).join('')}
               </select></label>
               <label>원문 근거<textarea name="quote" maxlength="16000" required>${esc(step.quote)}</textarea></label>
-              <p class="muted small">원문 근거는 행 단위로 저장해요. 바꾸면 제목과 주의사항을 그 원문에서 다시 가져오고, 주의사항이 빠지면 저장하지 않아요.</p>
               <label>작업 사진<select name="image">
                 <option value="">사진 연결 안 함</option>
                 ${photoChoices.map(asset => `<option value="${esc(asset.name)}" ${step.image === asset.name ? 'selected' : ''}>${esc(asset.locator)} · ${esc(asset.name)}</option>`).join('')}
@@ -305,25 +288,13 @@ if (LIVE) {
         return
       }
       const form = document.getElementById('step-editor')
-      let opened = form && structuredClone(draft.outline[selected]) // 화면에 그린 단계. 규격을 적는 동안 내용은 늘 이 글에서 바꾼다
       function updateDraft() {
         if (!form || !form.isConnected) return
         const data = new FormData(form)
         const step = draft.outline[selected]
-<<<<<<< HEAD
-        // 손대지 않은 칸은 저장된 글 그대로 둔다(브라우저가 줄바꿈 글자를 바꾼다). 제목과 주의사항은 고치지 않는다
-        const typed = (name) => data.get(name) === (opened[name] || '').replace(/\r\n?/g, '\n') ? opened[name] : data.get(name)
-        step.detail = opened.detail
-        step.spec = opened.spec
-        if (typed('spec') !== opened.spec) changeSpec(step, typed('spec')) // 내용에 적힌 같은 규격도 바꾼다
-        if (typed('detail') !== opened.detail) step.detail = typed('detail') // 직접 고친 내용이 먼저다
-        for (const name of ['quote', ...STEP_FIELDS.map(([key]) => key)]) if (name !== 'spec') step[name] = typed(name)
-        step.locator = data.get('locator')
-=======
         for (const name of ['title', 'detail', 'locator', 'quote', ...STEP_FIELDS.map(([key]) => key)]) {
           if (canWrite(step) || !['title', 'caution'].includes(name)) step[name] = data.get(name)
         }
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         if (step.image !== data.get('image')) {
           step.image = data.get('image') || ''
           step.roi = null
@@ -432,20 +403,6 @@ if (LIVE) {
       if (!form) return
       form.addEventListener('input', touched)
       form.addEventListener('change', touched)
-<<<<<<< HEAD
-      // 규격을 고치고 나오면 함께 바뀐 내용을 바로 보여 준다
-      form.elements.spec.onchange = () => {
-        updateDraft()
-        opened = structuredClone(draft.outline[selected])
-        form.elements.detail.value = opened.detail
-      }
-      const refill = document.getElementById('refill')
-      if (refill) refill.onclick = () => {
-        updateDraft()
-        Object.assign(draft.outline[selected], { title: '', caution: '', source_differs: null }) // 둘 다 비워 보내면 서버가 원문에서 채운다
-        mark()
-        render()
-=======
       // 칸을 고치고 나오면 작업 설명도 바로 바꿔 보여 준다. 규칙은 내용 확인과 같다
       for (const [name] of STEP_FIELDS) {
         const box = form.elements[name]
@@ -460,7 +417,6 @@ if (LIVE) {
         const needed = needsDetail(doc, { ...draft.outline[selected], caution: form.elements.caution.value })
         form.elements.detail.required = needed
         document.getElementById('detail-note').hidden = needed
->>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
       }
       const fix = document.getElementById('fix-reading')
       if (fix) fix.onclick = () => { updateDraft(); draft.outline[selected].fix_reading = true; redraw(); document.querySelector('#step-editor [name=title]').focus({ preventScroll: true }) }
