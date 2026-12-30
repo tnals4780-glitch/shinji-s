@@ -95,8 +95,62 @@ def values(text):
     return found
 
 
-def text_of(step):
-    return '\n'.join(step[name] for name in FIELDS)
+<<<<<<< HEAD
+=======
+# 그림에서 읽은 글에만 쓴다. UNIT에 없는 단위도 수치로 보려는 것이고, 원문과 값을 견주는 규칙(values, differences)은 이것을 쓰지 않는다
+SIZE = (r'[pnμmcdhkMG]?(?:Pa|Hz|Wh|VA|Ah|lx|lm|cd|bar|cal|Ω|N|g|L|l|V|W|A)|[pnμmckMG][JFT]|d[Bb][Am]?|mol|mmHg|mmAq|mmH2O|[Tt]orr|inch|[°˚]\s*\u030a?\s*[CF]|\u030a\s*[CF]|‰|″|′′'
+        r'|도(?![면구금장색])|옴|와트|암페어|데시벨|럭스|뉴턴|헤르츠|파스칼|리터|그램|미터|밀리|센티|퍼센트|마력')
+NOT_SIZE = r'(?:ea|pcs?|sets?|qty|x|of|to|or|and|the|st|nd|rd|th|no|rev|ver|on|off|ok|ng|am|pm|led|pcb|plc|pin|kit|box)'  # 수량, 차례, 흔한 낱말
+CODE = re.compile(r'(?<![A-Za-z0-9])(?!(?:[cm]?m[23]|(?:min|s|h)-1)(?![A-Za-z0-9]))[A-Za-z]+[-_.]?\d+(?:[-_.]\d+)*')  # M8, WI-000-0001, Rev.3
+MEASURE = re.compile(rf'(?<![A-Za-z0-9.])[-±]?{NUMBER}(?:[ \t|]*(?:{SIZE})|[ \t]*(?!(?i:{NOT_SIZE})(?![A-Za-z]))[A-Za-zμΩ]{{1,3}})[23]?(?![A-Za-z0-9])')
+MEASURE_HEADER = re.compile(rf'[(\[]\s*(?:{SIZE})\s*[)\]][ \t]*[|:=]?[ \t]*{NUMBER}(?!\s*[.)]|\s*[A-Za-z0-9])')  # 힘(kN) | 5
+# 아래는 MEASURE가 못 보는 표기다. 볼트는 부품 이름이기도 해서 숫자 바로 뒤에 올 때만 본다
+AMOUNT = rf'(?<![A-Za-z0-9.])[-±]?{NUMBER}'
+KOREAN = (r'인치|피트|야드|파운드|온스|갤런|톤(?!백)|기압(?!계)|칼로리|루멘|칸델라|제곱|세제곱|평방|입방'
+          r'|킬로|메가|기가|헥토|나노|마이크로(?!스위치| 스위치)|마이크론|미크론|룩스|프로(?!그램|파일|젝트|세[스서]|토|브|펠)')
+ENGLISH = (r'(?i:inch(?:es)?|feet|foot|yards?|pounds?|ounces?|gallons?|lit(?:er|re)s?|(?:kilo|centi|milli|micro)?(?:met(?:er|re)|gram)s?|tons|tonnes?'
+           r'|degrees?|volts?|watts?|amps|amperes?|ohms?|newtons?|psi[agd]|bar[ag])')
+KNOWN = rf'(?:{SIZE}|{KOREAN}|{ENGLISH}|[cmkn]?m|k?g|k?gf|℃|%(?:RH)?|°|rpm|psi|ppm|lb|ft|in|r|h|s|sec|min)[23]?'  # 괄호 안에는 (A), (EA)처럼 다른 말도 흔해 아는 단위만 본다
+EXTRA = [
+    re.compile(rf'{AMOUNT}[ \t|]*[(\[][ \t]*{KNOWN}(?:[{DOT}]{KNOWN})*[ \t]*[)\]]'),  # 45 [N], 45(kN), 3 (L/min)
+    re.compile(rf'{AMOUNT}[ \t|]*[%°\u030a]'),  # 75 %RH, 15˚처럼 뒤에 무엇이 붙어도 단위인 기호
+    re.compile(rf'{AMOUNT}(?:[ \t]*(?:{KOREAN}|볼트)|[ \t|]+(?:{KOREAN})[ \t]*(?:\||$))', re.M),  # '2 | 인치 렌치'의 2는 순서다
+    re.compile(rf'{AMOUNT}[ \t|]*{ENGLISH}(?![A-Za-z0-9])'),
+    re.compile(rf'{AMOUNT}[ \t]*[A-Za-z가-힣]{{1,7}}/(?:(?:min|sec|s|h)(?![A-Za-z0-9])|(?:분|초|시간)(?![가-힣])|(?:분|초|시간)[로를을에이가은는])'),  # 3 rev/min, 3 줄/초
+]
+FRONT = re.compile(  # 단위나 기호가 앞에 오는 값: HRC 60, Ra ≤ 1.6, rpm | 1500, φ10. 한 글자 단위(A 3 용지)는 보지 않는다
+    r'(?:(?<![A-Za-z0-9_-])(?:HR[A-Z]|HBW?|H[Vv]|HS|(?:[Ss]hore|SHORE)[ \t]*[AD]?|R(?:a|z|y|q|t|max)|pH|(?i:rpm|psi|[mk]pa)|hPa|m?bar|N[·.*-]?m|k?gf(?:[·.*-]?c?m)?|[kM]N|[kMG]?Hz|dB|[kmμ][VAW]|k?lx|[mk]g|m[Ll]|ppm|[A-Za-z]+/(?:min|sec|s|h)'
+    r'|[μcmk]m[23]?(?![0-9]))|쇼어[ \t]*[AD]?|[섭화]씨|영하|°[CF]|[φΦØø⌀∅])'
+    rf'(?:[ \t|:=≤≥<>)\]]+[-±]?)?{NUMBER}(?![.,]?\d|[ \t]*(?:번(?!갈)|호(?!환|스)|차(?!이|단)|쪽|층|장(?!비|치|착|시)|개(?!방|폐)|명(?!령)|대(?!신|략|비)|단계))')
+INCH = re.compile(rf'{AMOUNT}(?:/\d+)?["”]')  # 1/2", 30"
+QUOTED = re.compile(r'(?<!\d)["“][^"”\n]*["”]')  # 스위치 "1"의 따옴표는 인치가 아니다
+NAMED_NUMBER = re.compile(rf'(?<![가-힣A-Za-z])(?:그림|표|도면|단계|번호|(?i:no|ch)\.?)[ \t]*{NUMBER}(?=[ \t]*(?:[(\[]|볼트))|[×*/][ \t]*{NUMBER}(?=[ \t]*볼트)')  # 그림 5(A), M8×20 볼트
+
+
+def extra(text):
+    """MEASURE가 못 보는 표기의 수치. text는 readable을 거친 글."""
+    rest = NAMED_NUMBER.sub(' ', CODE.sub(' ', text))
+    found = [re.sub(r'[)\]]', '', match[0]) for match in FRONT.finditer(text)]  # '경도(HRC) 60'은 'HRC 60'으로 적는다
+    found += [match[0] for match in (*INCH.finditer(QUOTED.sub(' ', text)), *(match for pattern in EXTRA for match in pattern.finditer(rest)))]
+    return [' '.join(one.replace('|', ' ').split()) for one in found]
+
+
+def measures(step):
+    """그림에서 읽은 단계에 적힌 수치의 모양 목록. 숫자 뒤에 단위로 보이는 글자가 있으면 모르는 단위라도 수치로 본다.
+
+    확인 항목의 문구(manuals.py)와 게시 점검(courses.py)이 함께 쓴다. 단계 번호, 수량, M8 같은 이름의 숫자는 수치가 아니다.
+    """
+    text = re.sub('[①-⑳]', ' ', f"{text_of(step)}\n{step['quote']}")
+    found = [shown for (_, unit), shown in values(text).items() if unit not in OPTIONAL]
+    text = readable(text)
+    rest = CODE.sub(' ', VALUE.sub(lambda match: ' ; ' if match[2] else match[0], text))
+    more = [' '.join(match[0].replace('|', ' ').split()) for pattern in (MEASURE, MEASURE_HEADER) for match in pattern.finditer(rest)]
+    return list(dict.fromkeys(found + more + extra(text)))
+
+
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
+def text_of(step, skip=()):
+    return '\n'.join(step[name] for name in FIELDS if name not in skip)
 
 
 def not_in(found, known):
@@ -118,30 +172,34 @@ def by_value(text):
     return bounds, turns, order
 
 
-def moved(step, common):
-    """값은 모두 원문에 있지만 붙은 자리가 바뀐 것: 순서, 몇 차, 이상·이하."""
-    mine, source = by_value(text_of(step)), by_value(step['quote'])
-    shown = values(text_of(step))
+def in_order(mine, known):
+    """mine의 값이 known에 나온 차례대로인가."""
+    first = [number for number in dict.fromkeys(known) if number in mine]
+    return list(dict.fromkeys(mine)) == first and (len(mine) != len(known) or mine == known)
+
+
+def moved(step, text, sources, common):
+    """값은 모두 원문에 있지만 붙은 자리가 바뀐 것: 순서, 몇 차, 이상·이하. sources 가운데 하나와 같으면 바뀐 것이 아니다."""
+    mine, known, shown = by_value(text), [by_value(source) for source in sources], values(text)
     result = []
     for key, words in mine[0].items():
-        if key in common and words != source[0].get(key, words):
-            old = ', '.join(sorted(source[0][key])) or '없음'
+        found = [one[0][key] for one in known if key in one[0]]
+        if key in common and found and words not in found:
+            old = ', '.join(sorted(found[0])) or '없음'
             result.append((f"{shown[key]} {', '.join(sorted(words))}".strip(), f'이상·이하 표시가 원문과 달라요. 원문: {old}'))
     swapped = set()
     for (turn, unit), found in mine[1].items():
-        known = source[1].get((turn, unit))
-        if known and not found.keys() <= known.keys() and all((number, unit) in common for number in found):
+        source = {number: text for one in known for number, text in one[1].get((turn, unit), {}).items()}
+        if source and not found.keys() <= source.keys() and all((number, unit) in common for number in found):
             swapped.add(unit)
-            result.append((f"{turn}차 {', '.join(found.values())}", f"원문은 {turn}차가 {', '.join(known.values())}이에요."))
+            result.append((f"{turn}차 {', '.join(found.values())}", f"원문은 {turn}차가 {', '.join(source.values())}이에요."))
     for unit, found in by_value(step['detail'])[2].items():
-        known = source[2].get(unit, [])
         if unit in swapped or unit == COUNT or not all((number, unit) in common for number, _ in found):
             continue
-        a, b = [number for number, _ in found], [number for number, _ in known]
-        first = [number for number in dict.fromkeys(b) if number in a]
-        if not set(a) <= set(b):  # 표의 머리글에만 단위가 있으면 차례를 알 수 없다
-            continue
-        if list(dict.fromkeys(a)) != first or (len(a) == len(b) and a != b):
+        a = [number for number, _ in found]
+        # 표의 머리글에만 단위가 있으면 차례를 알 수 없다
+        orders = [b for b in ([number for number, _ in one[2].get(unit, [])] for one in known) if set(a) <= set(b)]
+        if orders and not any(in_order(a, b) for b in orders):
             result.append((' → '.join(text for _, text in found), '값이 나오는 순서가 원문과 달라요.'))
     return result
 
@@ -166,9 +224,9 @@ def reversed_not(text, source):
     return [f'{stem}지 않는다' for stem in sorted(mine ^ known)]
 
 
-def strange_names(step):
+def strange_names(step, source):
     """원문 근거에 없는 부품과 공구. 수량은 값으로 따로 견준다."""
-    source = flat(tidy(step['quote']))
+    source = flat(tidy(source))
     lines = [('부품', step['part']), ('공구', step['tool']), *NAMED.findall(tidy(step['detail']))]
     for name, text in lines:
         words = re.split(r'[\s,/|()]+', VALUE.sub(lambda m: m[0] if m[1][0].isalpha() else ' ', tidy(text)))
@@ -176,31 +234,86 @@ def strange_names(step):
             yield f'{name}: {" ".join(text.split())}', f'원문 근거에 없는 {name}이에요.' if name == '부품' else f'원문 근거에 없는 {name}예요.'
 
 
-def differences(step):
-    """단계의 내용이 원문 근거와 다른 곳: [(화면에 보일 값, 안내)]. 관리자가 사유를 적고 확정해야 승인된다."""
-    mine, source = values(text_of(step)), values(step['quote'])
+def unlike_source(step, parts):
+<<<<<<< HEAD
+    """제목(title)과 주의사항(caution) 가운데 원문에서 온 그대로가 아닌 것. 고칠 수 없게 하기 전에 고친 매뉴얼에만 있다."""
+=======
+    """제목(title)과 주의사항(caution) 가운데 원문에서 온 그대로가 아닌 것: 관리자가 적었거나 판독을 고쳤다."""
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
+    quote, title, caution = flat(step['quote']), flat(step['title']), step['caution'].strip()
+    same = {'title': title in quote or flat(parts.title).startswith(title),
+            'caution': flat(caution) == flat(parts.caution) or all(flat(line) in quote for line in SENTENCE.split(caution))}
+    return [name for name in same if not same[name]]
+
+
+<<<<<<< HEAD
+def differences(step, parts):
+    """단계의 내용이 원문 근거와 다른 곳: [(화면에 보일 값, 안내)]. 관리자가 사유를 적고 확정해야 승인된다.
+
+    parts는 원문 근거를 제목·내용·주의사항으로 나눈 것이다(manuals.source_parts). 표의 내용은 "머리글: 값"으로 적고 제목은 위쪽 행에서
+    올 수도 있어, 원문 근거의 글만으로는 고친 것인지 알 수 없다. 제목과 주의사항은 원문에서 온 그대로면 견주지 않는다.
+    """
+    quote, caution = step['quote'], step['caution'].strip()
+    origin = f'{quote}\n{parts.detail}'
+    unlike = unlike_source(step, parts)
+    own = text_of(step, [name for name in ('title', 'caution') if name not in unlike])
+    text = text_of(step, [] if 'title' in unlike or flat(step['title']) in flat(quote) else ['title'])
+=======
+def differences(step, parts=None):
+    """단계의 내용이 원문 근거와 다른 곳: [(화면에 보일 값, 안내)]. 관리자가 사유를 적고 확정해야 승인된다.
+
+    parts는 원문 근거를 제목·내용·주의사항으로 나눈 것이다(llm.source_of). 표의 내용은 "머리글: 값"으로 적고 제목은 위쪽 행에서 올 수도 있어,
+    원문 근거의 글만으로는 고친 것인지 알 수 없다. 제목과 주의사항은 원문에서 온 그대로면 견주지 않는다. parts가 없으면 원문 근거와만 견준다.
+    """
+    quote, caution = step['quote'], step['caution'].strip()
+    own = text = text_of(step)
+    origin, needed, sources = quote, quote, [quote]
+    other_caution = any(flat(line) not in flat(quote) for line in SENTENCE.split(caution))
+    if parts:
+        unlike = unlike_source(step, parts)
+        own = text_of(step, [name for name in ('title', 'caution') if name not in unlike])
+        # 내용에도 있거나 위쪽 행에서 온 제목은 뺀다. 고칠 수 없는 제목에 남은 '하지 않는다'가 내용에서 빠진 것을 가린다
+        title = flat(step['title'])
+        text = text_of(step, [] if 'title' in unlike or title in flat(quote) and title not in flat(parts.detail) else ['title'])
+        origin, needed, sources = f'{quote}\n{parts.detail}', parts.detail, [quote, parts.detail]
+        other_caution = 'caution' in unlike
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
+    mine, source = values(own), values(origin)
     wrong = not_in(mine, source)
+    wrong = [key for key in wrong if key[1] or not any(number == key[0] and unit for number, unit in wrong)]  # '토크(N·m): 40'의 40과 40 N·m은 한 값이다
     result = [(mine[key], '원문 근거에 없는 값이에요.') for key in wrong]
     numbers = {number for number, _ in mine}
     changed = {kind(unit) for _, unit in wrong}  # 같은 단위의 값을 바꿨다고 이미 알렸으면 또 알리지 않는다
-    result += [(source[key] + ONLY_SOURCE, '원문에 있는 값이 정리한 내용에서 빠졌어요.')
-               for key in source if key[1] not in OPTIONAL and key not in mine and kind(key[1]) not in changed
+    result += [(shown + ONLY_SOURCE, '원문에 있는 값이 정리한 내용에서 빠졌어요.')
+<<<<<<< HEAD
+               for key, shown in values(parts.detail).items() if key[1] not in OPTIONAL and key not in mine and kind(key[1]) not in changed
                and not (key[1] == '토크' and key[0] in numbers)]
-    result += moved(step, mine.keys() & source.keys())
-    result += strange_names(step)
-    text = text_of(step)
-    turns = turned(text, step['quote'])
+    result += moved(step, own, [quote, parts.detail], mine.keys() & source.keys())
+=======
+               for key, shown in values(needed).items() if key[1] not in OPTIONAL and key not in mine and kind(key[1]) not in changed
+               and not (key[1] == '토크' and key[0] in numbers)]
+    result += moved(step, own, sources, mine.keys() & source.keys())
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
+    result += strange_names(step, origin)
+    turns = turned(text, origin)
     result += [(f'"{here}"', f'원문에는 "{there}"라고 적혀 있어요. 뜻이 뒤집히지 않았는지 확인해 주세요.') for here, there in turns]
-    caution = step['caution'].strip()
     warned = len(result)
-    if any(flat(line) not in flat(step['quote']) for line in SENTENCE.split(caution)):
+<<<<<<< HEAD
+    if 'caution' in unlike:
+=======
+    if other_caution:
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         result.append((f'주의사항: {caution}', '원문 근거에 그대로 없는 주의사항이에요.'))
     elif not caution:
         result += [(f'주의사항: {line.strip()}{ONLY_SOURCE}', '원문의 주의사항이 정리한 내용에서 빠졌어요.')
-                   for line in WARNING.findall(normalize('NFKC', step['quote'])) if flat(line) not in flat(text)]
+                   for line in WARNING.findall(normalize('NFKC', quote)) if flat(line) not in flat(text)]
     if len(result) == warned:  # 주의사항이 다르다고 이미 알렸으면 같은 문장을 또 알리지 않는다
         result += [(f'"{words}"', '원문과 한쪽에만 있는 말이에요. 뜻이 뒤집히지 않았는지 확인해 주세요.')
-                   for words in reversed_not(text, step['quote'])]
+<<<<<<< HEAD
+                   for words in reversed_not(text, quote)]
+=======
+                   for words in reversed_not(text, origin)]
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
     return list(dict.fromkeys(result))
 
 

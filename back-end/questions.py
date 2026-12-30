@@ -9,8 +9,10 @@ import threading
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+import llm
 import store
 from auth import admin_user
+from manuals import divided, source_parts
 from values import differences
 
 try:
@@ -64,7 +66,7 @@ def ai_problem():
 def ai_note():
     """서버 상태와 매뉴얼 변환 화면에 보여 줄 이유. 쓸 수 있으면 빈 글자."""
     code = ai_problem()
-    return code and {'connection': 'AI가 꺼져 있어요. 서버 PC에서 AI를 켜 주세요. 그동안 실패한 매뉴얼은 매뉴얼 변환에서 "다시 시도"를 누르면 돼요.',
+    return code and {'connection': 'AI가 꺼져 있어요. 서버 PC에서 AI를 켜 주세요. 켜면 기다리던 매뉴얼을 저절로 이어서 정리해요.',
                      'missing_model': MODEL_ERRORS['missing_model']}.get(code, 'AI가 응답하지 않아요. 서버 담당자에게 알려 주세요.')
 
 
@@ -121,7 +123,13 @@ def ask(body: Question, admin=Depends(admin_user)):
         raise HTTPException(503, model_error(err.detail)) from None
     finally:
         in_line.release()
-    outline = row['outline']
+    work = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (body.manual,))
+<<<<<<< HEAD
+    places = {section['locator']: section for section in work['sections']}
+    outline = divided(row['outline'], places)
+=======
+    outline, origin = llm.divided(row['outline'], work['sections']), llm.source_of(work['sections'])
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     def shown(one, **extra):
         return {'step': one['step_no'], 'page': one['page'], 'title': one['title'], **extra}
@@ -130,14 +138,26 @@ def ask(body: Question, admin=Depends(admin_user)):
         step = outline[one['step_no'] - 1] if one['step_no'] <= len(outline) else {}
         # 아직 확인하지 않은 문구, 원문과 다른 값, 다르지만 확정한 값. 답을 믿기 전에 봐야 한다
         checks = [*step.get('issues', []), *(f'{value}: {step["confirmed"][value]} (확정한 사유)' if value in step.get('confirmed', {})
-                  else f'{value}: {why}' for value, why in (differences(step) if step else []))]
-        # 답에 주의사항이 빠질 수 있어 단계에 적힌 주의사항을 출처와 함께 보여 준다
-        return shown(one, detail=one['detail'] or one['title'], quote=one['quote'], caution=step.get('caution', ''), checks=checks)
+<<<<<<< HEAD
+                  else f'{value}: {why}' for value, why in (differences(step, source_parts(step, places)) if step else []))]
+        # 주의사항은 원문 그대로다. AI가 고쳐 쓰지 않도록 답에 섞지 않고 따로 보낸다. 주의사항만 있는 단계는 detail이 비어 있다
+        return shown(one, detail=one['detail'], quote=one['quote'], caution=one['caution'], checks=checks)
+=======
+                  else f'{value}: {why}' for value, why in (differences(step, origin(step)) if step else []))]
+        # 주의사항은 매뉴얼에 적힌 그대로다. AI가 고쳐 쓰지 않도록 답에 섞지 않고 따로 보낸다. 주의사항만 있는 단계는 detail이 비어 있다
+        return shown(one, detail=one['detail'], quote=one['quote'], caution=one.get('caution', step.get('caution', '')), checks=checks)
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
 
     return {
         # 매뉴얼은 이미 골랐으므로 choose_document는 "무엇의 순서인지 모르겠다"는 뜻이다
         'status': 'unclear' if result.status == 'choose_document' else result.status,
-        'answer': result.answer, 'generated': result.generated, 'approved': row['status'] == 'approved',
+        # AI가 쓴 답은 한 줄이고, 그 아래 줄은 sources에도 있는 주의사항이다
+        'answer': result.answer.split('\n')[0] if result.generated else result.answer,
+<<<<<<< HEAD
+        'generated': result.generated, 'cautions_only': result.cautions_only, 'approved': row['status'] == 'approved',
+=======
+        'generated': result.generated, 'cautions_only': getattr(result, 'cautions_only', False), 'approved': row['status'] == 'approved',
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         'sources': [source(one) for one in result.sources],
         'omitted': [shown(one, reason=one['reason']) for one in result.omitted],
     }

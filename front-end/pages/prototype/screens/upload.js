@@ -15,7 +15,7 @@ Pages['/upload'] = {
           <label class="drop" id="drop">
             <input type="file" id="file" accept="application/pdf" class="hidden-file" aria-label="PDF 고르기" />
             <span id="dropText">PDF를 끌어 놓거나 눌러서 고르세요<br />
-              <span class="muted small">텍스트형 PDF · 50MB·500쪽 이하</span></span>
+              <span class="muted small">PDF · 스캔본 가능 · 50MB·500쪽 이하</span></span>
           </label>
           <div class="card form">
             <label>매뉴얼 이름<input id="name" placeholder="예: 판넬 조립 작업지침서" /></label>
@@ -115,7 +115,7 @@ ${`
     check()
     // AI가 꺼져 있으면 올리기 전에 알린다
     if (LIVE) Api.llm().then(({ problem }) => {
-      if (problem && $('aiNote')) $('aiNote').innerHTML = '<div class="notice orange small" role="status"><strong>지금은 AI를 쓸 수 없어요.</strong> 올린 PDF는 저장되지만 내용 정리는 되지 않아요. AI를 켠 뒤 매뉴얼 변환에서 "다시 시도"를 누르면 이어서 정리해요.</div>'
+      if (problem && $('aiNote')) $('aiNote').innerHTML = '<div class="notice orange small" role="status"><strong>지금은 AI를 쓸 수 없어요.</strong> 올린 PDF는 저장해 두고, AI가 켜지면 저절로 이어서 정리해요.</div>'
     }, () => {})
     $('file').onchange = (e) => pickFile(e.target.files[0])
     $('drop').ondragover = (e) => e.preventDefault()
@@ -141,7 +141,11 @@ ${`
         $('bar').style.width = m.status === 'waiting' ? '60%' : '80%'
         $('progressText').textContent = m.status === 'waiting'
           ? `다 올렸어요. ${m.ahead ? `차례를 기다리는 중 · 앞 순서 ${m.ahead}개` : '곧 변환을 시작해요'}`
-          : '변환 중 · 텍스트와 표를 읽고 있어요.'
+<<<<<<< HEAD
+          : '변환 중 · 글자와 표, 그림을 읽고 단계로 나누고 있어요.'
+=======
+          : `변환 중 · ${m.progress || '텍스트와 표를 읽고 있어요.'}`
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         await new Promise((resolve) => setTimeout(resolve, 2000))
         if (!onPage()) return null
         try { m = await Api.manual(m.id); misses = 0 } catch (err) {
@@ -170,7 +174,7 @@ ${`
       form.append('background', 'true')
       form.append('file', picked)
       try {
-        // 올리기는 실제 보낸 양(0~60%), 그 뒤는 대기 중·변환 중 상태를 보여 준다(변환 단계별 진행률은 서버가 알려 주지 않음)
+        // 올리기는 실제 보낸 양(0~60%), 그 뒤는 대기 중·변환 중 상태를 보여 준다(스캔한 쪽은 몇 번째를 읽는지 서버가 progress로 알려 준다)
         const sent = await Api.upload(form, (part) => { sending = { part }; showSending() })
         sending = null
         uploadDraft = {}
@@ -183,11 +187,19 @@ ${`
         if (!m) return
         $('bar').style.width = '100%'
         if (m.status === 'llm_wait') {
-          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI 연결 대기 중이라, AI가 연결되면 작업 단계를 정리해요.`
+<<<<<<< HEAD
+          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI가 꺼져 있어요. 서버 PC에서 AI를 켜면 저절로 이어서 정리해요.`
+          return go('/home')
+        }
+        openJob(m)
+        if (m.status === 'unreadable') throw new Error(m.error || '파일을 읽지 못했어요. PDF가 바르게 열리는지 확인해 주세요.')
+=======
+          homeState.done = `매뉴얼을 올렸어요: ${esc(m.process)}. 지금은 AI를 쓸 수 없어 기다리고 있어요. AI가 켜지면 저절로 이어서 정리해요.`
           return go('/home')
         }
         openJob(m)
         if (m.status === 'unreadable') throw Object.assign(new Error(m.error || '파일을 읽지 못했어요. 텍스트형 PDF인지 확인해 주세요.'), { kept: true })
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         setTimeout(() => { if (onPage()) go('/review') }, 300)
       } catch (err) {
         const failed = sending // 보내다가 실패했다

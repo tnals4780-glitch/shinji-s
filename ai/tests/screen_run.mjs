@@ -19,25 +19,31 @@ const document = {
     const tag = html.match(new RegExp(`<[^>]*\\sid="${id}"[^>]*>`))?.[0]
     if (!tag) return null
     return elements[id] ??= { id, value: attribute(tag, 'value') ?? '', disabled: /\sdisabled[\s>]/.test(tag),
-      isConnected: true, focus() {}, remove() {}, addEventListener() {}, elements: { image: {}, locator: {}, caution: {}, quote: {} } }
+<<<<<<< HEAD
+      isConnected: true, focus() {}, remove() {}, addEventListener() {}, elements: { image: {}, locator: {}, spec: {} } }
+=======
+      isConnected: true, focus() {}, remove() {}, scrollIntoView() {}, addEventListener() {}, elements: tag.startsWith('<form') ? fields(id) : {} }
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
   },
 }
-// 브라우저처럼 폼에 그려진 값(고른 option, 체크한 칸)을 읽는다
-class FormData {
-  constructor(form) {
-    this.values = {}
-    const body = html.slice(html.indexOf(`id="${form.id}"`), html.indexOf('</form>'))
-    for (const [tag] of body.matchAll(/<input[^>]*>/g)) {
-      const box = attribute(tag, 'type') === 'checkbox'
-      if (!box || /\schecked[\s>]/.test(tag)) this.values[attribute(tag, 'name')] = box ? 'on' : attribute(tag, 'value')
-    }
-    for (const [, tag, text] of body.matchAll(/(<textarea[^>]*>)([\s\S]*?)<\/textarea>/g)) this.values[attribute(tag, 'name')] = unescape(text)
-    for (const [, tag, list] of body.matchAll(/(<select[^>]*>)([\s\S]*?)<\/select>/g)) {
-      const options = [...list.matchAll(/<option[^>]*>/g)].map(([option]) => option)
-      this.values[attribute(tag, 'name')] = attribute(options.find((option) => /\sselected[\s>]/.test(option)) ?? options[0], 'value')
-    }
-    Object.assign(this.values, form.typed)
+// 브라우저처럼 폼에 그려진 칸(고른 option, 체크한 칸)을 읽는다: {이름: {value, readOnly}}
+function fields(id) {
+  const found = {}
+  const body = html.slice(html.indexOf(`id="${id}"`), html.indexOf('</form>'))
+  const add = (tag, value) => { found[attribute(tag, 'name')] = { value, readOnly: /\sreadonly[\s>]/.test(tag) } }
+  for (const [tag] of body.matchAll(/<input[^>]*>/g)) {
+    const box = attribute(tag, 'type') === 'checkbox'
+    if (!box || /\schecked[\s>]/.test(tag)) add(tag, box ? 'on' : attribute(tag, 'value'))
   }
+  for (const [, tag, text] of body.matchAll(/(<textarea[^>]*>)([\s\S]*?)<\/textarea>/g)) add(tag, unescape(text))
+  for (const [, tag, list] of body.matchAll(/(<select[^>]*>)([\s\S]*?)<\/select>/g)) {
+    const options = [...list.matchAll(/<option[^>]*>/g)].map(([option]) => option)
+    add(tag, attribute(options.find((option) => /\sselected[\s>]/.test(option)) ?? options[0], 'value'))
+  }
+  return found
+}
+class FormData {
+  constructor(form) { this.values = Object.fromEntries(Object.entries(form.elements).map(([name, field]) => [name, field.value])) }
   get(name) { return this.values[name] ?? null }
   has(name) { return name in this.values }
 }
@@ -80,7 +86,11 @@ async function drive(text) {
       editState.step = action.step + 1
       render()
       const form = el('step-editor')
-      form.typed = action.typed
+      for (const [name, value] of Object.entries(action.typed)) {
+        const field = form.elements[name] ??= {} // 체크하지 않은 칸은 폼에 없다
+        field.value = value
+        if (!field.readOnly) field.onchange?.()
+      }
       await form.onsubmit({ preventDefault() {}, submitter: {} })
       await settle()
     } else {
@@ -89,8 +99,16 @@ async function drive(text) {
       if (index < 0) throw new Error('항목이 없음: ' + action.issue)
       reviewState.index = index
       if (action.do === 'confirm') {
-        reviewState.choice = reviewItems()[index].candidates[0][0]
+<<<<<<< HEAD
+        if (action.value === undefined) reviewState.choice = reviewItems()[index].candidates[0][0]
         render()
+        if (action.value !== undefined) el('typed').oninput({ target: { value: action.value } })
+=======
+        const item = reviewItems()[index], step = reviewState.doc.outline[item.stepIndex], field = fixField(step, item.field)
+        Object.assign(reviewState, action.value === undefined ? { choice: '0' } : { choice: 'change', field, typed: fieldValue(step, field) })
+        render()
+        if (action.value !== undefined) { el('typed').value = action.value; el('typed').oninput() }
+>>>>>>> 1365ca186f3b5abe861ecb04fe34c7d995c60272
         await press('next')
       } else {
         render()
@@ -103,7 +121,8 @@ async function drive(text) {
     if (saves !== before + 1 || reviewState.error) throw new Error('저장되지 않음: ' + (reviewState.error || action.do))
   }
   return JSON.stringify({
-    items: items.map(({ apply, ...item }) => item), review, edit, outline: reviewState.doc.outline,
+    items: items.map(({ apply, ...item }) => item), review, edit,
+    outline: reviewState.doc.outline.map(({ id, together, from_image, fix_reading, ...step }) => step), // 서버가 저장하는 모양
     left: reviewItems().map(({ issue, held }) => ({ issue, held })), after: (location.hash = '#/review', Pages['/review'].render()),
   })
 }
