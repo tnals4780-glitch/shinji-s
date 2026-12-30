@@ -45,7 +45,7 @@ function editLower() {
       ${field('작업 내용', v.caption)}
       ${field('부품', 'M10 볼트')}
       ${field('공구', '토크 렌치')}
-      ${field('규격', '40 N·m')}
+      ${field('규격', 'M10')}
       ${field('주의사항', '조인 볼트는 다시 조이지 않아요')}
       <p class="muted small">문제없다고 본 항목도 여기서 고칠 수 있어요.</p>`
   }
