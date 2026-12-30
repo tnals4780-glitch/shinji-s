@@ -1066,7 +1066,7 @@ def _search_sources(sections, facets, order, specs, names, pairs, every_caution=
         lines = [line.strip() for line in section["text"].splitlines() if line.strip()]
         is_table = locator.endswith(" 표")
         process = _process_row(lines, locator)
-        cautions, listed = caution_rows(lines) if "caution" in facets else (set(), set())
+        cautions, listed = caution_rows(lines, section.get("grid", "")) if "caution" in facets else (set(), set())
         header, header_row = "", 0
         for row, quote in enumerate(lines, 1):
             # "주의사항" 제목 행은 그 아래 행이 답이다.

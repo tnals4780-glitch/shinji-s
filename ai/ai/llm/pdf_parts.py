@@ -115,6 +115,11 @@ TOOL_NAME = re.compile(r"렌치|드라이버|드릴|스패너|펜치|니퍼|플�
 PICTURE = re.compile(r"사진|그림|도면|photo|image|picture", re.I)
 LABEL_ONLY = re.compile(rf"(?:{FORM_LABEL.pattern}|사용|연결|고정|체결|소요|및|bolt|target|[/·().:\s])+", re.I)
 INDEX = re.compile(r"\d{1,3}(?:\s+\d{1,3})*")
+NAME_LABEL = re.compile(r"(?:tool|공구|장비|note|비고|(?:특이|유의|주의|안전|참고|기타|전달)(?:\s*(?:사항|수칙))?|품명|부품명?|자재)(?:란|s)?$", re.I)  # 이름이나 알릴 말을 적는 칸
+NOTE_LABEL = re.compile(r"(?:비고|참고|notes?)(?:란|\s*사항)?", re.I)  # 다른 공정의 이름을 적기도 하는 칸
+AMOUNT_LABEL = re.compile(r"토크|torque|time|시간|공수|수량|개수|횟수|규격|사양", re.I)  # 숫자가 값인 칸
+NAME_WIDTH = 20  # pt. 이름 두 글자가 들어갈 너비
+UNIT = re.compile(r"[A-Za-z℃°%Ωμ·⋅./²³\s]{1,8}|초|분|시간|개|회|매|장|본|식|조|인|명", re.I)
 QUANTITY = re.compile(r"\d+(?:[.,]\d+)?\s*(?:EA|개|SET|PCS|조|식)?", re.I)
 
 
@@ -490,6 +495,7 @@ def read_layout(section, carried=None):
     """모델에 보낼 행을 고르고, 모델 없이 정할 수 있는 제목·주의사항 묶음·공정표를 찾는다.
 
     carried: 앞 쪽의 마지막 표. 머리글 없이 이어진 표의 열 이름을 여기서 가져온다.
+    section["grid"]: 서버가 넘긴 표의 칸 자리(_grid).
     section["over_tables"]: 따로 넘어온 표의 바로 위 행 번호(rows_over_tables). 같은 글 안의 표는 여기서 찾는다.
     """
     from ai.llm.pdf_tables import read_tables  # pdf_tables가 이 모듈을 쓰므로 여기서 불러온다.
@@ -883,8 +889,25 @@ def _label_text(text):
     return text.rstrip(".:： ")
 
 
-def _table_rows(section, lines):
+def _grid(section, lines):
+    """서버가 넘긴 표의 칸 자리(back-end/pdf.py의 grid_of): (줄마다 열 하나에 기호 하나, {열: 너비}). 없거나 글과 어긋나면 비어 있다.
+
+    # 글이 있는 칸의 시작, > 왼쪽 칸이 이어진 자리, ^ 윗줄의 칸이 이어진 자리, . 빈칸
+    """
+    *grid, widths = (section.get("grid") or "").split("\n")
+    counts = [sum(bool(cell.strip()) for cell in line.split("|")) for line in lines]
+    return (grid, dict(enumerate(map(int, widths.split()), 1))) if grid and [marks.count("#") for marks in grid] == counts else ([], {})
+
+
+def _table_rows(section, lines, grid):
     """행마다 (행 번호, [(첫 열, 끝 열, 글)], 이 행이 차지한 열). 병합된 자리는 앞 칸의 너비로 셈한다."""
+    if grid:
+        for number, (line, marks) in enumerate(zip(lines, grid), 1):
+            starts = [found.span() for found in re.finditer("#>*", marks)]
+            texts = filter(None, map(str.strip, line.split("|")))
+            yield (number, [(start + 1, end, text) for (start, end), text in zip(starts, texts)],
+                   {column for column, mark in enumerate(marks, 1) if mark != "^"})
+        return
     merged = {tuple(cell) for cell in section.get("merged_cells", ())}
     down = {tuple(cell) for cell in section.get("merged_down", ())}  # 윗행에서 이어진 칸
     for number, line in enumerate(lines, 1):
@@ -901,7 +924,7 @@ def _table_rows(section, lines):
 
 
 def _is_label(text):
-    return (len(text) <= 24 and bool(FORM_LABEL.search(text)) and not TOOL_NAME.search(text)
+    return (len(text) <= 24 and bool(FORM_LABEL.search(_label_text(text))) and not TOOL_NAME.search(text)
             and not re.search(r"\d", text) and not SENTENCE.search(text))
 
 
@@ -923,18 +946,46 @@ def _process_title(cells):
 
 
 def _forms(section, lines):
-    if not any("|" in line and PROCESS_NAME.match(line.strip(" |")) for line in lines):
+    if not any(PROCESS_NAME.match(line.strip(" |")) for line in lines):
         return []
-    rows = list(_table_rows(section, lines))
-    starts = [index for index, (number, cells, _) in enumerate(rows) if "|" in lines[number - 1] and _process_title(cells)[0]]
-    forms = [_form(rows[start:end], lines) for start, end in zip(starts, [*starts[1:], len(rows)])]
+    grid, widths = _grid(section, lines)
+    # 칸 자리를 알면 "공정명: 덮개 조립"처럼 글이 한 칸에만 있어도 표의 행이다.
+    table = {number for number, line in enumerate(lines, 1) if "|" in line} if not grid else range(1, len(lines) + 1)
+    rows = list(_table_rows(section, lines, grid))
+    starts = [index for index, (number, cells, _) in enumerate(rows) if number in table and _process_title(cells)[0]]
+    if grid:
+        starts = _form_starts(rows, lines, starts)
+    forms = [_form(rows[start:end], lines, widths) for start, end in zip(starts, [*starts[1:], len(rows)])]
     return [form for form in forms if form]
 
 
-def _form(rows, lines):
-    """공정명부터 다음 공정명 앞까지를 한 단계로 읽는다. 값마다 가장 많이 겹치는 위쪽 머리글을 붙인다."""
+def _form_starts(rows, lines, found):
+    """공정명이 적힌 행(found) 가운데 양식이 시작하는 행. 비고 칸에 적힌 "공정명: 포장"만 값으로 둔다. 두 단계가 하나로 합쳐지는 것이 더 나쁘므로 애매하면 새 단계다."""
+    starts = []
+    for index, end in zip(found, [*found[1:], len(rows)]):
+        (start, last, text), *beside = rows[index][1]
+        header = next((cell for _, cells, _ in reversed(rows[:index]) if _is_label_row(cells) for cell in cells if cell[0] <= start <= cell[1]), None)
+        begins = not starts or bool(PROCESS_NAME.fullmatch(text)) or not header or not NOTE_LABEL.fullmatch(_label_text(header[2]))
+        if not begins and (not beside or _is_label_row(beside)):  # 같은 줄에 다른 값이 있으면 값을 적은 줄이다
+            title = rows[starts[-1]][1][0]
+            if start == title[0]:  # 양식의 맨 왼쪽 열이 비고다. 비고와 너비가 다르거나 앞 공정명과 같은 모양이면 새 단계다.
+                begins = header[:2] != (start, last) or title[:2] == (start, last) and not PROCESS_NAME.fullmatch(title[2])
+            else:  # 아래에 그 열부터 머리글 줄과 값이 있으면 새 단계다.
+                below = [cells for number, cells, _ in rows[index + 1:end + 1] if cells and not _is_document_info(_view(lines[number - 1]))]
+                first = next((place for place, cells in enumerate(below) if cells[0][0] == start and _is_label_row(cells)), len(below))
+                begins = any(cell[0] == start for cells in below[first + 1:] if not _is_label_row(cells) for cell in cells)
+        if begins:
+            starts.append(index)
+    return starts
+
+
+def _form(rows, lines, widths):
+    """공정명부터 다음 공정명 앞까지를 한 단계로 읽는다. 값마다 가장 넓게 겹치는 위쪽 머리글을 붙인다. widths: {열: 너비}. 칸 자리를 모르면 비어 있다."""
     title, extra = _process_title(rows[0][1])
     above, headers = {}, 0
+
+    def wide(start, end):
+        return sum(widths.get(column, 1) for column in range(start, end + 1))
 
     def put(cells, covered):
         record, single = any(RECORD_LABEL.search(text) for _, _, text in cells), len(cells) == 1
@@ -944,38 +995,98 @@ def _form(rows, lines):
             above.pop(column, None)
         for start, end, text in cells:
             label = _Label(_label_text(text), start, end, record and not single, single and not keep)
+            counts.pop(label, None)
             for column in range(start, end + 1):
                 above.setdefault(column, label) if keep else above.__setitem__(column, label)
 
-    def label_of(start, end):
-        found = Counter(above[column] for column in range(start, end + 1) if column in above)
-        if sum(count == label.end - label.start + 1 for label, count in found.items()) > 2:
-            return None  # 여러 칸을 다 덮는 넓은 칸. 사진 위의 글자다.
+    def label_of(start, end, text):
+        found = Counter()
+        for column in range(start, end + 1):
+            if column in above:
+                found[above[column]] += wide(column, column)
+        whole = [label for label in found if start <= label.start and label.end <= end]
+        if len(whole) > 2:  # 여러 칸을 다 덮는 넓은 칸. 문장이면 맨 왼쪽 머리글의 값이고, 짧은 글은 사진 위의 글자다.
+            return whole[0] if SENTENCE.search(text) else None
+        # 머리글 여러 개에 걸쳐 합친 칸은 왼쪽 머리글의 값이다. 앞 머리글에 조금 걸친 것은 선이 어긋난 것이다.
+        if whole and whole[0] is next(label for label in found if label in whole or found[label] >= NAME_WIDTH):
+            return whole[0]
         if found:
             return max(found, key=lambda label: (found[label], -label.start))
         return next((above[column] for column in range(start - 1, 0, -1) if column in above), None)
 
+    def beside_of(cells, place, label):
+        """같은 머리글의 바로 옆 칸에 적힌 글"""
+        return cells[place + 1][2] if place + 1 < len(cells) and label_of(*cells[place + 1]) is label else ""
+
+    def is_first(cells, place, label):
+        return not place or label_of(*cells[place - 1]) is not label
+
+    def is_index(cells, place, label):
+        """이름이나 값 앞에 적은 순번인가. 숫자만으로는 값이 되지 않는 공구와 비고 말고는, 바로 옆 칸에 값이 적혀 있을 때만 순번으로 보고 뺀다."""
+        start, end, text = cells[place]
+        beside, last = beside_of(cells, place, label), counts.get(label)
+        if _column_kind(label.text) == "index":
+            return True
+        if not widths:
+            return (label, start) in places or not label.single and (bool(beside) or label.end > end)
+        if label.single:
+            return False
+        if NAME_LABEL.search(label.text) or _column_kind(label.text) == "work":  # 이름이나 글을 적는 칸
+            return bool(beside) or wide(end + 1, label.end) >= NAME_WIDTH and (text == "1" or last is not None or heading_name(label.text) == "공구")
+        # 숫자가 값일 수 있는 칸. 2 | EA는 값이고, 순번은 같은 머리글의 맨 앞에 하나뿐이다.
+        if not beside or UNIT.fullmatch(beside) or not is_first(cells, place, label):
+            return False
+        if last is not None and (int(text.split()[0]) in (1, last + 1) or not INDEX.fullmatch(beside)):
+            return True
+        if text != "1":
+            return False
+        if INDEX.fullmatch(beside):  # 토크의 1 | 35는 순번과 값이다. 범위라면 이렇게 벌어지지 않는다. 시간의 1 | 30은 1분 30초일 수 있다.
+            return beside.isdigit() and int(beside) >= 5 and bool(re.search("토크|torque", label.text, re.I))
+        return bool(re.search(r"\d", beside)) or not AMOUNT_LABEL.search(label.text)
+
+    def count(below):
+        """머리글 아래로 1, 2, 3…이 이어지고 옆에 값을 적은 줄이 있으면 순번을 적은 머리글이다. 단위 없이 "1 | 7", "2 | 43"으로 적어도 순번이다."""
+        firsts = defaultdict(list)
+        for _, cells, _ in below if widths else ():
+            if cells and _is_label_row(cells):
+                break
+            for place, (start, end, text) in enumerate(cells):
+                label = label_of(start, end, text)
+                if label and not label.single and is_first(cells, place, label) and wide(end + 1, label.end) >= NAME_WIDTH:
+                    firsts[label].append((text, beside_of(cells, place, label)))
+        for label, found in firsts.items():
+            if (len(found) > 1 and [text for text, _ in found] == [str(number) for number in range(1, len(found) + 1)]
+                    and any(beside for _, beside in found) and not any(UNIT.fullmatch(beside) for _, beside in found)):  # 1 | EA와 2 | EA는 수량이다
+                counts[label] = 0
+
+    # counts: {순번을 적은 머리글: 마지막 순번}, places: 칸 자리를 모르는 표에서 순번이 있던 (머리글, 열)
+    lines_out, slots, cautions, read, counts, places, begins, measures = [], {}, [], [], {}, set(), [], {}
     if extra and _is_label_row(extra):
         put(extra, set())
         headers += 1
-    lines_out, slots, cautions, read, indexes, numbered, measures = [], {}, [], [], set(), 0, {}
-    for number, cells, covered in rows[1:]:
+        count(rows[1:])
+    for index, (number, cells, covered) in enumerate(rows[1:], 2):
         if not cells or not _usable(lines[number - 1]) or _is_document_info(_view(lines[number - 1])):
             continue
         if _is_label_row(cells):
             put(cells, covered)
             headers += 1
+            count(rows[index:])
             measures.update({label: number for label in above.values() if heading_name(label.text) in MEASURED and label not in measures})
             continue
-        numbered += bool(TABLE_NUMBER.match(_view(lines[number - 1])))
+        lead = label_of(*cells[0]) if widths else None
+        begins.append((cells[0][0] if widths else 0, bool(TABLE_NUMBER.match(_view(lines[number - 1])))
+                       and not (lead and (NAME_LABEL.search(lead.text) or AMOUNT_LABEL.search(lead.text)))))
         record = []
         for place, (start, end, text) in enumerate(cells):
-            label = label_of(start, end)
-            following = label_of(*cells[place + 1][:2]) if place + 1 < len(cells) else None
-            if label and INDEX.fullmatch(text) and (_column_kind(label.text) == "index" or not label.single and (
-                    label.end > end or following is label or (label, start) in indexes)):
-                indexes.add((label, start))  # 칸 안의 순번. 빈 양식 줄에는 순번만 있다.
-                continue
+            label = label_of(start, end, text)
+            if label and INDEX.fullmatch(text):
+                index, written = is_index(cells, place, label), int(text.split()[-1])
+                if index or written == counts.get(label, written) + 1:  # 옆이 비어 값으로 남기는 번호도 차례는 센다
+                    counts[label] = written
+                if index:
+                    places.add((label, start))
+                    continue  # 칸 안의 순번. 빈 양식 줄에는 순번만 있다.
             read.append((number, label.text if label else "", text))
             measures.pop(label, None)
             if label and _column_kind(label.text) == "caution":
@@ -1000,7 +1111,8 @@ def _form(rows, lines):
                 lines_out.append(slots[label])
         if record:
             lines_out.append(record)
-    # 번호마다 작업이 있는 보통의 작업표는 행마다 한 단계로 둔다.
+    # 번호마다 작업이 있는 보통의 작업표는 행마다 한 단계로 둔다. 첫 열의 작업 번호만 센다. 첫 열의 토크가 아래로 합쳐진 줄은 공구의 순번으로 시작한다.
+    numbered = sum(number for column, number in begins if column == min(begins)[0])
     if not headers or not (lines_out or cautions) or (headers == 1 and numbered > 1):
         return None
     read += [(number, label.text, "") for label, number in measures.items()]
@@ -1021,9 +1133,9 @@ def table_header(section):
     return next((text for text in section["text"].splitlines() if is_header(text)), "")
 
 
-def caution_rows(lines):
-    """주의사항이 적힌 행 번호(1부터)와, 아래에 주의사항이 딸린 제목 행 번호."""
-    blocks = [block for block in read_layout({"text": "\n".join(lines)}).blocks if block.parts.caution and not block.parts.detail]
+def caution_rows(lines, grid=""):
+    """주의사항이 적힌 행 번호(1부터)와, 아래에 주의사항이 딸린 제목 행 번호. grid: 표의 칸 자리(_grid)"""
+    blocks = [block for block in read_layout({"text": "\n".join(lines), "grid": grid}).blocks if block.parts.caution and not block.parts.detail]
     listed = {row for block in blocks for row in block.rows}
     names = {row for row in listed if is_caution_heading(lines[row - 1])}
     return (listed - names) | {row for row, text in enumerate(lines, 1) if row not in listed

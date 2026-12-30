@@ -1,9 +1,12 @@
 """PDF 읽기: 쪽마다 글과 표를 꺼내고, 그림으로 읽어야 할 스캔 쪽을 고르고, 원문 쪽 그림을 만든다."""
 import io
 import logging
+import math
 import re
 import threading
+from bisect import bisect_left
 from collections import Counter
+from itertools import zip_longest
 
 import pdfplumber
 import pypdfium2
@@ -23,6 +26,7 @@ SCAN_CHARS = 225
 # 번호로 시작하거나 문장으로 끝나는 줄. 머리글에는 이런 글이 드물다
 SENTENCE = re.compile(r'\(?\d{1,2}[.)](?!\d)|[①-⑳Ⅰ-Ⅻ]|.*(?:[.!?]|다|시오|세요|할것|금지)$')
 PICTURE = 0.03  # 쪽 넓이의 3%가 안 되는 로고와 도장은 그림으로 세지 않는다. ai/ai/llm/pdf_retrieval.py와 같다
+NARROW = 10  # pt. 글이 들어가지 않는 이보다 좁은 틈은 열이 아니라, 같은 세로선이 줄마다 어긋난 것으로 본다
 
 
 class UnreadablePdf(ValueError):
@@ -70,8 +74,47 @@ def one_line(text):
     return result
 
 
-def read_page(page):
-    """(표 밖의 글 줄 목록, 표 목록). 표는 행마다 칸 목록이고, 칸 위치를 맞춰 볼 수 있게 빈칸도 남긴다."""
+def columns_of(table, rows):
+    """({세로선의 x: 열 번호}, 열마다의 너비). 글이 든 칸이 사라지지 않는 데까지, 좁은 틈을 두고 어긋난 세로선을 한 열로 묶는다."""
+    ends = {}  # 세로선마다, 거기서 시작하며 글이 든 가장 좁은 칸의 오른쪽 끝
+    for line, texts in zip(table.rows, rows):
+        for cell, text in zip(line.cells, texts):
+            if cell and text:
+                ends[cell[0]] = min(cell[2], ends.get(cell[0], cell[2]))
+    columns, starts, last, end = {}, [], 0, 0
+    for x in sorted({cell[0] for cell in table.cells}):
+        if not starts or x - last >= NARROW or x > end - 0.5:
+            starts.append(x)
+            end = math.inf
+        columns[x], last, end = len(starts) - 1, x, min(end, ends.get(x, end))
+    return columns, [round(right - left) for left, right in zip(starts, [*starts[1:], max(cell[2] for cell in table.cells)])]
+
+
+def grid_of(table, rows):
+    """빈 행을 뺀 줄마다 열 하나에 기호 하나를 적은 칸 자리와, 마지막 줄에 열마다의 너비(pt). 줄마다 글이 있는 칸뿐이면 ''.
+
+    # 글이 있는 칸의 시작, > 왼쪽 칸이 이어진 자리, ^ 윗줄의 칸이 이어진 자리, . 빈칸
+    """
+    lines, (columns, widths) = table.rows, columns_of(table, rows)
+    lefts, tops = list(columns), [min(cell[1] for cell in line.cells if cell) for line in lines]
+    marks = [['.'] * len(widths) for _ in lines]
+    for at, (line, texts) in enumerate(zip(lines, rows)):
+        for cell, text in zip(line.cells, texts):
+            if not cell:
+                continue
+            # 이 칸이 차지한 열과 줄의 끝. 0.5는 선이 조금 어긋난 만큼이다
+            right, below = bisect_left(lefts, cell[2] - 0.5), max(bisect_left(tops, cell[3] - 0.5), at + 1)
+            start, end = columns[cell[0]], columns[lefts[right]] if right < len(lefts) else len(widths)
+            if text:
+                marks[at][start:end] = '#' + '>' * (end - start - 1)
+            for row in marks[at + 1:below]:
+                row[start:end] = '^' * (end - start)
+    grid = [''.join(row) for row, texts in zip(marks, rows) if any(texts)]
+    return '\n'.join([*grid, ' '.join(map(str, widths))]) if set(''.join(grid)) - {'#'} else ''
+
+
+def read_page(page, grids=None):
+    """(표 밖의 글 줄 목록, 표 목록). 표는 행마다 칸 목록이고, 칸 위치를 맞춰 볼 수 있게 빈칸도 남긴다. grids에 목록을 주면 표마다 칸 자리(grid_of)를 넣는다."""
     tables = page.find_tables()
     boxes = [table.bbox for table in tables]
 
@@ -83,6 +126,13 @@ def read_page(page):
 
     text = (page.filter(outside) if boxes else page).extract_text() or ''
     rows = [[[one_line(cell) for cell in row] for row in table.extract()] for table in tables]
+    for table, given in zip(tables, rows) if grids is not None else ():
+        if any(map(any, given)):
+            try:
+                grids.append(grid_of(table, given))
+            except Exception:  # 자리를 몰라도 글은 읽는다
+                logging.exception('%s쪽 표의 칸 자리를 찾지 못함', page.page_number)
+                grids.append('')
     rows = [[row for row in table if any(row)] for table in rows]
     return [line.strip() for line in text.splitlines() if line.strip()], [table for table in rows if table]
 
@@ -144,14 +194,15 @@ def written_picture(source, page):
 
 
 def read_pages(source):
-    """쪽마다 {page, lines, tables, picture, rows, written}을 차례로 내보낸다."""
+    """쪽마다 {page, lines, tables, grids, picture, rows, written}을 차례로 내보낸다."""
     with pdfplumber.open(io.BytesIO(source)) as document:
         for page in document.pages:
+            grids = []
             try:
-                lines, tables = read_page(page)
+                lines, tables = read_page(page, grids)
                 picture, rows = picture_share(page), text_rows(page)
             except Exception:  # 한 쪽이 깨져도 나머지는 읽는다. 글을 못 꺼낸 쪽은 그림으로 읽어 보고, 그래도 안 되면 화면에 알린다
-                lines, tables, picture, rows = [], [], 1, set()
+                lines, tables, grids, picture, rows = [], [], [], 1, set()
             # 작업 문장이 둘 이상이고 본문은 짧은 쪽만 그림 안을 본다. 다른 쪽은 mark_scans가 이 값을 쓰지 않는다
             written = False
             if picture >= PICTURE and sum(row[3] for row in rows) > 1 and sum(len(row[1]) for row in rows if not row[2]) < SCAN_CHARS * picture:
@@ -159,15 +210,15 @@ def read_pages(source):
                     written = written_picture(source, page)
                 except Exception:  # 그리지 못하면 전처럼 읽지 않고 원문을 보라고 알린다
                     logging.exception('%s쪽의 그림을 살펴보지 못함', page.page_number)
-            yield {'page': page.page_number, 'lines': lines, 'tables': tables, 'picture': picture, 'rows': rows, 'written': written}
+            yield {'page': page.page_number, 'lines': lines, 'tables': tables, 'grids': grids, 'picture': picture, 'rows': rows, 'written': written}
             page.close()
 
 
 def sections(page):
-    """database의 sections 모양 {locator, text}. ai 폴더의 근거 찾기도 이 위치 이름을 쓴다."""
+    """database의 sections 모양 {locator, text}. ai 폴더의 근거 찾기도 이 위치 이름을 쓴다. 빈칸이나 병합한 칸이 있는 표에는 칸 자리 grid(grid_of)도 넣는다."""
     name = f"PDF {page['page']}쪽"
     result = [{'locator': name, 'text': '\n'.join(page['lines'])}]
-    for number, table in enumerate(page['tables'], 1):
+    for number, (table, grid) in enumerate(zip_longest(page['tables'], page.get('grids', ()), fillvalue=''), 1):
         result.append({'locator': f'{name} {number}번 표',
-                       'text': '\n'.join(' | '.join(filter(None, row)) for row in table)})
+                       'text': '\n'.join(' | '.join(filter(None, row)) for row in table), **({'grid': grid} if grid else {})})
     return result

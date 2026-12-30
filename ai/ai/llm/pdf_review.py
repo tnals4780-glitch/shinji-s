@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from ai.llm.local import LocalModelError
 from ai.llm.pdf_labels import MEASURES, WORK_NAME
 from ai.llm.pdf_parts import (
-    EMPTY_MEASURE, MEASURED, SKIP, TOOL_NAME, TORQUE_UNIT, heading_name, heading_text, is_blank, is_caution, is_header, marker,
+    EMPTY_MEASURE, MEASURED, SENTENCE, SKIP, TOOL_NAME, TORQUE_UNIT, heading_name, heading_text, is_blank, is_caution, is_header, marker,
     read_label, read_layout,
 )
 from ai.llm.pdf_retrieval import (
@@ -37,6 +37,12 @@ INLINE_FIELD = re.compile(
     r"(?<![A-Za-z가-힣])(?P<label>규격|토크|공구|품번|부품\s*번호|길이|교체\s*주기|주기|수량)"
     r"\s*[:：]\s*(?P<value>[_＿□]+|\(\s*\)|미기재|미입력|미정|TBD)?(?=\s*(?:[,;)|]|$))", re.I)
 ITEMIZED = {"규격", "수량", "단위", "부품번호"}  # 공정표에서 자재마다 따로 적는 칸
+PART_COLUMNS = ("품명", "부품", "부품명")
+BOLT = re.compile(r"볼트|나사|스크[류루]|(?<!서)비스|bolt|screw", re.I)
+FASTENER = re.compile(rf"체결|{BOLT.pattern}|너트|와셔|nut|washer", re.I)
+# M10, M10X30, M 10. "3 m 10개"의 m은 길이의 단위다
+SCREW_SIZE = re.compile(r"(?<![A-Za-z0-9])(?:M-?|(?<!\d\s)M\s+)(\d+(?:\.\d+)?)(?=(?:LH|RH)?(?:\s*[x×*]\s*\d|(?![A-Za-z0-9])))", re.I)
+NOT_FASTENED = re.compile(r"작\s*업|비고|note|특이|주의|안전", re.I)  # 체결 자재가 아니라 하는 일이나 알릴 말을 적는 칸
 
 
 def _normalized(value):
@@ -64,6 +70,7 @@ class Evidence:
     reference: bool = False
     column: tuple = ()
     machines: frozenset = frozenset()  # 이 값이 딸린 기계의 이름
+    screws: frozenset = frozenset()  # 공정표의 토크: 그 공정의 체결 자재에 적힌 나사 크기
 
     @cached_property
     def written(self):
@@ -226,9 +233,26 @@ def _work(step, line="", nearby=()):
     return title or line
 
 
+def _screw_sizes(cells):
+    """공정표의 체결 자재에 적힌 나사 크기. "볼트 | M8"처럼 크기가 이름 옆 칸에 있어도 읽고, M 8과 M8.0은 M8로 본다. 공구, 비고, 작업 문장에 적힌 크기는 뺀다."""
+    names, bolts, sizes = {}, set(), defaultdict(set)  # 행마다의 품명, 볼트가 적힌 행, 행마다의 크기
+    for number, label, value in cells:
+        if heading_name(label) in ("공구", "토크") or NOT_FASTENED.search(label) or SENTENCE.search(value):
+            continue
+        if "".join(label.split()) in PART_COLUMNS:
+            names[number] = value
+        written = f"{label} {names.get(number, '')} {value}"
+        if BOLT.search(written):
+            bolts.add(number)
+        if FASTENER.search(written) and (found := SCREW_SIZE.findall(normalize("NFKC", value))):
+            sizes[number].update(f"M{float(size):g}" for size in found)
+    # 볼트의 크기를 읽지 못했으면 와셔의 크기만 보고 다른 볼트라고 하지 않는다.
+    return frozenset().union(*sizes.values()) if not bolts or bolts & sizes.keys() else frozenset()
+
+
 def _form_evidence(block, locator, step):
     """공정표의 칸. 공정명과 품명을 함께 적어 같은 공정의 같은 부품끼리만 비교하게 한다."""
-    names = dict.fromkeys(value for _, label, value in block.cells if "".join(label.split()) in ("품명", "부품", "부품명"))
+    names = dict.fromkeys(value for _, label, value in block.cells if "".join(label.split()) in PART_COLUMNS)
     scope = f"공정명: {block.parts.title}\n" + (f"품명: {', '.join(names)}\n" if names else "")
     found = defaultdict(list)
     for number, label, value in block.cells:
@@ -240,7 +264,8 @@ def _form_evidence(block, locator, step):
         value = " | ".join(value for _, value in cells)
         for field, value, missing, unit in _explicit(label, value):
             yield Evidence(field, value, f"{locator} {cells[0][0]}행", f"{scope}{label}: {value}", step, missing, unit,
-                           work=" ".join([block.parts.title, *names]), label=label)
+                           work=" ".join([block.parts.title, *names]), label=label,
+                           screws=_screw_sizes(block.cells) if field == "토크" else frozenset())
 
 
 def _owned_rows(lines, numbers, owners, locator, step):
@@ -733,6 +758,7 @@ def _scope(entry):
         "품번": numbers,
         "색": _colors(entry),
         "크기": set(re.findall(r"(?<![A-Za-z0-9])M\d+(?![A-Za-z0-9])", entry.text)) if entry.field != "규격" else set(),
+        "체결 자재": entry.screws,  # 공정명이 같아도 M10 볼트와 M8 볼트의 토크는 다른 것이 맞다.
         **{pattern.pattern: set(pattern.findall(f"{entry.chapter}\n{entry.text}")) for pattern in QUALIFIERS},
     }
     for match in TAG.finditer(" ".join([work, *sorted(numbers)])):  # 앞 글자가 같은 번호끼리: V1과 V2는 다르고, M8과 B-12는 알 수 없다.
