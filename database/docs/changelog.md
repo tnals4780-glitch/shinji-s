@@ -1,5 +1,41 @@
 # 변경 기록 (database/)
 
+## 2026-12-31 — 013: 매뉴얼 그림 목록 표 `wisync.manual_pictures`
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 2026-12-31 "커밋하고 푸시해줘"). 아직 develop 전. 시작 때 로컬 DB `6ac7565` → `git merge --ff-only origin/DB`로 `4e8c635`(PR #128, `database/` 내용은 `6ac7565`와 같음). 근거는 팀원 요청(owner가 2026-12-31 Home 채팅에 전달, "작업지침서의 그림을 단계마다 보여 주고 관리자가 확인하고 고칠 수 있게 그림 목록을 저장할 표 하나")과 owner 결정(같은 날, "이름도 고칠 수 있게 중복 기준에 label 넣어줘"), origin/develop `7b83699`의 `back-end/`(읽기만 함). `drafts/`는 그대로.
+
+### 변경
+
+- `migrations/postgresql/013_manual_pictures.sql`(새): `manual_pictures` — `picture_id bigint GENERATED ALWAYS AS IDENTITY` PK, `manual_id` FK → `manuals`(ON DELETE CASCADE), `page_no integer` CHECK 1 이상, `x0`·`y0`·`x1`·`y1` `numeric(7,2)` NOT NULL, `label text NOT NULL DEFAULT ''` CHECK 200자까지, `created_at timestamptz` 기본값 지금. `manual_pictures_box_check`(0 이상, x0 < x1, y0 < y1, x1·y1 NaN 아님), UQ `manual_pictures_place_key` (manual_id, page_no, x0, y0, x1, y1, label). 다른 인덱스 없음(UQ가 manual_id로 시작해 FK 조회에 씀). GRANT 없음.
+- `rollback/postgresql_013_down.sql`(새): 014 이상이 있으면, 그림 줄이 있으면(줄 수 안내) 멈춤. 표를 지우고 013 기록 삭제.
+- `migrations/postgresql/grants/app.sql`: 표가 있을 때만 앱 역할에 SELECT·INSERT와 시퀀스 USAGE, `REVOKE UPDATE, DELETE, TRUNCATE`(손으로 준 칼럼 UPDATE도 함께 회수).
+- `tests/check_postgres_013.py`(새, 100개. 백엔드 사본 없으면 95개).
+- `tests/check_postgres_011.py`: 백엔드 사본이 013까지 올린 구조에서 013의 새 표를 빼고 011 구조와 견줌(`without_later`), 되돌리는 도우미를 번호를 받는 `migrate_to`로 바꿈. `tests/check_postgres_012.py`: `migrate` 대신 `migrate_to_012`(013을 되돌려 012 상태에서 시험), 백엔드 사본 비교도 013의 새 표를 뺌. 두 시험의 개수는 그대로(50·52).
+- `docs/manual/README.md`: 머리(013 기준), 1장, 2.2.1, 3.1(권한 목록, 13줄, 013이 하는 일), 3.2(013 되돌리기 표·주의·명령·예상 결과), 3.3(실행 줄, 개수 538, 013 시험 내용, 011·012 설명), 3.6(지금 번호), **3.9(새, 013 적용과 팀원 공지)**, 5장 트리·삭제 동작·표 개수(24개, 013 전 23개), 5.1(칼럼 다섯 줄), 6장(단계별 그림 줄: 화면·백엔드 없음 — 다른 팀원 담당, 확인 필요), 9.6(보지 않는 표), **9.8(새, 그림 목록)**, 12장(오류 여섯 줄과 번호 범위).
+- `README.md`(database): 001~013, 상태, 백엔드 관계, 파일 구조, 트리, 작업 규칙(다음 번호 014).
+
+### 요청과 달라진 점
+
+- UNIQUE에 `label`을 넣음(요청 2는 자리만). owner 결정(2026-12-31): 앱이 UPDATE를 못 하므로(요청 3) 같은 자리의 이름만 고치려면 새 줄이 필요한데, 자리만 UNIQUE면 그 새 줄이 막힘. 그래서 같은 자리에 이름이 다른 줄이 여럿 있을 수 있고, 어느 줄을 쓰는지는 outline의 그림 번호가 정함(매뉴얼 9.8절).
+- `label` 200자 제한(CHECK)을 더함: `manuals.title`·백엔드 `Step.image`와 같은 한도. UNIQUE(btree) 인덱스 한 줄의 한도(약 2.7KB)에 걸리지 않게 함. 한글 200자(600바이트)·4바이트 글자 200자(800바이트) 넣기 확인.
+- 자리 칸은 요청의 "pt, 소수 둘째 자리까지"를 `numeric(7,2)`로 둠(99999.99까지). 소수 셋째 자리는 오류가 아니라 반올림됨(검사·중복 판단도 반올림 뒤 값). NaN은 CHECK로, Infinity는 자료형이 막음.
+- 칼럼 이름·순서는 요청 그대로.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55950): database/tests 10개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `013` 100, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 538개 통과, 실패 0**. 백엔드 사본(origin/develop `7b83699`, `psycopg_pool`만 저장소 밖 최소 대체 모듈) `store.prepare` 두 번(`013_manual_pictures.sql`까지 13개, `not_ready` `[]`) + `check_db.py after`(`표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`) 통과. 백엔드 사본 없이 `011` 45, `012` 47, `013` 95.
+- 매뉴얼 9.8의 SQL 예와 3.9의 확인 SQL, 3.2의 013 되돌리기를 psql로 그대로 실행(`INSERT 0 1` → `INSERT 0 0`, 번호 찾기 1줄, 권한 `INSERT`·`SELECT`, 되돌리기 `DO`·`DROP TABLE`·`DELETE 1`·`COMMIT`).
+
+### 검토와 반영
+
+- 1회: 전체 diff, 문서·SQL 일치, 코드 줄 번호(`reviews.py:357-364`로 고침), 비밀 정보 검토. 고침: 매뉴얼에 표 개수가 없어 5장에 더함(24개, 임시 DB로 확인), SQL 주석의 매뉴얼 절 번호(9.6 → 9.8, 9.6절은 이미 `check_db` 범위).
+- 2회: 바뀐 013 파일로 database/tests 10개를 백엔드 사본과 함께 다시 실행(538개 통과), 비밀 정보·실제 사원 정보 없음, 저장소 안 캐시(`__pycache__`) 없음, `drafts/` 그대로, 변경 파일이 모두 `database/` 안 → 문제 없음, 종료. (스크립트로 고친 문서·시험 파일 여섯 개의 줄바꿈을 작업 트리의 CRLF로 되돌림. git 내용은 같음)
+### 남은 것(다른 팀원 담당, 확인 필요)
+
+- 이 표를 쓰는 백엔드·화면, 단계와 그림을 잇는 outline 칸(이번 작업 밖). outline의 그림 번호는 FK가 아니므로 백엔드가 저장·승인 때 같은 매뉴얼의 번호인지 확인해야 함. `Step`(`llm.py:44-59`)에 칸을 더하지 않으면 저장 때 빠질 것으로 보임(시험하지 않음).
+- 백엔드가 쓰기 시작할 때 `check_db.py`의 `NEEDED`·`USES`에 이 표를 더할 것(지금은 보지 않아 013이나 `app.sql`을 빠뜨려도 서버가 켜짐).
+- 같은 매뉴얼의 원문 PDF는 지금 코드에서 바뀌지 않지만(업로드마다 새 `manual_id`·새 파일, `source_path` UPDATE 없음) DB가 막지는 않음(앱의 `manuals` 표 단위 UPDATE). 칼럼 단위로 좁힐지는 제안만 함.
+
 ## 2026-12-31 — 11차 검토 반영: 매뉴얼에 자동 백업(E2), 코드 줄 번호(E5), 다른 PC 복원 버전(E6)
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner 2026-12-31 항목). 시작 때 로컬 DB `9c50d67` → `git merge --ff-only origin/DB`로 `4bdef60`(PR #125, develop `c1aa9a0`과 같은 내용). 근거는 11차 검토 보고와 `4bdef60`의 `back-end/backup.py`, `local_db.py`, `main.py`, `start.py`, `status.py`, `store.py`, `front-end/pages/prototype/screens/admin.js`(2026-12-30 `370b595` 자동 백업). 문서만 바꿈. 마이그레이션·권한 파일·코드·시험·`drafts/`는 그대로.
