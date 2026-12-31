@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -17,19 +18,33 @@ REQUIRED = {'employee_number', 'department_code', 'name'}
 MAX_BYTES = 5_000_000
 MAX_ROWS = 10_000
 LIMITS = (('employee_number', 64), ('department_code', 64), ('name', 120))
-# 새로 넣는 사원 번호의 글자 기준(2026-12-30, 10차 검토 L3). 값을 바꾸지(정규화하지) 않고 오류로 알립니다.
-#  - 막음: 가운데 공백(모든 공백 문자), NFKC 정규화로 모양이 바뀌는 글자(전각 숫자·영문 `００１２`, 원 숫자 `①` 등).
-#    가입·로그인은 사원 번호를 글자 그대로 비교하므로, 사원이 반각으로 치면 찾지 못하는 번호가 되기 때문입니다.
-#  - 그대로 받음: 앞자리 0(`00012`), 영문 대소문자·숫자·`-` 같은 문자(`A-0013`), 한글. 앞뒤 공백은 읽을 때 뺍니다.
+# 새로 넣는 사원 번호의 글자 기준. 백엔드 직원 화면(back-end/members.py의 NUMBER)과 같습니다(2026-12-31 origin/develop 2dc5aa8에서 확인).
+#  - 받음: 앞뒤 공백을 뺀 값 전체가 NUMBER와 맞고 64자까지(64자는 LIMITS). 첫 글자는 숫자·영문·완성형 한글(가~힣),
+#    그 뒤로 숫자·영문·완성형 한글과 `.` `_` `-`. 앞자리 0(`00012`)과 대소문자는 바꾸지 않고 그대로 저장합니다.
+#  - 막음: 가운데 공백, `/` 같은 다른 기호, 전각 숫자·영문(`００１２`), 원 숫자(`①`), 자모만 있는 한글(`ㄱ`),
+#    첫 글자가 `.` `_` `-`인 번호. 가입·로그인은 사원 번호를 글자 그대로 비교하므로 값을 고치지(정규화하지) 않고 오류로 알립니다.
 #  - 이미 DB에 있는 번호의 줄(수정·변경 없음)에는 적용하지 않습니다(예전에 들어간 번호로 반입이 막히지 않게).
+# 오류 문구 두 개는 백엔드가 그대로 화면에 씁니다. NUMBER_RULE은 back-end/auth.py WORDING의 열쇠이고,
+# NUMBER_FORM은 members.py BAD_NUMBER와 글자가 같습니다. 바꾸면 백엔드도 함께 바꿔야 합니다.
+NUMBER = re.compile(r'[0-9A-Za-z가-힣][0-9A-Za-z가-힣._-]*')
 NUMBER_RULE = '사원 번호에 가운데 공백이나 전각 숫자·영문 같은 글자가 있습니다. 반각 글자로 고쳐 주세요.'
+NUMBER_FORM = '사원 번호는 한글, 영문, 숫자와 . _ - 만 쓸 수 있어요. 띄어쓰기는 빼 주세요.'
 # 관리자 ID와 겹치는 사원 번호(대소문자 무시). 004 트리거·012 잠금이 승인 때 23505로 막는 값을 미리보기에서 알립니다.
 ADMIN_RULE = '사원 번호가 관리자 ID와 같습니다(대소문자 무시). 다른 번호를 쓰세요.'
 
 
 def odd_number(value):
-    """새 사원 번호로 받지 않을 글자가 있으면 True. 기준은 NUMBER_RULE 위 주석."""
+    """공백이나 NFKC 정규화로 모양이 바뀌는 글자(전각, 원 숫자, 자모)가 있으면 True. 이때는 NUMBER_RULE로 알립니다."""
     return any(char.isspace() for char in value) or unicodedata.normalize('NFKC', value) != value
+
+
+def number_problem(value):
+    """새 사원 번호(앞뒤 공백을 뺀 값)로 받지 않으면 알릴 문구, 받으면 None. 길이(64자)는 LIMITS가 봅니다."""
+    if odd_number(value):
+        return NUMBER_RULE
+    if not NUMBER.fullmatch(value):
+        return NUMBER_FORM
+    return None
 
 
 def read_csv(path):
@@ -108,8 +123,8 @@ def row_issues(line, data, context):
         if width and data[key] and len(data[key]) != width:
             yield f'{key} 길이가 기준과 다릅니다. 앞자리 0이 유실되었는지 확인하세요.'
     number = data['employee_number']
-    if number and number not in context['employees'] and odd_number(number):
-        yield NUMBER_RULE
+    if number and number not in context['employees'] and (problem := number_problem(number)):
+        yield problem
     if number and number.lower() in context['admins']:
         yield ADMIN_RULE
     if context['numbers'][data['employee_number']] > 1:
