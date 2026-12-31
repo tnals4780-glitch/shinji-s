@@ -1,0 +1,6 @@
+[
+ {"key":"python","name":"Python 3.14.11 (Astral)","size":23771439,"exe":"python.exe","folder":"python","url":"https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz","hash":"2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d"},
+ {"key":"postgres","name":"PostgreSQL 17.12 (EDB)","size":386261230,"exe":"bin/postgres.exe","folder":"pgsql","url":"https://get.enterprisedb.com/postgresql/postgresql-17.12-4-windows-x64-binaries.zip","hash":"a8cc32b7b87f849fe02f53a07a08f5f3fea1941bd607d347f1454e0502806a08"},
+ {"key":"ollama","name":"Ollama 0.40.26","size":1812044673,"exe":"ollama.exe","folder":".","url":"https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip","hash":"29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891"},
+ {"key":"ffmpeg","name":"FFmpeg 9.1 (Gyan)","size":119467219,"exe":"bin/ffmpeg.exe","folder":"ffmpeg-9.1-essentials_build","url":"https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip","hash":"b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"}
+]

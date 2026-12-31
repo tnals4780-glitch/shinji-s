@@ -43,3 +43,11 @@ local_db.py가 자료 폴더의 postgres를 사용해 postgres-data를 만들고
 
 - 다음 작업은 깨끗한 PC에서 설치, 014 적용, Ollama 응답, 합성 PDF 업로드부터 학습까지, 위치 동시 수정, 혼합편 렌더링과 퀴즈 보존을 검증하는 것입니다. 실제 설비나 문서가 섞일 수 있는 기존 시험 자료는 제외했으므로 합성 회귀 시험을 늘려 주세요.
 - 각자 별도 브랜치와 새 자료 폴더를 쓰세요. 가짜 계정만 쓰고 PDF, 설비 원본, 로그, DB, 영상, 백업, 환경 파일은 커밋하지 마세요. 변경 전후 시험 명령과 결과를 남기고 git diff --cached로 공개 범위를 확인하세요.
+
+## Windows 설치기 유지보수
+
+- 시작 경로는 start.bat → bootstrap.ps1 → back-end/start.py --desktop → main.py입니다. Windows PowerShell이 tools.json의 고정 버전과 SHA-256을 읽어 기존 프로그램을 탐색합니다. 전용 PostgreSQL은 자료 폴더의 postgres/bin에서만 사용합니다. Python이 없어도 설치를 시작합니다.
+- 설치 화면은 프로그램 4개와 qwen3.5:9b, qwen3-embedding:0.6b 중 필요한 항목을 묶어 한 번 동의를 받습니다. 전부 없으면 Windows 기준 약 9.53 GB 외에 pip 패키지가 필요합니다. 여유 공간은 20 GB 이상을 권장합니다. 모델 사이트의 7.6 GB는 MLX용입니다. Windows GGUF 본체와 projector를 포함한 용량 계산은 README에서 확인하세요.
+- Ollama가 꺼져 있으면 두 모델을 계획에 넣고 동의 후 로컬 서버를 시작합니다. 각 포트의 /api/tags를 다시 확인하고 없는 태그만 pull합니다. 프로그램 버전과 달리 모델 태그는 가리키는 파일이 바뀔 수 있습니다. 기존 서버와 모델은 삭제하지 않습니다. 오류가 나면 연결과 공간을 확인하고 재실행하세요.
+- 배포본을 바꿀 때는 원본 URL과 공개 체크섬, 바이트 수, 압축 내부 경로와 실행 확인 조건을 함께 대조하세요. 모델명 변경 시 ai/ai/llm/local.py, hybrid.py, back-end/desktop.py, bootstrap.ps1, README를 함께 점검하세요. 새 버전으로 기존 DB를 자동 교체하지 마세요.
+- tests/bootstrap.tests.ps1은 임시 경로에서 합성 파일과 모의 응답을 사용합니다. 실제 설치와 다운로드는 하지 않습니다. 다음 통합 점검에서는 별도 승인받은 깨끗한 Windows x64 환경에서 새 설치 → 재실행 → 합성 PDF 분석 → 학습 → 종료를 확인해야 합니다.
