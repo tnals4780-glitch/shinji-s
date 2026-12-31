@@ -27,7 +27,7 @@ SESSION_SECONDS = 12 * 3600
 LOCK_SECONDS = 600
 LOGIN_TRIES, PLACE_TRIES, SIGNUP_TRIES = 5, 30, 20  # 한 사람에게 틀린 횟수, 한 PC에서 모두 합해 틀린 횟수, 없는 번호로 가입한 횟수
 
-SETUP_CODE = secrets.token_urlsafe(24)  # 관리자가 없을 때 서버 창에만 보여 주는 값. 서버를 켤 때마다 바뀐다
+SETUP_CODE = secrets.token_urlsafe(24)  # 관리자가 없을 때 첫 설정 창에만 전달하는 값. 서버를 켤 때마다 바뀐다
 # 로그인 칸에는 사원 번호나 관리자 ID를 넣는다. 관리자는 사원이 아니어서 이름 대신 ID를 보여 준다
 ACCOUNT = '''SELECT a.account_id AS id, coalesce(e.employee_number, a.admin_login_id) AS username,
                     coalesce(e.name, a.admin_login_id) AS name, a.password_hash AS digest, a.must_change_password AS must_change,
@@ -181,7 +181,7 @@ def setup_needed():
 @router.post('/setup')
 def setup(form: Setup):
     if not secrets.compare_digest(form.code.encode(), SETUP_CODE.encode()):
-        raise HTTPException(403, '서버 창에 나온 "첫 관리자 만들기" 주소로 다시 열어 주세요.')
+        raise HTTPException(403, '서버를 다시 시작하고 자동으로 열린 첫 관리자 설정 창을 사용하세요.')
     if not os.environ.get(store.OWNER_URL):
         raise HTTPException(503, '이 서버에서는 관리자를 만들 수 없어요. 서버 담당자가 database의 create-admin 명령으로 만들어 주세요.')
     try:

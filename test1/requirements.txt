@@ -1,0 +1,4 @@
+# Runtime and all public tests. Keep paths relative to this file.
+-r back-end/requirements.txt
+-r ai/requirements.txt
+-r database/requirements.txt

@@ -39,7 +39,7 @@ const Api = {
 
   login: (username, password, new_password) => Api.call('/login', { method: 'POST', data: { username, password, new_password } }),
   session: () => Api.call('/session'),
-  // 첫 관리자 만들기 (관리자가 한 명도 없을 때만). code는 서버 창에 나온 주소에 들어 있다
+  // 첫 관리자 만들기 (관리자가 한 명도 없을 때만). code는 자동으로 열린 첫 설정 창에서 읽는다
   setupNeeded: () => Api.call('/setup'),
   setup: (data) => Api.call('/setup', { method: 'POST', data }),
   // 회원가입. 회사가 등록한 사원 번호만 된다: { number, password, agree }

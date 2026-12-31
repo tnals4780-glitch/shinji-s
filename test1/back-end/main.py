@@ -147,28 +147,39 @@ def home():
 app.mount('/assets', StaticFiles(directory=FRONTEND))
 
 
-if __name__ == '__main__':
-    address = f'http://localhost:{status.PORT}'
-    if auth.has_admin():
+class BrowserServer(uvicorn.Server):
+    async def startup(self, sockets=None):
+        await super().startup(sockets=sockets)
+        if not self.started:
+            return
+        address = f'http://localhost:{status.PORT}'
+        print(f'접속 주소: {address}  |  종료: Ctrl+C', flush=True)
         opened = address
-        print(f'\n접속 주소: {address}')
-    elif not os.environ.get(auth.store.OWNER_URL):
-        opened = address
-        print(f'\n접속 주소: {address}\n아직 관리자가 없어요. 서버 담당자가 create-admin 명령으로 만들어 주세요. '
-              '방법: front-end/README.md의 "운영 데이터베이스에 반영하기"')
-    else:
-        opened = f'{address}{auth.PAGE}?setup={auth.SETUP_CODE}#/setup'
-        print(f'\n아직 관리자가 없어요. 아래 "첫 관리자 만들기" 주소를 여세요. (다른 사람에게 보내지 마세요)\n{opened}')
-    for other in status.network_addresses():
-        print(f'같은 와이파이의 PC와 휴대폰: {other}')
-    print('끄려면 이 창에서 Ctrl+C를 누르거나 창을 닫으세요.\n', flush=True)
-    if os.environ.get('WISYNC_OPEN') != '0':
-        threading.Timer(1.5, webbrowser.open, [opened]).start()
-    manuals.start()
-    if OWN_DATABASE:
-        backup.start()
+        if not auth.has_admin():
+            if not os.environ.get(auth.store.OWNER_URL):
+                print('관리자가 없어요. 서버 담당자에게 create-admin을 요청하세요.')
+            else:
+                opened = f'{address}{auth.PAGE}#/setup?setup={auth.SETUP_CODE}'
+                print('첫 관리자 설정은 자동으로 열린 브라우저에서 하세요. 설정 주소를 공유하지 마세요.', flush=True)
+        if os.environ.get('WISYNC_OPEN') != '0' or opened != address:
+            threading.Thread(target=open_browser, args=(opened,), daemon=True).start()
+
+
+def open_browser(url):
     try:
-        uvicorn.run(app, host=status.HOST, port=status.PORT, access_log=False)
+        if webbrowser.open(url):
+            return
+    except Exception:
+        pass
+    print('기본 브라우저를 지정하고 서버를 다시 시작하세요.', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        manuals.start()
+        if OWN_DATABASE:
+            backup.start()
+        BrowserServer(uvicorn.Config(app, host=status.HOST, port=status.PORT, access_log=False)).run()
     finally:
         if OWN_DATABASE:
             local_db.stop()

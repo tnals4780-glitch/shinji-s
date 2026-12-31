@@ -1,6 +1,9 @@
-// 첫 관리자 만들기 (서버 전용). 관리자가 한 명도 없을 때 한 번만 쓴다.
-// 서버 창에 나온 주소(?setup=코드#/setup)로 열어야 만들 수 있다. 다른 사람이 먼저 관리자가 되는 것을 막기 위해서다.
-const setupState = { code: (LIVE && new URLSearchParams(location.search).get('setup')) || '' }
+// 첫 설정 코드는 HTTP 요청 주소에 포함되지 않도록 fragment에서 읽고 바로 지운다.
+const setupState = { code: '' }
+if (LIVE && location.hash.startsWith('#/setup?')) {
+  setupState.code = new URLSearchParams(location.hash.slice(8)).get('setup') || ''
+  history.replaceState(null, '', location.pathname + '#/setup')
+}
 Pages['/setup'] = {
   title: '첫 관리자 만들기',
   render() {
@@ -15,7 +18,7 @@ Pages['/setup'] = {
           ${showPassword()}
           <div class="error" id="error" role="alert"></div>
           <button class="btn primary big" id="submit">관리자 만들기</button>`
-    const closed = '<div class="notice orange small">서버를 켠 창에 나온 "첫 관리자 만들기" 주소로 열어 주세요. 관리자를 이미 만들었다면 로그인하면 돼요.</div>'
+    const closed = '<div class="notice orange small">서버를 다시 시작하고 자동으로 열린 첫 관리자 설정 창을 사용하세요. 관리자를 이미 만들었다면 로그인하면 돼요.</div>'
     return `
       <main class="login">
         ${themeToggle('float')}
