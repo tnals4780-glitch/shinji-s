@@ -54,6 +54,16 @@ def page_count(source):
             document.close()
 
 
+def page_sizes(source):
+    """쪽마다 (너비, 높이), 단위는 pt. page_image가 그리는 넓이와 같다."""
+    with pdfium_lock:
+        document = pypdfium2.PdfDocument(source)
+        try:
+            return [document.get_page_size(index) for index in range(len(document))]
+        finally:
+            document.close()
+
+
 def page_image(source, number):
     """원문 한 쪽을 JPEG로. 긴 쪽을 1800픽셀로 맞춰 아주 큰 도면도 메모리를 넘기지 않게 한다."""
     with pdfium_lock:

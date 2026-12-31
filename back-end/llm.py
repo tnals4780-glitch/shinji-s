@@ -14,7 +14,7 @@ from functools import lru_cache
 from importlib.util import find_spec
 from typing import Annotated
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from store import DATA, clean
 from values import flat
@@ -42,7 +42,9 @@ class UnreadImage(ValueError):
     """그림 한 쪽을 읽지 못했다. 나머지 쪽은 계속 읽고, 내용 확인 화면에 까닭을 보여 준다."""
 
 
-PictureId = Annotated[int, Field(ge=1)]  # wisync.manual_pictures의 picture_id
+MAX_PICTURES = 50
+# wisync.manual_pictures의 picture_id들. 겹친 번호는 하나만 남긴다
+PictureIds = Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=MAX_PICTURES), AfterValidator(lambda numbers: list(dict.fromkeys(numbers)))]
 
 
 class Step(BaseModel):
@@ -57,7 +59,7 @@ class Step(BaseModel):
     quote: str = Field(max_length=16000)
     locator: str = Field(max_length=100)
     image: str = Field('', max_length=200)  # 작업 사진 이름. pictures와 다른 칸이다
-    pictures: list[PictureId] = Field([], max_length=50)  # 이 단계의 그림 번호들
+    pictures: PictureIds = []  # 이 단계의 그림 번호들
     ordered: bool = False
     issues: list[str] = Field([], max_length=50)
     holds: dict[str, str] = {}
