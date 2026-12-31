@@ -57,5 +57,14 @@ BEGIN
         GRANT SELECT, INSERT ON wisync.step_embeddings TO wisync_app_runtime;
         GRANT UPDATE (text_hash, model_digest, embedding) ON wisync.step_embeddings TO wisync_app_runtime;
     END IF;
+    -- 013 매뉴얼 그림 목록: 쌓기만 한다(SELECT·INSERT와 번호 시퀀스). 승인한 내용이 가리키는 그림 줄이 바뀌지 않게
+    -- UPDATE·DELETE·TRUNCATE는 주지 않고, 다시 실행할 때 손으로 준 것이 있으면 회수한다. 고칠 때는 새 줄을 더한다.
+    -- ON CONFLICT DO NOTHING은 INSERT 권한만으로 되지만 DO UPDATE는 UPDATE 권한이 없어 거절된다.
+    -- 매뉴얼을 지우면 FK CASCADE(표 소유자 권한)로 함께 지워진다.
+    IF to_regclass('wisync.manual_pictures') IS NOT NULL THEN
+        GRANT SELECT, INSERT ON wisync.manual_pictures TO wisync_app_runtime;
+        REVOKE UPDATE, DELETE, TRUNCATE ON wisync.manual_pictures FROM wisync_app_runtime;
+        GRANT USAGE ON SEQUENCE wisync.manual_pictures_picture_id_seq TO wisync_app_runtime;
+    END IF;
 END $$;
 COMMIT;
