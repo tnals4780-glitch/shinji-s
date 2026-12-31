@@ -384,6 +384,8 @@ def main():
         admin.execute(f'CREATE ROLE {APP} NOLOGIN')
         admin.execute(f'CREATE ROLE {OPERATOR} NOLOGIN')
         admin.execute(f'CREATE ROLE {LOGIN} LOGIN IN ROLE {APP}')
+        # 서버가 켤 때 직원 관리 역할을 SET으로 쓸 수 있는지 본다(back-end/check_db.py not_ready). 매뉴얼 2.2-5와 같은 방법
+        admin.execute(f'GRANT {OPERATOR} TO {LOGIN} WITH INHERIT FALSE, SET TRUE')
         for name in names.values():
             admin.execute(f'CREATE DATABASE {name}')
         try:

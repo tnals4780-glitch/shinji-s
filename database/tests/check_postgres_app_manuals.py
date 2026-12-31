@@ -6,21 +6,30 @@
     python -B -m database.tests.check_postgres_app_manuals
 
 시험 클러스터의 관리자 접속만 넣으세요. 임시 DB 하나와 역할 세 개(wisync_app_runtime, wisync_app,
-wisync_directory_operator)를 만들고 끝나면 지웁니다. 세 역할이 이미 있는 클러스터에서는 시작 전에 멈춥니다.
+wisync_directory_operator), 백엔드 사본 시험 때 둘째 로그인 wisync_app_b를 만들고 끝나면 지웁니다.
+네 역할 가운데 하나라도 이미 있는 클러스터에서는 시작 전에 멈춥니다.
 시험 클러스터는 127.0.0.1 trust(비밀번호 없이 접속)여야 합니다(앱 계정 wisync_app으로 직접 접속).
 
 먼저 예전 권한(DELETE ON wisync.manuals)을 다시 줘서 "앱이 매뉴얼을 지우면 검토 기록·학습 결과·시청 기록이
 함께 사라짐"을 재현하고, 지금 권한 파일을 두 번 실행해 그 DELETE 하나만 회수되는지(다른 권한은 그대로),
 앱 계정의 매뉴얼 DELETE·TRUNCATE가 42501로 막히는지, 백엔드가 쓰는 일(매뉴얼 추가·수정, 생성 삭제)은
-그대로 되는지, 스키마 소유자는 지울 수 있는지 봅니다.
+그대로 되는지, 스키마 소유자는 지울 수 있는지 봅니다. 적용 기록(schema_migrations)은 앱 역할이 name 칼럼만
+읽고(SELECT), 다른 칼럼 읽기와 넣기·고치기·지우기는 42501로 막히며, 다시 실행하면 손으로 준 권한이 회수되는지 봅니다.
 
 백엔드 사본 시험(선택): WISYNC_TEST_BACKEND_PYTHON이 있으면 check_postgres_011과 같은 방법으로
-store.prepare 두 번과 check_db.py after를 봅니다. 값이 없으면 '미검증'으로 건너뜁니다.
+store.prepare 두 번과 check_db.py after를 보고, 회사 운영 방식(소유자 주소 없이 앱 계정으로만 켬)으로
+적용 기록 읽기 권한, 모르는 번호, 빠진 번호, 직원 관리 SET 권한 점검을 봅니다. 값이 없으면 '미검증'으로 건너뜁니다.
 운영·개발 DB 주소를 넣지 마세요.
 """
 import os
 import secrets
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
+from io import BytesIO
+from pathlib import Path
 
 import psycopg
 from psycopg import errors
@@ -35,8 +44,11 @@ OLD_DELETE = ('manuals', *CONTENT_TABLES)  # 예전 app.sql이 앱 역할에 DEL
 APP = 'wisync_app_runtime'   # 권한을 받는 역할(NOLOGIN)
 LOGIN = 'wisync_app'         # 앱 서버가 접속하는 계정(LOGIN, APP의 구성원)
 OPERATOR = 'wisync_directory_operator'
-ROLES = (LOGIN, APP, OPERATOR)
+OTHER_LOGIN = 'wisync_app_b'  # 직원 관리 역할 없이 앱 역할만 받은 둘째 로그인(9단계)
+ROLES = (LOGIN, OTHER_LOGIN, APP, OPERATOR)
 GRANTS = MIGRATIONS / 'grants'
+ROOT = Path(__file__).resolve().parents[2]
+NAMES = 'SELECT name FROM wisync.schema_migrations ORDER BY name'
 # 앱 역할이 wisync 스키마에서 받은 권한 전부: 표·시퀀스 단위와 칼럼 단위
 PRIVILEGES = '''SELECT c.relname AS name, x.privilege_type AS kind
                 FROM pg_class c, aclexplode(c.relacl) x
@@ -183,9 +195,107 @@ def test(db, app, owner_url, app_url):
         db.execute('DELETE FROM wisync.manuals WHERE manual_id=%s', (manual,))
     check('스키마 소유자의 매뉴얼 삭제 → 승인본·검토 기록 함께 삭제(CASCADE)', linked(db, manual) == 0)
 
-    print('7. origin/develop 백엔드 사본: store.prepare 두 번(바뀐 권한 파일 실행), check_db.py after')
+    print('7. 적용 기록(schema_migrations): 앱 역할은 이름(name) 칼럼만 읽음(서버가 켤 때 번호를 견줌)')
+    names = [row['name'] for row in db.execute(NAMES)]
+    check('app.sql 뒤 앱 역할의 적용 기록 권한 = name 칼럼 SELECT 하나(표 단위 권한 없음)', migration_privileges(db) == ONLY_NAME)
+    rows, exc = as_app(app, NAMES)
+    check('앱 계정이 적용한 번호의 이름을 모두 읽음(마지막 번호까지)', exc is None and [row['name'] for row in rows] == names
+          == [path.name for path in sorted(MIGRATIONS.glob('*.sql'))])
+    for label, sql in (('sha256 읽기', 'SELECT sha256 FROM wisync.schema_migrations'),
+                       ('applied_at 읽기', 'SELECT applied_at FROM wisync.schema_migrations'),
+                       ('표 전체 읽기(SELECT *)', 'SELECT * FROM wisync.schema_migrations'),
+                       ('넣기', "INSERT INTO wisync.schema_migrations(name, sha256) VALUES ('099_fake.sql', 'x')"),
+                       ('고치기', "UPDATE wisync.schema_migrations SET name = name"),
+                       ('지우기', 'DELETE FROM wisync.schema_migrations'),
+                       ('TRUNCATE', 'TRUNCATE wisync.schema_migrations')):
+        rows, exc = as_app(app, sql)
+        check(f'앱 계정의 적용 기록 {label} 거부(42501)', isinstance(exc, errors.InsufficientPrivilege))
+    check('적용 기록 그대로', [row['name'] for row in db.execute(NAMES)] == names)
+    check('명단 운영자 역할·PUBLIC은 적용 기록 권한 없음', not any(
+        db.execute("SELECT has_any_column_privilege(%s, 'wisync.schema_migrations', %s) AS p", (role, kind)).fetchone()['p']
+        for role in (OPERATOR, 'public') for kind in ('SELECT', 'INSERT', 'UPDATE')))
+    db.execute(f'GRANT ALL ON wisync.schema_migrations TO {APP}')
+    db.execute(f'GRANT UPDATE (sha256), SELECT (applied_at) ON wisync.schema_migrations TO {APP}')
+    db.execute((GRANTS / 'app.sql').read_text(encoding='utf-8'))
+    check('손으로 표 전체·칼럼 권한을 더 줘도 app.sql을 다시 실행하면 name SELECT 하나만 남음', migration_privileges(db) == ONLY_NAME)
+    db.execute('ALTER TABLE wisync.schema_migrations RENAME TO schema_migrations_away')
+    try:
+        db.execute((GRANTS / 'app.sql').read_text(encoding='utf-8'))
+        check('적용 기록 표가 없는 DB(손으로 SQL만 실행)에서도 app.sql 오류 없음(그 줄만 건너뜀)', True)
+    finally:
+        db.execute('ALTER TABLE wisync.schema_migrations_away RENAME TO schema_migrations')
+    check('권한 그대로(name SELECT 하나)', migration_privileges(db) == ONLY_NAME and privileges(db) == after)
+
+    print('8. origin/develop 백엔드 사본: store.prepare 두 번(바뀐 권한 파일 실행), check_db.py after')
     if t011.backend(owner_url, app_url):
-        check('백엔드가 켠 뒤에도 앱 역할의 wisync 권한 = 3단계 결과(manuals·콘텐츠 표 DELETE 없음)', privileges(db) == after)
+        check('백엔드가 켠 뒤에도 앱 역할의 wisync 권한 = 3·7단계 결과(manuals·콘텐츠 표 DELETE 없음, 적용 기록은 name만)',
+              privileges(db) == after)
+        company(db, owner_url, app_url)
+
+
+ONLY_NAME = {('schema_migrations.name', 'SELECT')}
+
+
+def migration_privileges(db):
+    return {one for one in privileges(db) if one[0].split('.')[0] == 'schema_migrations'}
+
+
+def company(db, owner_url, app_url):
+    """회사 운영 방식: 소유자 주소 없이 앱 계정으로만 켤 때 적용 기록·직원 관리 권한 점검(origin/develop 백엔드 사본)."""
+    print('9. 회사 운영 방식(소유자 주소 없음): 적용 기록 읽기 권한, 모르는 번호, 빠진 번호, 직원 관리 SET 권한')
+    archive = subprocess.run(['git', 'archive', '--format=tar', 'origin/develop', 'back-end'], cwd=ROOT,
+                             capture_output=True, check=True).stdout
+    app_sql = (GRANTS / 'app.sql').read_text(encoding='utf-8')
+    with tempfile.TemporaryDirectory(prefix='wisyncmd_company_') as folder:
+        folder = Path(folder)
+        with tarfile.open(fileobj=BytesIO(archive)) as tar:
+            tar.extractall(folder / 'copy', filter='data')
+        shutil.copytree(ROOT / 'database', folder / 'copy' / 'database',
+                        ignore=shutil.ignore_patterns('__pycache__', 'drafts', '*.pyc'))
+        env = {key: value for key, value in os.environ.items() if key != 'WISYNC_MIGRATION_DATABASE_URL'}
+        env.update({'WISYNC_DATA_DIR': str(folder / 'data'), 'WISYNC_CONTENT_DIR': str(folder / 'data' / 'files'),
+                    'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONIOENCODING': 'utf-8'})
+
+        def run(label, url=app_url, args=('-c', "import store; print('켜짐'); store.pool.close()"), owner=False):
+            result = subprocess.run([os.environ['WISYNC_TEST_BACKEND_PYTHON'], '-B', *args], cwd=folder / 'copy' / 'back-end',
+                                    env={**env, 'DATABASE_URL': url, **({'WISYNC_MIGRATION_DATABASE_URL': owner_url} if owner else {})},
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace')
+            said = (result.stdout + result.stderr).strip()
+            print(f'     {label}: 결과 코드 {result.returncode}: {said[-400:]}')
+            return result.returncode, said
+
+        code, said = run('지금 그대로 켜기')
+        check('적용 기록을 읽고 켜짐, "확인하지 못했어요" 경고 없음', code == 0 and '켜짐' in said and '확인하지 못했어요' not in said)
+        db.execute(f'REVOKE ALL ON wisync.schema_migrations FROM {APP}')
+        code, said = run('바꾸기 전 재현(이름 읽기 권한 없음)')
+        check('바꾸기 전: 경고만 하고 그대로 켜짐(번호를 견주지 못함)', code == 0 and '켜짐' in said and '확인하지 못했어요' in said)
+        db.execute(app_sql)
+        db.execute("INSERT INTO wisync.schema_migrations(name, sha256) VALUES ('099_fake.sql', 'x')")
+        code, said = run('모르는 번호가 있음')
+        check('모르는 번호: 켜지 않고 번호를 알림', code != 0 and '켜짐' not in said and '이 코드에 없는 번호: 099_fake.sql' in said)
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('check_db.py after도 모르는 번호를 알림', code == 1 and '099_fake.sql을 이 코드가 몰라요.' in said)
+        db.execute("DELETE FROM wisync.schema_migrations WHERE name = '099_fake.sql'")
+        last = db.execute('SELECT name, sha256, applied_at FROM wisync.schema_migrations ORDER BY name DESC LIMIT 1').fetchone()
+        db.execute('DELETE FROM wisync.schema_migrations WHERE name = %(name)s', last)
+        code, said = run('마지막 번호의 기록이 빠짐')
+        check('빠진 번호: 켜지 않고 그 번호를 알림', code != 0 and '켜짐' not in said and f"{last['name']}을 적용하지 않았어요." in said)
+        db.execute('INSERT INTO wisync.schema_migrations(name, sha256, applied_at) VALUES (%(name)s, %(sha256)s, %(applied_at)s)', last)
+        db.execute(f'REVOKE {OPERATOR} FROM {LOGIN}')
+        code, said = run('직원 관리 역할을 뺀 앱 계정')
+        check('직원 관리 SET 권한 없음: 켜지 않고 알림', code != 0 and '켜짐' not in said and f'직원 관리 권한({OPERATOR})이 없어요' in said)
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('check_db.py after도 알림(그 권한이 있는 앱 로그인이 하나도 없음)', code == 1 and '직원 관리 권한' in said)
+        db.execute(f'GRANT {OPERATOR} TO {LOGIN} WITH INHERIT FALSE, SET TRUE')
+        db.execute(f'CREATE ROLE {OTHER_LOGIN} LOGIN IN ROLE {APP}')
+        other_url = psycopg.conninfo.make_conninfo(app_url, user=OTHER_LOGIN)
+        code, said = run('둘째 로그인(앱 역할만, 직원 관리 없음)', url=other_url)
+        check('둘째 로그인으로 켜면 멈춤(그 로그인에 SET 권한 없음)', code != 0 and '직원 관리 권한' in said)
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('check_db.py after는 통과(SET 권한이 있는 앱 로그인 wisync_app이 있음)',
+              code == 0 and '표, 칼럼, 권한이 모두 있어요.' in said)
+        code, said = run('되돌린 뒤 다시 켜기')
+        check('모두 되돌린 뒤 wisync_app으로 켜짐, 경고 없음', code == 0 and '켜짐' in said and '확인하지 못했어요' not in said)
 
 
 def main():
