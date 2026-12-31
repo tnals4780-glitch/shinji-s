@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import psycopg
@@ -189,6 +190,19 @@ def state():
 
 
 # ---- 되살리기 ----
+@contextmanager
+def making_database(admin, ready):
+    """되살릴 wisync_restore를 만든다. 끝까지 못 하면 여기서 만든 데이터베이스와 파일 사본(ready)을 지운다. 지금 자료는 건드리지 않는다."""
+    admin.execute('CREATE DATABASE wisync_restore OWNER wisync_owner')
+    try:
+        yield
+    except BaseException:  # Ctrl+C로 그만둔 때도 지운다. 지우지 못하면 다음 되살리기가 지운다
+        with suppress(psycopg.Error):
+            admin.execute('DROP DATABASE IF EXISTS wisync_restore WITH (FORCE)')
+        shutil.rmtree(ready, ignore_errors=True)
+        raise
+
+
 def restore(folder, info, without_files=False):
     """새 데이터베이스에 되살려 줄 수와 파일을 확인한 뒤 이름을 바꿔 넘긴다. 지금 것은 지우지 않고 이름만 바꿔 남긴다(database/docs/manual 11.2절).
 
@@ -201,32 +215,32 @@ def restore(folder, info, without_files=False):
     with psycopg.connect(local_db.url('postgres', owner['port'], 'postgres'), autocommit=True) as admin:
         admin.execute('DROP DATABASE IF EXISTS wisync_restore')  # 되살리다 멈춘 것
         shutil.rmtree(ready, ignore_errors=True)
-        admin.execute('CREATE DATABASE wisync_restore OWNER wisync_owner')
-        admin.execute('REVOKE CONNECT ON DATABASE wisync_restore FROM PUBLIC')  # 이름을 바꿔도 권한은 따라간다
-        admin.execute('GRANT CONNECT ON DATABASE wisync_restore TO wisync_app')
-        tool('pg_restore', new, '--exit-on-error', '--single-transaction', DUMP, cwd=folder)
-        with psycopg.connect(new) as db:
-            if counts(db) != info['rows']:
-                raise BackupError('되살린 줄 수가 백업할 때와 달라요. 지금 자료는 그대로예요. 다른 날짜의 백업으로 해 보세요.')
-            lost = absent(db, folder / 'files')
-            if lost and not without_files:
-                raise MissingFiles('\n'.join([f'이 백업에는 PDF나 영상 {len(lost)}개가 빠져 있어서 멈췄어요. 지금 자료는 그대로예요.', *(f'- {path}' for path in lost[:10]),
-                                              *([f'- 그 밖에 {len(lost) - 10}개'] if len(lost) > 10 else [])]))
-            db.execute('DELETE FROM wisync.account_sessions')  # 그 뒤에 로그아웃한 로그인이 되살아나지 않게 한다
-        shutil.copytree(folder / 'files', ready)
-        if FILES.exists():
-            FILES.rename(kept)
-        try:
-            ready.rename(FILES)
-            with admin.transaction():
-                admin.execute(sql.SQL('ALTER DATABASE wisync RENAME TO {}').format(sql.Identifier(f'wisync_before_{stamp}')))
-                admin.execute('ALTER DATABASE wisync_restore RENAME TO wisync')
-        except BaseException:  # 데이터베이스와 파일이 서로 다른 때의 것이 되지 않게 되돌린다
+        with making_database(admin, ready):
+            admin.execute('REVOKE CONNECT ON DATABASE wisync_restore FROM PUBLIC')  # 이름을 바꿔도 권한은 따라간다
+            admin.execute('GRANT CONNECT ON DATABASE wisync_restore TO wisync_app')
+            tool('pg_restore', new, '--exit-on-error', '--single-transaction', DUMP, cwd=folder)
+            with psycopg.connect(new) as db:
+                if counts(db) != info['rows']:
+                    raise BackupError('되살린 줄 수가 백업할 때와 달라요. 지금 자료는 그대로예요. 다른 날짜의 백업으로 해 보세요.')
+                lost = absent(db, folder / 'files')
+                if lost and not without_files:
+                    raise MissingFiles('\n'.join([f'이 백업에는 PDF나 영상 {len(lost)}개가 빠져 있어서 멈췄어요. 지금 자료는 그대로예요.', *(f'- {path}' for path in lost[:10]),
+                                                  *([f'- 그 밖에 {len(lost) - 10}개'] if len(lost) > 10 else [])]))
+                db.execute('DELETE FROM wisync.account_sessions')  # 그 뒤에 로그아웃한 로그인이 되살아나지 않게 한다
+            shutil.copytree(folder / 'files', ready)
             if FILES.exists():
-                FILES.rename(ready)
-            if kept.exists():
-                kept.rename(FILES)
-            raise
+                FILES.rename(kept)
+            try:
+                ready.rename(FILES)
+                with admin.transaction():
+                    admin.execute(sql.SQL('ALTER DATABASE wisync RENAME TO {}').format(sql.Identifier(f'wisync_before_{stamp}')))
+                    admin.execute('ALTER DATABASE wisync_restore RENAME TO wisync')
+            except BaseException:  # 데이터베이스와 파일이 서로 다른 때의 것이 되지 않게 되돌린다
+                if FILES.exists():
+                    FILES.rename(ready)
+                if kept.exists():
+                    kept.rename(FILES)
+                raise
     return kept, f'wisync_before_{stamp}'
 
 
