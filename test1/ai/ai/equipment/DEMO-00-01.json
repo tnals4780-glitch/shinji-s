@@ -1,0 +1,1 @@
+{"manual":"DEMO-00-01","views":{"demo":{"source":"synthetic","ratio":0.8,"bays":[{"id":"demo","width":1.0,"shelves":[0.4]}]}},"locations":{"page:1":{"view":"demo","bay":"demo","slot":0.4,"u":0.5,"source":"synthetic"}}}

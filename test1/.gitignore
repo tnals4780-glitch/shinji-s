@@ -1,0 +1,17 @@
+.env*
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.pdf
+*.mp4
+*.db
+*.sqlite*
+*.bak
+*.dump
+*.log
+*.zip
+postgres-data/
+files/
+ai/ai/equipment/*.json
+!ai/ai/equipment/DEMO-00-01.json
