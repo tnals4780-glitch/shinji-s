@@ -4,6 +4,7 @@
 그 구조에 아직 자리가 없는 값만 tables.sql의 wisync_server 표에 둔다.
 PDF와 영상은 파일 폴더에 두고 표에는 그 안의 경로만 적는다.
 """
+import hashlib
 import logging
 import os
 import shutil
@@ -32,6 +33,8 @@ BUSY, FULL = 80, 95  # 저장 공간이 이만큼(%) 차면 서버 상태에 표
 
 OWNER_URL = check_db.OWNER_URL  # 표를 만들고 관리자를 넣을 때만 쓰는 접속. 운영 데이터베이스에서는 비워 둔다
 GRANTS = ROOT / 'database' / 'migrations' / 'postgresql' / 'grants'
+TABLES = Path(__file__).with_name('tables.sql')
+TABLES_DONE = DATA / 'tables-applied.txt'  # 마지막으로 실행한 tables.sql의 해시
 
 
 def refuse_unknown(done):
@@ -44,7 +47,7 @@ def refuse_unknown(done):
 
 
 def save_first():
-    """새 번호는 되돌리기 어려우므로 적용하기 전에 백업한다. 백업하지 못하면 적용하지 않는다."""
+    """새 번호나 바뀐 tables.sql은 되돌리기 어려우므로 적용하기 전에 백업한다. 백업하지 못하면 적용하지 않는다."""
     try:
         if backup.used():
             print('데이터베이스를 새 판으로 바꾸기 전에 백업하고 있어요. 자료가 많으면 몇 분 걸려요.', flush=True)
@@ -66,14 +69,19 @@ def prepare():
             raise DirectoryError('\n'.join(['예전 값이 새 규칙에 맞지 않아 옮기지 않았어요. 바꾼 것은 없어요. 아래 값을 고친 뒤 다시 켜 주세요. '
                                             '고치는 법: front-end/README.md의 "운영 데이터베이스에 반영하기"', *(f'- {one}' for one in problems[:20]),
                                             *([f'- 그 밖에 {len(problems) - 20}개'] if len(problems) > 20 else [])]))
-        if local_db.running and done and check_db.files() - done:  # 회사의 PostgreSQL은 데이터베이스 담당이 백업한다
+        tables = TABLES.read_text(encoding='utf-8')
+        mark = hashlib.sha256(tables.encode()).hexdigest()
+        changed = not TABLES_DONE.is_file() or TABLES_DONE.read_text(encoding='utf-8') != mark
+        if local_db.running and done and (check_db.files() - done or changed):  # 회사의 PostgreSQL은 데이터베이스 담당이 백업한다
             save_first()
         migrate(db)
         db.commit()
         db.autocommit = True
-        for path in (GRANTS / 'exchange.sql', GRANTS / 'app.sql', GRANTS / 'directory_004.sql',
-                     Path(__file__).with_name('tables.sql')):
+        for path in (GRANTS / 'exchange.sql', GRANTS / 'app.sql', GRANTS / 'directory_004.sql'):
             db.execute(path.read_text(encoding='utf-8'))
+        db.execute(tables)
+        if changed:
+            TABLES_DONE.write_text(mark, encoding='utf-8')
 
 
 if os.environ.get(OWNER_URL):

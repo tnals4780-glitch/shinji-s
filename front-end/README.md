@@ -103,6 +103,8 @@ $env:DATABASE_URL = "host=127.0.0.1 port=$((Get-Content "$data\postgres-data\pos
    python -m pip download --only-binary=:all: -r back-end\requirements.txt -r ai\requirements.txt -d wheelhouse
    ```
 
+   `start.py`가 설치하는 두 목록입니다. `database\requirements.txt`의 패키지는 백엔드 목록에 모두 들어 있어, 이 폴더로 데이터베이스 도구도 설치할 수 있습니다.
+
 2. 생긴 `wheelhouse` 폴더를 서버의 자료 폴더로 옮깁니다. 저장소 안에는 두지 않습니다.
 3. 서버를 켭니다. 새 코드를 받아 목록(`requirements.txt`)이 바뀌었으면 1번부터 다시 해 폴더를 통째로 바꿉니다.
 
@@ -110,7 +112,7 @@ $env:DATABASE_URL = "host=127.0.0.1 port=$((Get-Content "$data\postgres-data\pos
 
 ### 자동 백업과 되살리기
 
-내 PC에서 켠 데이터베이스는 서버가 켜져 있는 동안 하루에 한 번 저절로 백업합니다(`back-end/backup.py`). 데이터베이스 전체와 PDF·영상을 함께 담고 최근 14개를 남깁니다. 지난 백업과 같은 파일은 자리를 다시 쓰지 않습니다. 데이터베이스에는 있는데 폴더에 없는 파일이 있으면 파일이 빠진 백업으로 표시하고, 마지막 온전한 백업은 14개를 넘어도 남깁니다. 하루 넘게 꺼져 있었으면 켤 때 바로 합니다. 마지막 백업과 문제는 서버 상태 화면에 나옵니다. 새 코드에 데이터베이스를 바꾸는 번호가 있으면 켤 때 먼저 백업하고, 백업하지 못하면 바꾸지 않고 멈춥니다(`back-end/store.py`의 `save_first`).
+내 PC에서 켠 데이터베이스는 서버가 켜져 있는 동안 하루에 한 번 저절로 백업합니다(`back-end/backup.py`). 데이터베이스 전체와 PDF·영상을 함께 담고 최근 14개를 남깁니다. 지난 백업과 같은 파일은 자리를 다시 쓰지 않습니다. 데이터베이스에는 있는데 폴더에 없는 파일이 있으면 파일이 빠진 백업으로 표시하고, 마지막 온전한 백업은 14개를 넘어도 남깁니다. 하루 넘게 꺼져 있었으면 켤 때 바로 합니다. 마지막 백업과 문제는 서버 상태 화면에 나옵니다. 새 코드에 데이터베이스를 바꾸는 번호가 있거나 `back-end/tables.sql`이 바뀌었으면(자료 폴더의 `tables-applied.txt`와 견줌) 켤 때 먼저 백업하고, 백업하지 못하면 바꾸지 않고 멈춥니다(`back-end/store.py`의 `save_first`).
 
 - **두는 곳.** 자료 폴더의 `backups`입니다. 같은 디스크에 두면 디스크가 고장 날 때 함께 사라지므로, `.env`의 `WISYNC_BACKUP_DIR`에 USB나 다른 디스크의 폴더를 적으세요. 직원 이름과 점수가 들어 있으니 아무나 볼 수 없는 곳에 둡니다.
 - **되살리기.** 서버를 끄고 `python back-end/start.py restore`를 실행해 날짜를 고릅니다. 새 데이터베이스에 되살려 표마다 줄 수와 필요한 PDF·영상이 모두 있는지 확인한 뒤 바꿉니다. 빠진 파일이 있으면 아무것도 바꾸지 않고 멈추며, 온전한 백업이 없을 때만 빠진 채로 되살릴지 묻습니다. 되살리기 전의 데이터베이스(`wisync_before_날짜`)와 파일 폴더(`files_before_날짜`)는 최근 3번 것만 남기고, 더 오래된 것은 되살리기를 마친 뒤 지웁니다. 다른 PC에서는 PostgreSQL을 넣고 `WISYNC_BACKUP_DIR`에 백업 폴더를 적은 뒤 같은 명령을 씁니다.
