@@ -13,9 +13,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import pictures
 import store
 from auth import Key, admin_user
-from llm import IMAGE_SUFFIX, Step, divided, source_of
+from llm import IMAGE_SUFFIX, PictureId, Step, divided, source_of
 from manuals import detail, issue_count, read_from_image, together
 from values import differences, flat
 
@@ -25,10 +26,13 @@ TEXTS = {'title': '제목', 'detail': '작업 설명', 'part': '부품', 'tool':
 
 LOCKED = {'title': '제목은', 'caution': '주의사항은'}
 AGAIN = '있던 단계의 제목으로 같은 원문을 다시 넣음'
+PICTURES = '그림 번호'
+UNCHECKED = '지운 단계의 확인할 항목'  # 기록에서 '단계 지우기' 바로 다음 줄들. 사유는 보류한 까닭이다
 
 
 class Known(Step):
     id: int = 0  # 이 저장 번호에서 몇 번째 단계였는지. 새로 넣은 단계는 0이다
+    pictures: list[PictureId] | None = Field(None, max_length=50)  # 보내지 않으면(그림 번호를 모르는 화면) 있던 번호를 그대로 둔다
     fix_reading: bool = False  # 그림에서 잘못 읽은 제목이나 주의사항을 관리자가 고친다
 
 
@@ -44,6 +48,10 @@ class Review(BaseModel):
     without_held: bool = False
     removed: list[Removed] = Field([], max_length=5000)  # 관리자가 지운 단계. 여기에 없는데 빠진 단계가 있으면 저장하지 않는다
     together: bool = False  # 여러 단계를 목록으로 보고 한꺼번에 확인했다
+
+
+def picture_names(step):
+    return ', '.join(map(str, step['pictures']))
 
 
 def is_held(step):
@@ -114,6 +122,50 @@ def words(step):
     return [' '.join(step[key].split()) for key in LOCKED]
 
 
+def step_lines(step, history, sections):
+    """단계가 쓰는 원문의 줄들. 근거를 다른 곳으로 옮겼으면 옮기기 전의 것도 넣는다."""
+    places = {TEXTS['quote']: [step['quote']], TEXTS['locator']: [step['locator']]}
+    for row in history:
+        if row['title'] == step['title'] and row['item'] in places:
+            places[row['item']] += [row['old_value'], row['new_value']]
+            places[TEXTS['locator']].append(row['locator'])
+    return source_lines(places[TEXTS['quote']], places[TEXTS['locator']], sections)
+
+
+def gone_checks(gone, history, sections):
+    """지운 단계마다 지울 때 남아 있던 확인할 항목과 보류. 같은 단계를 여러 번 지웠으면 마지막 것만 본다. now는 이번에 지우는 것이다."""
+    steps, last = {}, None
+    for row in history:
+        if row['item'] == '단계 지우기':
+            last = {**read_fields(row['old_value']), 'issues': [], 'holds': {}, 'now': False}
+            steps[last['locator'], flat(last['quote']), *words(last)] = last
+        elif row['item'] == UNCHECKED and last:
+            last['issues'].append(row['old_value'])
+            if row['reason']:
+                last['holds'][row['old_value']] = row['reason']
+    for step in gone:
+        steps[step['locator'], flat(step['quote']), *words(step)] = {**step, 'now': True}
+    return [{**step, 'lines': step_lines(step, history, sections)} for step in steps.values()]
+
+
+def returned_checks(before, step, checks, history, sections):
+    """단계를 지웠다가 같은 원문으로 다시 넣으면 남아 있던 확인할 항목과 보류도 돌아온다. (항목, 보류)를 돌려준다.
+
+    먼저 같은 원문으로 단계를 더하고 원래 단계를 지우거나, 더한 단계의 근거를 지운 단계의 원문으로 옮겨도 같다.
+    """
+    if not checks or before and not any(row['action'] == '단계 추가' and row['title'] == before['title'] for row in history):
+        return [], {}
+    lines = source_lines([step['quote']], [step['locator']], sections)
+    was = source_lines([before['quote']], [before['locator']], sections) if before else set()
+    found = [one for one in checks if lines & one['lines'] and (one['now'] or not was & one['lines'])]
+    exact = [one for one in found if words(one) == words(step) and flat(one['quote']) == flat(step['quote'])]  # 한 줄을 여러 단계가 나눠 쓰기도 한다
+    issues, holds = [], {}
+    for one in exact or found:
+        issues += [issue for issue in one['issues'] if issue not in issues]
+        holds |= one['holds']
+    return issues, holds
+
+
 def gone_steps(gone, history, sections):
     """지운 글자 단계들. 전에 지운 것은 기록(history)에서, 이번에 지우는 것(gone)은 저장된 단계에서 가져온다.
 
@@ -129,12 +181,7 @@ def gone_steps(gone, history, sections):
         lines = source_lines([step['quote']], [step['locator']], sections)
         if any(one['title'] == step['title'] and lines & source_lines([one['quote']], [one['locator']], sections) for one in added):
             continue
-        moves = [row for row in history if row['title'] == step['title'] and row['item'] in (TEXTS['quote'], TEXTS['locator'])]
-        places = {TEXTS['quote']: [step['quote']], TEXTS['locator']: [step['locator']]}
-        for row in moves:
-            places[row['item']] += [row['old_value'], row['new_value']]
-            places[TEXTS['locator']].append(row['locator'])
-        result.append({**step, 'lines': source_lines(places[TEXTS['quote']], places[TEXTS['locator']], sections)})
+        result.append({**step, 'lines': step_lines(step, history, sections)})
     return result
 
 
@@ -190,6 +237,9 @@ def check_steps(old, new, sections, every, removed, history=()):
         gone = old[number - 1]
         # 기록의 동작은 데이터베이스가 받는 낱말만 쓸 수 있어 '수정'으로 적는다. 지운 글은 여기에만 남으므로 모두 적는다
         log.append(('수정', number, gone['title'], '단계 지우기', fields_text(gone), '', reason, gone['locator']))
+        log += [('수정', number, gone['title'], UNCHECKED, issue, '', gone['holds'].get(issue, ''), gone['locator']) for issue in gone['issues']]
+        if gone['pictures']:
+            log.append(('수정', number, gone['title'], PICTURES, picture_names(gone), '', '', gone['locator']))
     if any(step['id'] in removed for step in new):  # 지운 단계를 새 단계로 다시 넣으면 확인할 항목이 빠진다
         raise HTTPException(400, '지운 단계가 저장할 내용에 그대로 있어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if not new:
@@ -203,7 +253,8 @@ def check_steps(old, new, sections, every, removed, history=()):
         if number:
             raise HTTPException(400, f'지운 {number}단계에 확인할 항목이 남아 있어서 같은 원문으로 새 단계를 넣을 수 없어요. '
                                      '"지운 단계 되돌리기"를 눌러 그 단계를 고치고, 새로 넣은 단계는 지워 주세요.')
-    gone = gone_steps([old[number - 1] for number in sorted(removed)], history, sections)
+    cut = [old[number - 1] for number in sorted(removed)]
+    gone, checks = gone_steps(cut, history, sections), gone_checks(cut, history, sections)
     written = gone + [{**step, 'lines': source_lines([step['quote']], [step['locator']], sections)} for step in old if not read_from_image(step, sections)] \
         if None in pairs else []
     shuffled = moved(pairs)
@@ -223,6 +274,11 @@ def check_steps(old, new, sections, every, removed, history=()):
         fixed = bool(before) and check_locked(number, before, step, sections, fixing[number - 1])
         check_returned(number, before, step, gone, history, sections)
         base = before or Step(title='', detail='', quote='', locator='').model_dump()
+        step['pictures'] = base['pictures'] if step['pictures'] is None else list(dict.fromkeys(step['pictures']))
+        issues, holds = returned_checks(before, step, checks, history, sections)
+        if issues:  # 이번 저장에서는 풀 수 없다. 돌아온 항목을 화면에서 보고 확인해야 한다
+            base = {**base, 'issues': list(dict.fromkeys(base['issues'] + issues)), 'holds': base['holds'] | holds}
+            step.update(issues=list(dict.fromkeys(step['issues'] + issues)), holds=step['holds'] | holds)
         # 확인할 문구는 LLM이 준 것만 남긴다. 화면은 해결한 문구를 빼고 보낸다
         held = base['holds'] if fixed else {}  # 판독을 고치는 저장에서는 보류가 풀리지 않는다. 보류는 따로 푼다
         step['issues'] = [issue for issue in base['issues'] if issue in step['issues'] or issue in held]
@@ -253,6 +309,8 @@ def check_steps(old, new, sections, every, removed, history=()):
             note('수정', '단계 순서', f'{was_number}단계', f'{number}단계')
         for key in edits:
             note('수정', TEXTS[key], base[key], step[key], '이미지 판독 오류 정정' if key in LOCKED else '')
+        if base['pictures'] != step['pictures']:
+            note('수정', PICTURES, picture_names(base), picture_names(step))
         for issue in base['issues']:
             if issue not in step['issues']:
                 note('확인', issue, now=step['spec'] if 'spec' in edits else step['detail'] or step['caution'], reason=kept.get(issue, ''))
@@ -286,10 +344,12 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
             if base and not set(base['issues']) - set(step.issues) <= set(together(base, source)):
                 raise HTTPException(409, f'{step.id}단계는 수치가 있거나 원문과 다른 곳이 있어요. 하나씩 확인해 주세요.')
     history = store.many("""SELECT action, title, item, old_value, new_value, reason, locator FROM wisync.review_logs
-                            WHERE manual_id=%s AND (action='단계 추가' OR item IN ('단계 지우기', '원문 근거', '원문 위치')) ORDER BY review_log_id""", (key,))
+                            WHERE manual_id=%s AND (action='단계 추가' OR item IN ('단계 지우기', %s, '원문 근거', '원문 위치')) ORDER BY review_log_id""", (key, UNCHECKED))
     outline, mismatches, log = check_steps(old, store.clean([step.model_dump() for step in form.steps]),
                                            row['sections'], form.approve,
                                            {one.id: store.clean(one.reason).strip() for one in form.removed}, history)
+    if number := pictures.wrong_step(key, outline):  # 저장할 때와 승인할 때 모두 본다. 데이터베이스는 막지 못한다
+        raise HTTPException(400, f'{number}단계의 그림이 이 매뉴얼에 없어요. 그림을 다시 골라 주세요.')
     if mismatches:
         return JSONResponse({'detail': '사유가 필요한 항목이 있어요. 사유를 적고 확정해 주세요.', 'code': 'source_mismatch',
                              'mismatches': mismatches}, status_code=422)

@@ -13,6 +13,7 @@ import logging
 import shutil
 from functools import lru_cache
 from importlib.util import find_spec
+from typing import Annotated
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -42,6 +43,9 @@ class UnreadImage(ValueError):
     """그림 한 쪽을 읽지 못했다. 나머지 쪽은 계속 읽고, 내용 확인 화면에 까닭을 보여 준다."""
 
 
+PictureId = Annotated[int, Field(ge=1)]  # wisync.manual_pictures의 picture_id
+
+
 class Step(BaseModel):
     title: str = Field(max_length=200)
     detail: str = Field(max_length=16000)
@@ -53,7 +57,8 @@ class Step(BaseModel):
     caution: str = Field('', max_length=4000)
     quote: str = Field(max_length=16000)
     locator: str = Field(max_length=100)
-    image: str = Field('', max_length=200)
+    image: str = Field('', max_length=200)  # 작업 사진 이름. pictures와 다른 칸이다
+    pictures: list[PictureId] = Field([], max_length=50)  # 이 단계의 그림 번호들
     ordered: bool = False
     issues: list[str] = Field([], max_length=50)
     holds: dict[str, str] = {}
@@ -177,6 +182,7 @@ def cut(title, detail, quote, caution, locator, text, grid=''):
 
 def divided(outline, sections):
     """예전에 정리한 단계는 내용에 제목과 주의사항이 섞여 있다. 저장된 글은 두고, 읽을 때 나눈다."""
+    outline = [{'pictures': [], **step} for step in outline]  # 그림 번호 칸이 생기기 전에 저장한 단계
     if not hasattr(rag, 'divided'):
         return outline
     places, result = {section['locator']: place_of(section) for section in sections}, []

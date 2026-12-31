@@ -1,5 +1,122 @@
 # 변경 기록 (database/)
 
+## 2026-12-31 — 백엔드 그림 번호(`30fb20b`)와 11차 반영(`eb1f4ac`)에 문서 맞춤
+
+상태: owner 승인(2026-12-31 "고치고 커밋·푸시해줘")으로 DB 브랜치에 커밋·푸시. SQL·마이그레이션·권한·시험 파일은 바꾸지 않음. 시작 때 로컬 DB를 `git merge --ff-only origin/DB`로 `01c8063`(PR #131)에 맞춤. 백엔드는 origin/develop `6d94267`(PR #133, `30fb20b`·`eb1f4ac` 포함)을 `git archive`로 저장소 밖에 꺼내 읽고 시험함. `drafts/`는 그대로.
+
+### 변경 (`docs/manual/README.md`, `README.md`)
+
+- 1장·`README.md`: 013이 develop에 들어갔고(PR #130), 백엔드가 `pictures`로 그림 번호를 쓰며 013·권한 없이는 켜지지 않음.
+- 3.9: 백엔드가 이 표를 쓰기 시작한 뒤 DB 상태별로 서버가 켜지는지(표 넷), 새 팀원 공지, 운영 DB의 반영 순서 문장.
+- 4.3: 새 CSV 미리보기 문구 두 개가 `auth.py` `WORDING`에 들어가 화면 말투로 나옴. 웹과 CLI의 사원 번호 규칙 차이는 그대로(다른 팀원 담당, 확인 필요).
+- 6장: 단계별 그림 줄을 지금 상태로(칸 이름 `pictures`, 저장·승인 확인, `add`를 부르는 곳·화면 없음), 줄 번호를 `6d94267`로.
+- 9.2: 기록 표에 `지운 단계의 확인할 항목`과 `그림 번호`(지울 때·바꿀 때) 세 줄과 줄 순서. "읽는 법" 4번의 N7b(두 번 저장 때 확인 항목이 빠지던 문제)를 "고쳐짐"으로, 그림 번호는 되살아나지 않음. 6번에 새로 읽는 기록 줄.
+- 9.6: `NEEDED` 16개, `USES` 13개(`manual_pictures` 더함), 시퀀스 USAGE 없이도 넣기가 됨.
+- 9.8: 백엔드의 그림 번호 동작 표(칸, 저장·승인 거절, 이미 저장된 번호, AI 정리 결과, 같은 번호, `pictures`를 안 보내는 화면, 기록, 승인 풀림, 예전 outline·승인본, 켤 때 점검), `pictures.add`의 결과 표와 반올림 예(`1.005` → `1.01` 등, Python `round()`와 다름), "아직 없는 것" 목록.
+- 11.3: 자동 백업 표의 줄 번호(`6d94267`), 마지막 온전한 백업은 지우지 않음, 서버 상태 화면 문구, 되살리기 목록의 ` · 파일이 빠진 백업`과 새 안내 줄, 되살리기 단계(만든 직후 접속 권한, 파일 확인과 `빠진 채로`, 최근 3번 것만 남기기), 남는 것 표, 전에 적은 주의 세 가지가 고쳐졌다는 것과 그 시험.
+- 12장: 서버가 켜지지 않을 때의 그림 표 문구 두 줄과 저장·승인 400 한 줄.
+- 검토 2회: 1회차에서 9.2의 기록 줄 순서 문장(그림 번호 바꾸기 줄은 지우기 줄 뒤가 아님)을 고치고 12장을 더함. 2회차에 고칠 것 없음.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55950): database/tests 10개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `013` 100, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 538개 통과, 실패 0, 건너뜀 없음**(백엔드 사본 시험 포함, 사본은 `6d94267`). `6d94267` 사본 `store.prepare` 두 번(`not_ready` `[]`) + `check_db.py after` 통과.
+- 같은 서버에서 `6d94267` 사본을 직접 불러(앱 계정 `wisync_app`, 가짜 매뉴얼·관리자): 그림 번호 67개 확인(`add` 결과, 반올림, 동시 넣기, `wrong_step`, 저장·승인 거절, 예전 outline, 기록, N7b) 모두 맞음. 백업 13개 확인(`make`·`restore`·`clean_before`·`remove_leftovers`·`worded`) 모두 맞음. 013이 없는 DB·권한이 없는 DB에서 서버 준비 문구(3.9 표).
+- 시험용 Python은 저장소 밖 가상 환경(`fastapi`·`psycopg_pool` 포함, 읽기만)을 썼고, `pdfplumber`·`pypdfium2`·`ai`는 빈 대역 모듈로 두어 AI 코드는 실행하지 않음. 그래서 AI가 정리한 단계를 넣는 경로(`manuals.convert`)와 백엔드 자체 시험(`back-end/tests`)은 미검증.
+
+### 남은 것 (보고만, 다른 팀원 담당)
+
+- 지운 단계를 다시 넣을 때 그림 번호는 되살아나지 않음(확인 항목은 되살아남). AI가 정리한 단계의 겹친 그림 번호는 그대로 저장. `pictures.add`는 CHECK·자료형·FK 오류를 그대로 올림(부르는 곳이 생기면 안내로 바꿔야 함).
+- 파일이 빠져 멈춘 되살리기를 그만두면 `wisync_restore`가 다음 되살리기 전까지 남음.
+- 013 파일의 머리 주석 "지금 백엔드는 이 표를 쓰지 않는다(7b83699)"는 이제 맞지 않지만, 커밋된 마이그레이션이라 고치지 않고 매뉴얼 3.9·9.8에 지금 상태를 적음.
+
+## 2026-12-31 — 013: 매뉴얼 그림 목록 표 `wisync.manual_pictures`
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 2026-12-31 "커밋하고 푸시해줘"). 아직 develop 전. 시작 때 로컬 DB `6ac7565` → `git merge --ff-only origin/DB`로 `4e8c635`(PR #128, `database/` 내용은 `6ac7565`와 같음). 근거는 팀원 요청(owner가 2026-12-31 Home 채팅에 전달, "작업지침서의 그림을 단계마다 보여 주고 관리자가 확인하고 고칠 수 있게 그림 목록을 저장할 표 하나")과 owner 결정(같은 날, "이름도 고칠 수 있게 중복 기준에 label 넣어줘"), origin/develop `7b83699`의 `back-end/`(읽기만 함). `drafts/`는 그대로.
+
+### 변경
+
+- `migrations/postgresql/013_manual_pictures.sql`(새): `manual_pictures` — `picture_id bigint GENERATED ALWAYS AS IDENTITY` PK, `manual_id` FK → `manuals`(ON DELETE CASCADE), `page_no integer` CHECK 1 이상, `x0`·`y0`·`x1`·`y1` `numeric(7,2)` NOT NULL, `label text NOT NULL DEFAULT ''` CHECK 200자까지, `created_at timestamptz` 기본값 지금. `manual_pictures_box_check`(0 이상, x0 < x1, y0 < y1, x1·y1 NaN 아님), UQ `manual_pictures_place_key` (manual_id, page_no, x0, y0, x1, y1, label). 다른 인덱스 없음(UQ가 manual_id로 시작해 FK 조회에 씀). GRANT 없음.
+- `rollback/postgresql_013_down.sql`(새): 014 이상이 있으면, 그림 줄이 있으면(줄 수 안내) 멈춤. 표를 지우고 013 기록 삭제.
+- `migrations/postgresql/grants/app.sql`: 표가 있을 때만 앱 역할에 SELECT·INSERT와 시퀀스 USAGE, `REVOKE UPDATE, DELETE, TRUNCATE`(손으로 준 칼럼 UPDATE도 함께 회수).
+- `tests/check_postgres_013.py`(새, 100개. 백엔드 사본 없으면 95개).
+- `tests/check_postgres_011.py`: 백엔드 사본이 013까지 올린 구조에서 013의 새 표를 빼고 011 구조와 견줌(`without_later`), 되돌리는 도우미를 번호를 받는 `migrate_to`로 바꿈. `tests/check_postgres_012.py`: `migrate` 대신 `migrate_to_012`(013을 되돌려 012 상태에서 시험), 백엔드 사본 비교도 013의 새 표를 뺌. 두 시험의 개수는 그대로(50·52).
+- `docs/manual/README.md`: 머리(013 기준), 1장, 2.2.1, 3.1(권한 목록, 13줄, 013이 하는 일), 3.2(013 되돌리기 표·주의·명령·예상 결과), 3.3(실행 줄, 개수 538, 013 시험 내용, 011·012 설명), 3.6(지금 번호), **3.9(새, 013 적용과 팀원 공지)**, 5장 트리·삭제 동작·표 개수(24개, 013 전 23개), 5.1(칼럼 다섯 줄), 6장(단계별 그림 줄: 화면·백엔드 없음 — 다른 팀원 담당, 확인 필요), 9.6(보지 않는 표), **9.8(새, 그림 목록)**, 12장(오류 여섯 줄과 번호 범위).
+- `README.md`(database): 001~013, 상태, 백엔드 관계, 파일 구조, 트리, 작업 규칙(다음 번호 014).
+
+### 요청과 달라진 점
+
+- UNIQUE에 `label`을 넣음(요청 2는 자리만). owner 결정(2026-12-31): 앱이 UPDATE를 못 하므로(요청 3) 같은 자리의 이름만 고치려면 새 줄이 필요한데, 자리만 UNIQUE면 그 새 줄이 막힘. 그래서 같은 자리에 이름이 다른 줄이 여럿 있을 수 있고, 어느 줄을 쓰는지는 outline의 그림 번호가 정함(매뉴얼 9.8절).
+- `label` 200자 제한(CHECK)을 더함: `manuals.title`·백엔드 `Step.image`와 같은 한도. UNIQUE(btree) 인덱스 한 줄의 한도(약 2.7KB)에 걸리지 않게 함. 한글 200자(600바이트)·4바이트 글자 200자(800바이트) 넣기 확인.
+- 자리 칸은 요청의 "pt, 소수 둘째 자리까지"를 `numeric(7,2)`로 둠(99999.99까지). 소수 셋째 자리는 오류가 아니라 반올림됨(검사·중복 판단도 반올림 뒤 값). NaN은 CHECK로, Infinity는 자료형이 막음.
+- 칼럼 이름·순서는 요청 그대로.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55950): database/tests 10개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `013` 100, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 538개 통과, 실패 0**. 백엔드 사본(origin/develop `7b83699`, `psycopg_pool`만 저장소 밖 최소 대체 모듈) `store.prepare` 두 번(`013_manual_pictures.sql`까지 13개, `not_ready` `[]`) + `check_db.py after`(`표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`) 통과. 백엔드 사본 없이 `011` 45, `012` 47, `013` 95.
+- 매뉴얼 9.8의 SQL 예와 3.9의 확인 SQL, 3.2의 013 되돌리기를 psql로 그대로 실행(`INSERT 0 1` → `INSERT 0 0`, 번호 찾기 1줄, 권한 `INSERT`·`SELECT`, 되돌리기 `DO`·`DROP TABLE`·`DELETE 1`·`COMMIT`).
+
+### 검토와 반영
+
+- 1회: 전체 diff, 문서·SQL 일치, 코드 줄 번호(`reviews.py:357-364`로 고침), 비밀 정보 검토. 고침: 매뉴얼에 표 개수가 없어 5장에 더함(24개, 임시 DB로 확인), SQL 주석의 매뉴얼 절 번호(9.6 → 9.8, 9.6절은 이미 `check_db` 범위).
+- 2회: 바뀐 013 파일로 database/tests 10개를 백엔드 사본과 함께 다시 실행(538개 통과), 비밀 정보·실제 사원 정보 없음, 저장소 안 캐시(`__pycache__`) 없음, `drafts/` 그대로, 변경 파일이 모두 `database/` 안 → 문제 없음, 종료. (스크립트로 고친 문서·시험 파일 여섯 개의 줄바꿈을 작업 트리의 CRLF로 되돌림. git 내용은 같음)
+### 남은 것(다른 팀원 담당, 확인 필요)
+
+- 이 표를 쓰는 백엔드·화면, 단계와 그림을 잇는 outline 칸(이번 작업 밖). outline의 그림 번호는 FK가 아니므로 백엔드가 저장·승인 때 같은 매뉴얼의 번호인지 확인해야 함. `Step`(`llm.py:44-59`)에 칸을 더하지 않으면 저장 때 빠질 것으로 보임(시험하지 않음).
+- 백엔드가 쓰기 시작할 때 `check_db.py`의 `NEEDED`·`USES`에 이 표를 더할 것(지금은 보지 않아 013이나 `app.sql`을 빠뜨려도 서버가 켜짐).
+- 같은 매뉴얼의 원문 PDF는 지금 코드에서 바뀌지 않지만(업로드마다 새 `manual_id`·새 파일, `source_path` UPDATE 없음) DB가 막지는 않음(앱의 `manuals` 표 단위 UPDATE). 칼럼 단위로 좁힐지는 제안만 함.
+
+## 2026-12-31 — 11차 검토 반영: 매뉴얼에 자동 백업(E2), 코드 줄 번호(E5), 다른 PC 복원 버전(E6)
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 2026-12-31 항목). 시작 때 로컬 DB `9c50d67` → `git merge --ff-only origin/DB`로 `4bdef60`(PR #125, develop `c1aa9a0`과 같은 내용). 근거는 11차 검토 보고와 `4bdef60`의 `back-end/backup.py`, `local_db.py`, `main.py`, `start.py`, `status.py`, `store.py`, `front-end/pages/prototype/screens/admin.js`(2026-12-30 `370b595` 자동 백업). 문서만 바꿈. 마이그레이션·권한 파일·코드·시험·`drafts/`는 그대로.
+
+### 변경 (`docs/manual/README.md`)
+
+- 11장 머리: 한 PC 내장 서버는 자동 백업·`start.py restore`(11.3의 가), 회사 PostgreSQL은 자동 백업이 없어 11.1·11.2대로 한다는 안내와 회사 DB에서 `restore`가 멈출 때의 문구.
+- 11.3(E2): 화면에서 빠진 옛 문구("자동 백업은 아직 없으니 …") 정리, 구성 표에 자동 백업 줄. 새 **가. 자동 백업과 되살리기** — 언제(하루 한 번, 10분마다 확인, 계정 없는 DB 건너뜀, 실패 시 다시), 어디에(`WISYNC_BACKUP_DIR`, 없으면 `<자료 폴더>\backups`), 무엇을(`wisync.dump`·`files`·`info.json`, 하드 링크, 역할은 담지 않음), 최근 14개, 공간 부족 문구, 서버 상태 화면, 되살리기 단계와 실제 출력, 남는 `wisync_before_*`·`files_before_*`·`wisync_restore`와 지우는 명령(승인 뒤), 다른 PC 되살리기, 백엔드 동작 주의 세 가지(찾지 못한 파일이 있어도 완료본, `files-to-delete.txt`가 되살린 파일을 지울 수 있음, 되살린 직후 접속 권한 기본값 — 다른 팀원 담당, 확인 필요). 옛 가·나는 **나. 자료 폴더 통째 복사**(자동 백업 폴더도 함께 복사됨, 빼는 `/XD`), **다. `pg_dump`**로 이름을 바꿈.
+- E6: 다른 PC로 되살릴 때 PostgreSQL은 백업을 만든 PC와 같거나 더 높은 주 버전(가의 "다른 PC로 되살리기", 다의 마지막 줄). 같은 19끼리만 시험, 높은 버전은 미검증.
+- E5: develop `c1aa9a0` 기준으로 밀린 코드 줄 번호 고침 — `main.py:166-168`→`:167-171`, `store.py:54-55`→`:53-54`, `admin.js:347`→`:348-352`, `edit.js:172`→`:185`, `edit.js:190`→`:245`, `edit.js:154-155`→`:206`·`:242`, `manuals.py:438-439`·`:393`→`:451-452`·`:405-406`, `manuals.py:332`→`:345`, `manuals.py:216-217`→`:374`, `reviews.py:65-66`→`:217-218`, `llm.py:34`→`:52`, `ai/README.md:128`→`:214`.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55940): database/tests 9개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 438개 통과, 실패 0**. 백엔드 사본(`c1aa9a0`) `store.prepare` 두 번 + `check_db.py after` 통과.
+- 자동 백업(포트 55941·55942, `local_db.py`와 같은 scram 자료 폴더, 사본 코드를 그대로 부르고 포트만 고정, 가짜 데이터): `backup.make()` → `wisync.dump`·`files`·`info.json`. `backup.py` 직접 실행(`start.py`는 패키지 설치가 필요해 실행 안 함) — Enter → `그만뒀어요. 바뀐 것은 없어요.`(1), `1` → `되살렸어요. …`(0), 서버 잠금 중·`DATABASE_URL` 있음 → 문서의 문구(1). 되살린 뒤 서버 켜기·앱 계정 접속(사원 12). 남은 DB 목록·`DROP DATABASE` 두 줄·`Remove-Item`·`pg_ctl stop`을 PowerShell에서 문서 그대로 실행. `robocopy … /XD "$data\backups"`(결과 코드 1, 복사본에 `backups` 없음).
+- 같은 PC·새 클러스터 되살리기의 구조 비교(1715줄 차이 0), 깨진 백업에서 지금 DB 보존, `files-to-delete.txt` 재현은 11차 검토(같은 날)에서 시험.
+
+### 남은 것
+
+- 백엔드 `backup.py`의 세 가지(위 주의)와 새 CSV 미리보기 문구의 화면 말투(`auth.py` WORDING)는 다른 팀원 담당, 확인 필요(owner 결정 대기).
+- 더 높은 주 버전의 PostgreSQL로 옮기는 되살리기, `start.py restore`의 가상 환경 준비 부분은 미검증.
+
+## 2026-12-30 — 10차 검토 반영: 내장 서버 백업·복구(D7), 예상 결과(D8), 001·002 되돌리기(D9), 사원 CSV 미리보기 검사(L2·L3)
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 항목 74). 시작 때 로컬 DB `b9fc0e3` → `git merge --ff-only origin/DB`로 `aacc31d`(PR #118). 근거는 10차 검토 보고와 origin/develop `4a0a0d1`의 `back-end/local_db.py`, `back-end/store.py`, `back-end/main.py`, `front-end/pages/prototype/screens/admin.js`. 마이그레이션·권한 파일·`drafts/`는 그대로.
+
+### 변경
+
+- `db/directory/roster.py` (사원 CSV 미리보기, `import`·`exchange`·백엔드 직원 등록이 함께 씀)
+  - L2: 사원 번호를 소문자로 바꾼 값이 이미 있는 관리자 ID와 같으면 미리보기 오류 `사원 번호가 관리자 ID와 같습니다(대소문자 무시). 다른 번호를 쓰세요.`(`ADMIN_RULE`). 전에는 미리보기를 통과하고 승인에서 23505로 파일 전체가 취소되며 반입 기록도 남지 않았음. 운영자 역할의 기존 `user_accounts.admin_login_id` 칼럼 SELECT로 읽음.
+  - L3: **새로 넣는** 사원 번호에 공백 문자(가운데 공백 등)나 NFKC로 모양이 바뀌는 글자(전각 숫자·영문, 원 숫자)가 있으면 오류 `사원 번호에 가운데 공백이나 전각 숫자·영문 같은 글자가 있습니다. 반각 글자로 고쳐 주세요.`(`NUMBER_RULE`, `odd_number`). 값을 바꾸지 않음. 앞자리 0·영문·`-`·한글은 그대로 받음. 이미 DB에 있는 번호의 줄에는 적용하지 않음. 기준은 코드 주석과 매뉴얼 4.3절.
+- `tests/check_postgres_roster.py` (새 시험, 30개): 운영자 로그인으로 미리보기·승인(`rejected` 기록, 23505 없음), 관리자 ID 한 줄 재현, 고른 번호 글자 그대로 저장, 예전 번호 줄 통과, 앱 계정 + `SET LOCAL ROLE`로 `make_plan`, 기준 함수.
+- `docs/manual/README.md`
+  - 3.2절 끝: 001·002 되돌리기 파일이 없는 이유와 방법(`DROP SCHEMA wisync CASCADE`, 001 파일 머리 안내, 또는 DB 새로 만들기), 시험 결과(D9).
+  - 3.3절: `check_postgres_roster` 실행 줄과 예상 개수(합계 438개).
+  - 4.3절(새): 미리보기 검사 두 개, 받는 것·막는 것, 실제 CLI 출력.
+  - 10장 3번: 관리자 확인 SELECT의 실제 psql 출력(`account_id` 칸 포함)(D8).
+  - 11.1의 6번: `roles.sql` 실제 줄(`WITH INHERIT FALSE GRANTED BY postgres`, `SET TRUE`는 기본값이라 생략)(D8).
+  - 11.2의 3번: 내장 서버에서 `wisync_operator` 줄이 실패한다는 안내.
+  - 11.3절(새): 한 PC 내장 서버의 구성(코드 줄 근거), 가. 자료 폴더 통째 복사(화면 안내와 같음), 나. `pg_dump` 방법(접속 권한은 `wisync_app`에만), 다른 PC로 옮기기(일부 미검증).
+- `README.md`(database): 파일 구조에 새 시험과 4.3절.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55920): database/tests 9개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 438개 통과, 실패 0**. 백엔드 사본(origin/develop `4a0a0d1`) `store.prepare` 두 번 + `check_db.py after` 통과(4개 파일).
+- 내장 서버 절차(11.3): `local_db.py`와 같게 만든 자료 폴더(`scram-sha-256`, 비밀번호 파일, 역할 네 개, 포트 55922)에서 문서 명령 그대로 — 가: `pg_ctl status` 종료 코드 3, `robocopy` 1, 되돌린 폴더로 앱 계정 접속. 나: 행 수 8줄, `pg_dump`·`pg_dumpall` 0, 3번 SQL `CREATE DATABASE`·`REVOKE`·`GRANT`, (11.2의 3번 그대로는 `role "wisync_operator" does not exist`), `pg_restore` 0, 행 수 같음, 넘긴 DB에 앱 계정 접속.
+- D9: 001~012 → 012~003 되돌리기 → `DROP SCHEMA wisync CASCADE`(`drop cascades to 12 other objects`) → `migrate` 적용 기록 12줄.
+
+### 남은 것
+
+- 다른 팀원 담당, 확인 필요: 새 미리보기 문구를 백엔드 `auth.py`의 `WORDING`(화면 말투)에 더할지. 내장 서버 자료 폴더를 다른 PC로 옮길 때 `venv`를 서버가 다시 만드는지. 9차 N7b(백엔드), 서버를 켤 때 적용 기록을 보지 않음, 검토 기록 낱말 `단계 삭제`(owner 결정 대기)는 그대로.
+
 ## 2026-12-30 — 9차 검토 반영(D6): 제목·주의사항 잠금, 검토 기록을 저장 검사에 다시 읽음, 스캔 PDF 글
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner 항목 70). 시작 때 로컬 DB `7fc8421` → `git merge --ff-only origin/DB`로 `13e028e`(PR #115, 내용은 develop `9f640c5`와 같음). 근거는 origin/develop `9f640c5`의 `back-end/reviews.py`, `back-end/manuals.py`와 9차 검토의 임시 PostgreSQL 19 시험. 문서만 고침(SQL·마이그레이션·권한·시험 파일과 `drafts/`는 그대로).

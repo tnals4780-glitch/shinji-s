@@ -24,14 +24,22 @@ import local_db
 FILES = Path(os.environ.get('WISYNC_CONTENT_DIR') or local_db.DATA / 'files')  # store.FILES와 같다. 되살릴 때는 store를 부를 수 없다
 FOLDER = Path(os.environ.get('WISYNC_BACKUP_DIR') or local_db.DATA / 'backups')
 DAY, KEEP = 24 * 60 * 60, 14  # 하루에 한 번, 최근 14개만 남긴다
+KEEP_BEFORE = 3  # 되살리기 전의 자료는 최근 3번 것만 남긴다
 SPARE = 500 * 1024 * 1024  # 백업한 뒤에도 디스크에 남겨 둘 공간
 NAME = re.compile(r'WI-Sync \d{4}-\d\d-\d\d \d{6}')
 DUMP, INFO = 'wisync.dump', 'info.json'
+BEFORE = re.compile(r'(?:wisync|files)_before_(\d{8}_\d{6})')
+USED_FILES = '''SELECT source_path AS path FROM wisync.manuals UNION ALL SELECT file_path FROM wisync.content_videos
+                UNION ALL SELECT file_path FROM wisync.content_games'''  # 데이터베이스가 쓰는 파일
 problem = ''  # 마지막 백업이 실패한 까닭. 서버 상태 화면에 보인다
 
 
 class BackupError(Exception):
     """화면에 그대로 보여 줘도 되는 문제."""
+
+
+class MissingFiles(BackupError):
+    """되살릴 데이터베이스가 쓰는 파일이 백업에 없다."""
 
 
 def tool(name, address, *args, cwd):
@@ -51,8 +59,13 @@ def counts(db):
             for schema, table in tables}
 
 
+def absent(db, folder):
+    """데이터베이스가 쓰는데 folder에 없는 파일."""
+    return [path for path, in db.execute(USED_FILES) if not (folder / path).is_file()]
+
+
 def backups():
-    """끝까지 마친 백업. 새것부터."""
+    """끝까지 마친 백업. 새것부터. info의 missing이 0이 아니면 파일이 빠진 백업이다."""
     found = []
     for folder in FOLDER.iterdir() if FOLDER.is_dir() else ():
         if NAME.fullmatch(folder.name):
@@ -119,8 +132,7 @@ def make():
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
             snapshot = db.execute('SELECT pg_export_snapshot()').fetchone()[0]  # 줄 수, 파일 이름, 백업이 모두 같은 시점이 된다
             rows = counts(db)
-            wanted = [path for path, in db.execute('''SELECT source_path FROM wisync.manuals UNION ALL SELECT file_path FROM wisync.content_videos
-                                                     UNION ALL SELECT file_path FROM wisync.content_games''')]
+            wanted = [path for path, in db.execute(USED_FILES)]
             tool('pg_dump', address, '-Fc', f'--snapshot={snapshot}', '-f', DUMP, cwd=making)
         copy_files(making / 'files', last)
         missing = [path for path in wanted if not (making / 'files' / path).is_file()]
@@ -131,8 +143,11 @@ def make():
     except BaseException:
         shutil.rmtree(making, ignore_errors=True)
         raise
-    for old, _ in backups()[KEEP:]:
-        shutil.rmtree(old, ignore_errors=True)
+    done = backups()
+    whole = next((old for old, info in done if not info['missing']), None)  # 파일이 빠진 백업이 이어져도 마지막 온전한 백업은 남긴다
+    for old, _ in done[KEEP:]:
+        if old != whole:
+            shutil.rmtree(old, ignore_errors=True)
     return folder
 
 
@@ -164,17 +179,21 @@ def start():
 def state():
     """서버 상태 화면에 보일 것."""
     done = backups()
+    whole = next((info['created'] for _, info in done if not info['missing']), None)
     try:
         apart = os.stat(FOLDER).st_dev != os.stat(local_db.DATA).st_dev
     except OSError:
         apart = False
-    return {'last': done[0][1]['created'] if done else None, 'count': len(done), 'missing': done[0][1]['missing'] if done else 0,
+    return {'last': done[0][1]['created'] if done else None, 'whole': whole, 'count': len(done), 'missing': done[0][1]['missing'] if done else 0,
             'folder': str(FOLDER), 'apart': apart, 'problem': problem, 'keep': KEEP}
 
 
 # ---- 되살리기 ----
-def restore(folder, info):
-    """새 데이터베이스에 되살려 줄 수를 견준 뒤 이름을 바꿔 넘긴다. 지금 것은 지우지 않고 이름만 바꿔 남긴다(database/docs/manual 11.2절)."""
+def restore(folder, info, without_files=False):
+    """새 데이터베이스에 되살려 줄 수와 파일을 확인한 뒤 이름을 바꿔 넘긴다. 지금 것은 지우지 않고 이름만 바꿔 남긴다(database/docs/manual 11.2절).
+
+    백업에 빠진 파일이 있으면 아무것도 바꾸지 않고 멈춘다. without_files는 사람이 알고도 되살리겠다고 한 때만 True다.
+    """
     owner = conninfo_to_dict(os.environ['WISYNC_MIGRATION_DATABASE_URL'])
     new = psycopg.conninfo.make_conninfo(**{**owner, 'dbname': 'wisync_restore'})
     stamp = time.strftime('%Y%m%d_%H%M%S')
@@ -183,10 +202,16 @@ def restore(folder, info):
         admin.execute('DROP DATABASE IF EXISTS wisync_restore')  # 되살리다 멈춘 것
         shutil.rmtree(ready, ignore_errors=True)
         admin.execute('CREATE DATABASE wisync_restore OWNER wisync_owner')
+        admin.execute('REVOKE CONNECT ON DATABASE wisync_restore FROM PUBLIC')  # 이름을 바꿔도 권한은 따라간다
+        admin.execute('GRANT CONNECT ON DATABASE wisync_restore TO wisync_app')
         tool('pg_restore', new, '--exit-on-error', '--single-transaction', DUMP, cwd=folder)
         with psycopg.connect(new) as db:
             if counts(db) != info['rows']:
                 raise BackupError('되살린 줄 수가 백업할 때와 달라요. 지금 자료는 그대로예요. 다른 날짜의 백업으로 해 보세요.')
+            lost = absent(db, folder / 'files')
+            if lost and not without_files:
+                raise MissingFiles('\n'.join([f'이 백업에는 PDF나 영상 {len(lost)}개가 빠져 있어서 멈췄어요. 지금 자료는 그대로예요.', *(f'- {path}' for path in lost[:10]),
+                                              *([f'- 그 밖에 {len(lost) - 10}개'] if len(lost) > 10 else [])]))
             db.execute('DELETE FROM wisync.account_sessions')  # 그 뒤에 로그아웃한 로그인이 되살아나지 않게 한다
         shutil.copytree(folder / 'files', ready)
         if FILES.exists():
@@ -205,6 +230,28 @@ def restore(folder, info):
     return kept, f'wisync_before_{stamp}'
 
 
+def clean_before():
+    """되살리기 전의 자료는 최근 KEEP_BEFORE번 것만 남긴다. 서버가 이름을 붙인 것만 지운다. 지우지 못한 이름을 돌려준다."""
+    left = []
+    with psycopg.connect(local_db.url('postgres', conninfo_to_dict(os.environ['WISYNC_MIGRATION_DATABASE_URL'])['port'], 'postgres'), autocommit=True) as admin:
+        databases = {found[1]: name for name, in admin.execute('SELECT datname FROM pg_database').fetchall()
+                     if name.startswith('wisync_') and (found := BEFORE.fullmatch(name))}
+        folders = {path.name[-15:]: path for path in FILES.parent.iterdir()
+                   if path.is_dir() and path.name.startswith(f'{FILES.name}_before_') and BEFORE.fullmatch(f'files{path.name[len(FILES.name):]}')}
+        for stamp in sorted({*databases, *folders}, reverse=True)[KEEP_BEFORE:]:
+            try:
+                if stamp in databases:
+                    admin.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(databases[stamp])))
+            except psycopg.Error:
+                left.append(databases[stamp])
+            try:
+                if stamp in folders:
+                    shutil.rmtree(folders[stamp])
+            except OSError:
+                left.append(str(folders[stamp]))
+    return left
+
+
 def main():
     if not local_db.start():
         sys.exit('회사의 데이터베이스를 쓰고 있어요. 되살리기는 데이터베이스 담당에게 요청해 주세요(database/docs/manual 11.2절).')
@@ -215,14 +262,29 @@ def main():
         print(f'\n백업 폴더: {FOLDER}')
         for number, (folder, info) in enumerate(found, 1):
             print(f"{number}. {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['created']))}"
-                  f" · 직원 {info['rows']['wisync.employees']}명, 매뉴얼 {info['rows']['wisync.manuals']}개")
+                  f" · 직원 {info['rows']['wisync.employees']}명, 매뉴얼 {info['rows']['wisync.manuals']}개"
+                  f"{' · 파일이 빠진 백업' if info['missing'] else ''}")
         print('\n고른 백업 뒤에 생긴 가입, 매뉴얼, 점수는 되살린 뒤에 보이지 않아요. 지금 자료는 지우지 않고 따로 남겨 둬요.')
+        print(f'따로 남겨 둔 자료는 최근 {KEEP_BEFORE}번 것까지만 두고, 더 오래된 것은 되살린 뒤에 지워요.')
         chosen = input('되살릴 번호 (그만두려면 그냥 Enter): ').strip()
         if not chosen.isdecimal() or not 1 <= int(chosen) <= len(found):
             sys.exit('그만뒀어요. 바뀐 것은 없어요.')
-        files, database = restore(*found[int(chosen) - 1])
+        chosen = found[int(chosen) - 1]
+        try:
+            files, database = restore(*chosen)
+        except MissingFiles as err:
+            print(f'\n{err}\n다른 날짜의 백업으로 해 보세요. 온전한 백업이 없을 때만, 빠진 채로 되살릴 수 있어요. 그러면 그 PDF와 영상은 볼 수 없어요.')
+            if input('빠진 채로 되살리려면 "빠진 채로"라고 적어 주세요 (그만두려면 그냥 Enter): ').strip() != '빠진 채로':
+                sys.exit('그만뒀어요. 바뀐 것은 없어요.')
+            files, database = restore(*chosen, without_files=True)
         print(f'\n되살렸어요. 이제 서버를 켜고 다시 로그인해 주세요.\n되살리기 전 자료는 데이터베이스 {database}'
               f'{f"와 폴더 {files}" if files.exists() else ""}에 남아 있어요.')
+        try:
+            left = clean_before()
+        except (OSError, psycopg.Error) as err:
+            left = [str(err)]
+        if left:
+            print('오래된 자료 가운데 지우지 못한 것이 있어요. 그대로 써도 돼요.', *left, sep='\n- ')
     except (BackupError, RuntimeError, OSError, psycopg.Error) as err:
         sys.exit(f'되살리지 못했어요. 지금 자료는 그대로예요.\n{err}')
     finally:

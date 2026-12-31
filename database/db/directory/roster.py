@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -16,6 +17,19 @@ REQUIRED = {'employee_number', 'department_code', 'name'}
 MAX_BYTES = 5_000_000
 MAX_ROWS = 10_000
 LIMITS = (('employee_number', 64), ('department_code', 64), ('name', 120))
+# 새로 넣는 사원 번호의 글자 기준(2026-12-30, 10차 검토 L3). 값을 바꾸지(정규화하지) 않고 오류로 알립니다.
+#  - 막음: 가운데 공백(모든 공백 문자), NFKC 정규화로 모양이 바뀌는 글자(전각 숫자·영문 `００１２`, 원 숫자 `①` 등).
+#    가입·로그인은 사원 번호를 글자 그대로 비교하므로, 사원이 반각으로 치면 찾지 못하는 번호가 되기 때문입니다.
+#  - 그대로 받음: 앞자리 0(`00012`), 영문 대소문자·숫자·`-` 같은 문자(`A-0013`), 한글. 앞뒤 공백은 읽을 때 뺍니다.
+#  - 이미 DB에 있는 번호의 줄(수정·변경 없음)에는 적용하지 않습니다(예전에 들어간 번호로 반입이 막히지 않게).
+NUMBER_RULE = '사원 번호에 가운데 공백이나 전각 숫자·영문 같은 글자가 있습니다. 반각 글자로 고쳐 주세요.'
+# 관리자 ID와 겹치는 사원 번호(대소문자 무시). 004 트리거·012 잠금이 승인 때 23505로 막는 값을 미리보기에서 알립니다.
+ADMIN_RULE = '사원 번호가 관리자 ID와 같습니다(대소문자 무시). 다른 번호를 쓰세요.'
+
+
+def odd_number(value):
+    """새 사원 번호로 받지 않을 글자가 있으면 True. 기준은 NUMBER_RULE 위 주석."""
+    return any(char.isspace() for char in value) or unicodedata.normalize('NFKC', value) != value
 
 
 def read_csv(path):
@@ -54,8 +68,12 @@ def make_plan(db, entries, employee_width, department_width):
         '''SELECT employee_id, employee_number, name, department_id
            FROM wisync.employees WHERE employee_number = ANY(%s)''',
         ([data['employee_number'] for data in valid],))}
+    # 운영자 역할은 user_accounts.admin_login_id를 읽을 수 있습니다(grants/directory_004.sql 칼럼 SELECT).
+    admins = {row['admin_login_id'] for row in db.execute(
+        'SELECT admin_login_id FROM wisync.user_accounts WHERE admin_login_id = ANY(%s)',
+        ([data['employee_number'].lower() for data in valid if data.get('employee_number')],))}
     context = {
-        'departments': departments, 'employees': employees,
+        'departments': departments, 'employees': employees, 'admins': admins,
         'numbers': Counter(data['employee_number'] for data in valid),
         'widths': (('employee_number', employee_width), ('department_code', department_width)),
     }
@@ -89,6 +107,11 @@ def row_issues(line, data, context):
     for key, width in context['widths']:
         if width and data[key] and len(data[key]) != width:
             yield f'{key} 길이가 기준과 다릅니다. 앞자리 0이 유실되었는지 확인하세요.'
+    number = data['employee_number']
+    if number and number not in context['employees'] and odd_number(number):
+        yield NUMBER_RULE
+    if number and number.lower() in context['admins']:
+        yield ADMIN_RULE
     if context['numbers'][data['employee_number']] > 1:
         yield '같은 사번이 CSV에서 중복됩니다.'
     department = context['departments'].get(data['department_code'])

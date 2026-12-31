@@ -48,6 +48,12 @@ LOCK_CLASS = 824178411
 WAIT = 10  # 기다리는 쪽이 잠금 대기에 들어가는지 볼 최대 초
 
 
+def migrate_to_012(db):
+    """서버가 켤 때 쓰는 postgres.migrate로 모두 적용한 뒤 012 다음 번호는 되돌린다(2026-12-31 013 추가 때 더함).
+    이 시험은 012 상태를 본다. 013은 check_postgres_013"""
+    return t011.migrate_to(db, NAME_012)
+
+
 def definitions(db):
     """두 함수의 정의 전문(pg_get_functiondef), 소유자, 권한."""
     return db.execute('''SELECT p.proname, pg_get_functiondef(p.oid) AS def, p.proowner::regrole::text AS owner,
@@ -174,7 +180,7 @@ def test(db, base, connect, owner_url, app_url):
     drop_pair(db, 'Admin7', 'admin7')
 
     print('4. 012 적용')
-    migrate(db)
+    migrate_to_012(db)
     check('012 적용 기록, 001~012 열두 줄', db.execute(APPLIED, (NAME_012,)).fetchone()
           and db.execute(COUNT).fetchone()['n'] == 12)
     check('표·칼럼·제약·인덱스·트리거·함수 목록 = 011 구조(함수 본문만 바뀜)', catalog(db) == after_011)
@@ -184,7 +190,7 @@ def test(db, base, connect, owner_url, app_url):
     keys = ('proname', 'owner', 'acl', 'prosecdef', 'config')
     check('함수 소유자·권한·SECURITY INVOKER·search_path 그대로', [{k: row[k] for k in keys} for row in defs_012]
           == [{k: row[k] for k in keys} for row in defs_011])
-    migrate(db)
+    migrate_to_012(db)
     check('migrate 두 번 실행해도 같음', definitions(db) == defs_012 and db.execute(COUNT).fetchone()['n'] == 12)
 
     print('5. 012 뒤: 같은 로그인 값을 동시에 넣으면 뒤에 온 쪽이 기다렸다가 거부됨')
@@ -301,7 +307,7 @@ def test(db, base, connect, owner_url, app_url):
     check('차단 문구 "012가 적용되지 않은 DB"', '012가 적용되지 않은 DB' in message)
 
     print('8. 다시 적용')
-    migrate(db)
+    migrate_to_012(db)
     check('재적용: 기록 열두 줄, 함수 정의 = 첫 적용', db.execute(COUNT).fetchone()['n'] == 12
           and definitions(db) == defs_012 and catalog(db) == after_011)
     waited, result = race(connect, lambda one: add_employee(one, 'Admin11', commit=False),
@@ -312,7 +318,7 @@ def test(db, base, connect, owner_url, app_url):
     for path in (ROLLBACK_012, ROLLBACK_011):
         db.execute(path.read_text(encoding='utf-8'))
     check('012 → 011 차례로 되돌리기 실행됨(열 줄)', db.execute(COUNT).fetchone()['n'] == 10)
-    migrate(db)
+    migrate_to_012(db)
     check('011·012 다시 적용', db.execute(COUNT).fetchone()['n'] == 12 and definitions(db) == defs_012)
 
     print('9. 012가 적용된 DB를 012 파일이 없는 코드로 켜면 멈춤 (알려진 일)')
@@ -324,12 +330,12 @@ def test(db, base, connect, owner_url, app_url):
     print(f'     메시지: {message}')
     check('012 없는 코드의 migrate가 멈춤', message == '적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.')
 
-    print('10. origin/develop 백엔드 사본: 011 상태 DB를 store.prepare(켤 때 준비)가 012까지 올림, check_db.py after')
+    print('10. origin/develop 백엔드 사본: 011 상태 DB를 store.prepare(켤 때 준비)가 마지막 번호까지 올림, check_db.py after')
     db.execute(ROLLBACK_012.read_text(encoding='utf-8'))
     check('백엔드를 켜기 전 011 상태(열한 줄)', db.execute(COUNT).fetchone()['n'] == 11 and definitions(db) == defs_011)
     if t011.backend(owner_url, app_url):
-        check('백엔드가 켤 때 012 적용 → 함수 정의 = 첫 적용, 구조 = 011 구조', definitions(db) == defs_012
-              and catalog(db) == after_011 and db.execute(APPLIED, (NAME_012,)).fetchone() is not None)
+        check('백엔드가 켤 때 012 적용 → 함수 정의 = 첫 적용, 구조 = 011 구조(013의 새 표는 뺌)', definitions(db) == defs_012
+              and t011.without_later(catalog(db)) == after_011 and db.execute(APPLIED, (NAME_012,)).fetchone() is not None)
 
 
 def main():
