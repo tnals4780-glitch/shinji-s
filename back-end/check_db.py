@@ -32,6 +32,7 @@ NEEDED = [
     ('wisync', 'video_watches', 'seen_seconds', '008'),
     ('wisync', 'video_watches', 'watched_at', '008'),
     ('wisync', 'video_scenes', 'caution', '011'),
+    ('wisync', 'manual_pictures', 'label', '013'),
     ('wisync_server', 'step_embeddings', 'embedding', 'tables.sql'),
 ]
 # 서버가 표마다 실제로 쓰는 권한: (표 전체의 권한, 고치는 칼럼). 쓰는 SQL이 바뀌면 여기도 바꾼다
@@ -46,6 +47,7 @@ USES = {
     ('wisync', 'content_results'): (READ_ADD, ()),
     ('wisync', 'approved_outlines'): (READ_ADD, ()),
     ('wisync', 'review_logs'): (READ_ADD, ()),
+    ('wisync', 'manual_pictures'): (READ_ADD, ()),
     ('wisync', 'video_watches'): (READ_ADD, ('position_seconds', 'seen_seconds', 'watched_at')),
     ('wisync_server', 'manual_work'): (READ_ADD, ('sections', 'deleted_at', 'deleted_by')),
     ('wisync_server', 'generation_work'): (READ_ADD, ('replaced',)),
