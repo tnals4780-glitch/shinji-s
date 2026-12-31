@@ -315,7 +315,24 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 **빈 표일 때만 거꾸로 갈 수 있습니다.** 007·008·009 되돌리기는 지울 표에 행이 하나라도 있으면 멈춥니다. 2026-12-28 PR #60부터 백엔드가 `video_watches`에 시청 기록을 쓰므로, 백엔드를 쓴 DB에서는 **008 되돌리기가 보통 멈춥니다**. 008 아래로 내려가려면 시청 기록을 지워야 하는데(업무 기록 삭제, 백업과 별도 승인), 그보다 11.2절대로 그 번호를 적용하기 전에 뜬 백업을 새 DB에 복원하는 편이 안전합니다. 다만 복원하면 **그 백업 뒤에 생긴 모든 변경(가입, 자료, 점수, 시청 기록 등)이 사라집니다**.
 
 013 되돌리기 주의:
-- `manual_pictures`에 줄이 하나라도 있으면 `그림 줄(manual_pictures)이 N개 있어 되돌리지 않았습니다. 백업과 승인 뒤 정리하고 다시 실행하세요(매뉴얼 3.9절).` 오류로 멈춥니다. 그림 자리는 관리자가 확인하고 고친 업무 내용이고 승인한 outline이 그 번호를 가리킬 수 있으므로, 11장대로 백업하고 **별도 승인**을 받은 뒤 스키마 소유자로 비우고(`TRUNCATE wisync.manual_pictures;`, 예상 결과 `TRUNCATE TABLE`) 다시 실행합니다.
+- **되돌리기 파일을 써도 되는 때는 그림을 한 번도 넣지 않은 DB뿐입니다**(아래 확인 결과가 `0 | f | 0 | 0`). 그림을 한 번이라도 넣었거나, 매뉴얼 단계(`manuals.outline`)나 승인 내용(`approved_outlines.outline`)에 그림 번호가 남아 있으면 **되돌리기 대신 013 적용 전에 뜬 백업으로 복원합니다**(회사 PostgreSQL은 11.2절, 한 PC 내장 서버는 11.3절의 가(자동 백업 되살리기) 또는 나(자료 폴더 통째 복사)). 2026-12-31 owner 결정입니다.
+  - 이유: 그림 번호(`picture_id`)는 DB가 1부터 매기는 자동 번호입니다. 그림 줄을 비우고(`TRUNCATE`) 013을 되돌린 뒤 다시 적용하면 번호가 **다시 1부터** 시작합니다. 단계·승인 내용에 남은 옛 번호(JSON 안의 값이라 FK가 아님)가 새로 넣은 **다른 그림**을 가리키게 되고, 백엔드의 저장·승인 검사(`pictures.wrong_step`)는 "이 매뉴얼의 번호인지"만 보므로 막지 못합니다(2026-12-31 임시 PostgreSQL 19에서 재현: 옛 단계의 그림 번호 `[1]`이 다시 적용 뒤 새로 넣은 `다른 그림(조립도)`를 가리킴). 그래서 이 경우에는 그림 줄을 `TRUNCATE`로 비우지 마세요.
+  - 복원하면 **백업 뒤에 바뀐 모든 자료(가입, 매뉴얼, 내용 확인, 점수, 시청 기록, 그림 등)가 사라집니다.** 그 백업은 013을 적용하기 **전**에 뜬 것이어야 012 상태로 돌아갑니다(013 뒤에 뜬 백업을 복원하면 013이 그대로 남음). 복원한 뒤에는 013 파일이 없는 코드(그 백업 때의 코드)로 서버를 켭니다(11.2의 8번).
+  - 확인(스키마 소유자, 읽기만 함, 013이 적용된 DB에서):
+
+    ```sql
+    SELECT (SELECT count(*) FROM wisync.manual_pictures) AS picture_rows,
+           (SELECT is_called FROM wisync.manual_pictures_picture_id_seq) AS numbers_used,
+           (SELECT count(*) FROM wisync.manuals m,
+                   jsonb_array_elements(CASE jsonb_typeof(m.outline) WHEN 'array' THEN m.outline ELSE '[]'::jsonb END) AS s(step)
+             WHERE jsonb_typeof(s.step -> 'pictures') = 'array' AND s.step -> 'pictures' <> '[]'::jsonb) AS outline_steps,
+           (SELECT count(*) FROM wisync.approved_outlines a,
+                   jsonb_array_elements(CASE jsonb_typeof(a.outline) WHEN 'array' THEN a.outline ELSE '[]'::jsonb END) AS s(step)
+             WHERE jsonb_typeof(s.step -> 'pictures') = 'array' AND s.step -> 'pictures' <> '[]'::jsonb) AS approved_steps;
+    ```
+
+    예상 결과(psql 기본 모양): 되돌려도 되는 DB는 `0 | f | 0 | 0` 한 줄입니다. `picture_rows`는 그림 줄 수, `numbers_used`는 그림 번호를 한 번이라도 나눠 줬는지(`t`면 지금 비어 있어도 넣은 적이 있음), `outline_steps`·`approved_steps`는 그림 번호가 든 단계 수입니다. **하나라도 0이나 `f`가 아니면 되돌리지 말고 복원합니다**(예: 그림 2개를 넣어 단계 하나에 붙이고 승인한 DB는 `2 | t | 1 | 1`). 그림 번호 칸(`pictures`)이 생기기 전에 저장한 단계는 칸이 없어 세지 않습니다(오류 없음). 2026-12-31 임시 PostgreSQL 19에서 두 경우와 예전 단계로 확인했습니다.
+  - 그림 줄이 있으면 되돌리기 파일은 `그림 줄(manual_pictures)이 N개 있어 되돌리지 않았습니다. 백업과 승인 뒤 정리하고 다시 실행하세요(매뉴얼 3.9절).` 오류로 멈추고 아무것도 바꾸지 않습니다. 이 문구의 "정리하고 다시 실행"은 커밋된 파일이라 고치지 않았지만, **위 결정대로 정리(`TRUNCATE`)하지 말고 복원합니다.** 그림 줄이 0개여도 `numbers_used`가 `t`이거나 단계에 번호가 남아 있으면 되돌리기 파일은 멈추지 않으므로, 실행하기 전에 꼭 위 확인을 합니다.
 - 013이 남아 있으면 012 되돌리기가 `012 다음 마이그레이션이 적용되어 있습니다.`로 멈춥니다. 012 이하까지 되돌릴 때는 013을 먼저 되돌립니다(013 → 012 → 011 → …).
 - 백엔드는 소유자 접속 주소가 있으면 켤 때 `migrate`를 실행하므로, 되돌린 뒤 같은 코드로 서버를 켜면 013이 다시 적용됩니다(빈 표). 013 파일이 없는 코드로 바꾼 뒤 켭니다. 백엔드가 이 표를 쓰기 시작한 뒤라면 그 코드도 함께 되돌려야 합니다.
 
@@ -344,7 +361,7 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 - `video_watches`에 행이 하나라도 있으면 `시청 기록이 남아 있어 되돌리지 않았습니다.` 오류로 멈춥니다. 시청 기록을 지우는 것은 업무 기록 삭제이므로 백업과 **별도 승인** 뒤에만 합니다.
 - 백엔드는 켤 때 `migrate`를 실행하므로, 되돌린 뒤 같은 코드로 서버를 켜면 008이 다시 적용됩니다. 008 파일이 없는 코드로 바꾼 뒤 켭니다.
 
-1. 앱과 예약 작업을 멈추고 11장대로 현재 상태를 백업합니다.
+1. 앱과 예약 작업을 멈추고 11장대로 현재 상태를 백업합니다. 013을 되돌릴 때는 그 전에 위 "013 되돌리기 주의"의 확인 SELECT를 실행해, `0 | f | 0 | 0`이 아니면 되돌리지 말고 013 적용 전 백업으로 복원합니다.
 2. 스키마 소유자로 013을 먼저 되돌립니다. 012까지 되돌릴 때 이어서 012를, 011까지 되돌릴 때 이어서 011을, 010까지 되돌릴 때 이어서 010을, 009까지 되돌릴 때 이어서 009를, 008까지 되돌릴 때 이어서 008을 되돌립니다. 파일에 한글 오류 문구가 있으므로 한국어 Windows에서는 먼저 같은 창에서 `$env:PGCLIENTENCODING = 'UTF8'`을 실행합니다(3.6절).
 
    ```powershell
@@ -463,7 +480,7 @@ DB 전체를 처음 상태로 돌리는 더 단순한 방법은 PostgreSQL 관�
    - 퇴사자 계정 정지 해제 차단, 재직자·관리자 ID 정지 해제 허용
    - 세 종류 콘텐츠 저장과 삭제, 007 칼럼·승인 내용·검토 기록 저장과 차단(게시본 둘, 장면 시각, 검토 동작 값, 기록을 남긴 계정 삭제), `manual_revision`을 빼고 생성하면 기본값 0(지금 백엔드는 값을 넣음)·새 게시본 먼저 게시하는 순서
    - 권한(앱·운영자 역할도 퇴사자 계정 재활성화 차단, 앱 역할은 검토 기록 수정·승인본 삭제·작업 삭제 불가, 소유자가 작업을 지우면 검토 기록·처리 기록 함께 삭제)
-   - (`check_postgres_013`) 001~012 적용(권한 파일 세 개, 012 DB에서 `app.sql`은 새 블록을 건너뜀)과 가짜 매뉴얼, `postgres.migrate`로 013 적용(구조 = 012 구조 + `manual_pictures` 하나, 칼럼 아홉 개와 형식, `numeric(7,2)` 네 개, PK `picture_id`, FK `manual_id` ON DELETE CASCADE, UNIQUE (`manual_id`, `page_no`, `x0`, `y0`, `x1`, `y1`, `label`), CHECK 세 개, 인덱스는 PK·UNIQUE 둘뿐, 파일을 차례로 실행한 구조와 같음, 두 번 실행해도 같음), 013 파일에는 GRANT가 없음, `grants/app.sql` 뒤 앱 역할 SELECT·INSERT·시퀀스 USAGE만(운영자·PUBLIC 없음, 칼럼 단위 없음), 두 번 실행해도 같음, 손으로 준 UPDATE·DELETE·TRUNCATE·`UPDATE(label)`를 `app.sql` 재실행이 회수, 앱 계정으로 접속해 정상 넣기·소수 셋째 자리 반올림(`10.004`→`10.00`, `10.005`→`10.01`)·`-0.004`→`0.00`·`99999.99`, 막히는 값(쪽 0·음수, 자리 음수, `x0 = x1`·`x0 > x1`·`y0 = y1`·`y0 > y1`, 반올림하면 폭 0, 네 칸 각각 NaN, `Infinity`·`-Infinity`·`100000`(22003), `label` NULL·201자, 없는 매뉴얼, `picture_id` 직접 넣기), 한글 200자·4바이트 글자 200자 `label`, `label` 생략 = 빈 글, 같은 자리·빈 `label` 두 번(명시·생략) 차단, 같은 자리·같은 `label` 차단(반올림 뒤 같은 값 포함), 같은 자리·다른 `label`은 들어감, 앞뒤 공백만 다른 `label`은 다른 줄로 들어감, 다른 쪽·다른 매뉴얼은 들어감, 앱 계정의 UPDATE(이름·자리)·DELETE·TRUNCATE·`FOR UPDATE`·`ON CONFLICT DO UPDATE` 거절(42501), `ON CONFLICT DO NOTHING`(대상 지정·생략)은 오류 없이 0줄·번호를 돌려주지 않음·자동 번호는 하나씩 씀, 이름 A → B → A(새 줄은 막히고 예전 A 줄 번호를 SELECT로 찾음), 매뉴얼 삭제 CASCADE(다른 매뉴얼 그림은 그대로)와 `manual_id` 조회가 UNIQUE 인덱스를 씀, 013이 남아 있으면 012 되돌리기 차단, 014가 남아 있으면·그림 줄이 있으면 013 되돌리기 차단(줄 수와 3.9절 안내, 구조·줄 그대로), 비운 뒤 013 되돌리기(012 구조, 시퀀스 없음, `app.sql` 오류 없음), 두 번 되돌리기 차단, 재적용(첫 적용 구조·권한), 013 → 012 → 011 되돌리기와 다시 적용, 013 파일이 없는 코드의 `migrate`가 멈춤, origin/develop 백엔드 사본의 `store.prepare`가 012 상태 DB를 013까지 올리고 `not_ready` 통과(두 번), `check_db.py after` 통과, 구조·권한 같음
+   - (`check_postgres_013`) 001~012 적용(권한 파일 세 개, 012 DB에서 `app.sql`은 새 블록을 건너뜀)과 가짜 매뉴얼, `postgres.migrate`로 013 적용(구조 = 012 구조 + `manual_pictures` 하나, 칼럼 아홉 개와 형식, `numeric(7,2)` 네 개, PK `picture_id`, FK `manual_id` ON DELETE CASCADE, UNIQUE (`manual_id`, `page_no`, `x0`, `y0`, `x1`, `y1`, `label`), CHECK 세 개, 인덱스는 PK·UNIQUE 둘뿐, 파일을 차례로 실행한 구조와 같음, 두 번 실행해도 같음), 013 파일에는 GRANT가 없음, `grants/app.sql` 뒤 앱 역할 SELECT·INSERT·시퀀스 USAGE만(운영자·PUBLIC 없음, 칼럼 단위 없음), 두 번 실행해도 같음, 손으로 준 UPDATE·DELETE·TRUNCATE·`UPDATE(label)`를 `app.sql` 재실행이 회수, 앱 계정으로 접속해 정상 넣기·소수 셋째 자리 반올림(`10.004`→`10.00`, `10.005`→`10.01`)·`-0.004`→`0.00`·`99999.99`, 막히는 값(쪽 0·음수, 자리 음수, `x0 = x1`·`x0 > x1`·`y0 = y1`·`y0 > y1`, 반올림하면 폭 0, 네 칸 각각 NaN, `Infinity`·`-Infinity`·`100000`(22003), `label` NULL·201자, 없는 매뉴얼, `picture_id` 직접 넣기), 한글 200자·4바이트 글자 200자 `label`, `label` 생략 = 빈 글, 같은 자리·빈 `label` 두 번(명시·생략) 차단, 같은 자리·같은 `label` 차단(반올림 뒤 같은 값 포함), 같은 자리·다른 `label`은 들어감, 앞뒤 공백만 다른 `label`은 다른 줄로 들어감, 다른 쪽·다른 매뉴얼은 들어감, 앱 계정의 UPDATE(이름·자리)·DELETE·TRUNCATE·`FOR UPDATE`·`ON CONFLICT DO UPDATE` 거절(42501), `ON CONFLICT DO NOTHING`(대상 지정·생략)은 오류 없이 0줄·번호를 돌려주지 않음·자동 번호는 하나씩 씀, 이름 A → B → A(새 줄은 막히고 예전 A 줄 번호를 SELECT로 찾음), 매뉴얼 삭제 CASCADE(다른 매뉴얼 그림은 그대로)와 `manual_id` 조회가 UNIQUE 인덱스를 씀, 013이 남아 있으면 012 되돌리기 차단, 014가 남아 있으면·그림 줄이 있으면 013 되돌리기 차단(줄 수와 3.9절 안내, 구조·줄 그대로), 비운 뒤 013 되돌리기(012 구조, 시퀀스 없음, `app.sql` 오류 없음. 시험용 가짜 DB에서 되돌리기 파일 동작만 본 것이고, 그림을 넣은 운영 DB는 비우지 말고 복원함, 3.2절), 두 번 되돌리기 차단, 재적용(첫 적용 구조·권한), 013 → 012 → 011 되돌리기와 다시 적용, 013 파일이 없는 코드의 `migrate`가 멈춤, origin/develop 백엔드 사본의 `store.prepare`가 012 상태 DB를 013까지 올리고 `not_ready` 통과(두 번), `check_db.py after` 통과, 구조·권한 같음
    - (`check_postgres_012`) 001~011 적용, **012 전에** 두 연결이 사원 번호 `Admin7`(미커밋)과 관리자 ID `admin7`을 동시에 넣으면 기다리지 않고 둘 다 커밋되고 로그인 칸 `Admin7`로 계정 두 개가 찾힘(문제 재현), 그 상태에서 `postgres.migrate`가 012를 멈추고(겹친 값 `admin7`과 3.8절 안내) 구조·함수·기록 그대로, 정리 뒤 012 적용(구조 = 011 구조, 두 함수에 잠금, 함수 소유자·권한·search_path 그대로, 두 번 실행해도 같음), **012 뒤에** 같은 동시 등록에서 뒤에 온 쪽이 잠금을 기다렸다가 거부됨(사원 번호 먼저 → 관리자 ID `UniqueViolation` 23505 `관리자 ID가 사원 번호와 같습니다.`, 관리자 ID 먼저 → 사원 번호 `ADMIN8` 거부), 앞이 취소하면 기다리던 쪽이 들어감, 사원 번호 고치기(`UPDATE OF employee_number`)도 양쪽 순서 모두 같은 잠금, 다른 값·관리자 ID 없는 가입은 기다리지 않음, 앱 역할 가입(member)·앞자리 0·문자 섞인 번호 보존·미등록·이미 가입·퇴사자 차단, `accounts.create_admin`(앞뒤 공백·대문자 → 소문자), 차례로 넣을 때 차단, 로그인 찾기 각각 한 계정, 012가 남아 있으면 011 되돌리기 차단, 013이 남아 있으면 012 되돌리기 차단, 012 되돌리기(함수 정의 전문·소유자·권한 = 011 DB), 두 번 되돌리기 차단, 재적용과 동시 등록 재확인, 012 → 011 되돌리기와 다시 적용, 012 파일이 없는 코드의 `migrate`가 멈춤, origin/develop 백엔드 사본의 `store.prepare`가 011 상태 DB를 012까지 올리고 `not_ready` 통과(두 번), `check_db.py after` 통과
    - (`check_postgres_011`) 001~010 적용과 가짜 장면 두 줄, `postgres.migrate`로 011 적용(예전 장면 `caution`이 모두 빈 글, 다른 칼럼 값 그대로, 구조 = 010 구조 + 칼럼 하나와 그 NOT NULL 제약, 마지막 칼럼, 두 번 실행해도 같음), NULL 저장·수정 차단(소유자), 앱 역할을 011 뒤에 만들고 `grants/app.sql` 두 번, 앱 계정 `wisync_app`의 칼럼 권한(SELECT·INSERT·UPDATE, 표 단위), 앱 계정으로 접속해 읽기·`caution` 없이 넣는 예전 백엔드 SQL(빈 글로 저장, 시험 출력에는 "지금 백엔드"로 나옴)·`caution`을 넣어 저장·고치기·화면에 줄 장면 읽기·NULL 차단·빈 글로 되돌리기, 011 되돌리기 머리 검사(012가 남음, 주의사항이 적힌 장면, 011이 남아 있으면 010 되돌리기 차단), 비운 뒤 011 되돌리기(010 구조, 다른 값 그대로), 되돌린 뒤 그 예전 백엔드 SQL 동작, 두 번 되돌리기 차단, 재적용(빈 글에서 시작), 011 파일이 없는 코드의 `migrate`가 멈춤, 011 → 010 → 009 → 008 되돌리기(007 구조)와 다시 적용, origin/develop 백엔드 사본의 `store.prepare`가 010 상태 DB를 011까지 올리고 `not_ready` 통과(두 번), `check_db.py after` 통과
    - (`check_postgres_010`) 001~009 적용, 임베딩 행이 있으면 010이 멈추고 구조·적용 기록·행 그대로(줄 수 안내), 비면 010 적용(`step_embeddings`만 없어지고 `video_watches`와 그 행은 그대로, 나머지 구조 = 009 구조에서 한 표만 뺀 것, 두 번 실행해도 같음), 010 파일이 없는 코드의 `migrate`가 멈춤, 앱 역할을 010 뒤에 만들고 `grants/app.sql` 두 번(임베딩 블록 건너뜀, `video_watches` 권한 = 008), 앱 역할로 가입(미등록·이미 가입 차단, 앞자리 0)·콘텐츠 저장·퀴즈 읽기·채점, 백엔드(`9ccbbaa`)의 시청 SQL(열기 두 번에 한 줄, 위치 저장, 끝까지 안 본 요청 거절, 끝까지 본 때, 본 목록), 앱 역할의 매뉴얼 삭제 거부와 소유자 삭제 때 CASCADE(시청 기록 포함), 010 되돌리기 머리 검사(011이 남음, 표가 이미 있음), 010이 남아 있으면 009 되돌리기 차단, 010 되돌리기 뒤 009 구조와 같음(칼럼 순서·자료형·NOT NULL·표 권한까지, 앱 권한 = 009), 되돌린 표에 앱 역할로 저장·덮어쓰기·삭제 거부·CHECK·FK, 행이 있으면 다시 적용 때도 멈춤, 재적용, 010 → 009 → 008 되돌리기(007 구조와 같음)와 다시 적용, 옛 010(`010_drop_watches_and_embeddings.sql`) 기록이 있는 DB에서 `migrate`가 멈춤
@@ -593,14 +610,15 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 
 ### 3.7 공유·운영 DB에 반영하는 순서 (한 번에 한 버전)
 
-여러 사람이 같이 쓰는 DB(운영 DB, 공유 개발 DB)는 아래 순서로, **한 가지 버전의 코드**로만 반영합니다. 마이그레이션은 한 트랜잭션이라 실패하면 모두 취소되지만(`postgres.py`의 `migrate`), 백엔드의 `store.prepare`(`back-end/store.py:46-54`, 다른 팀원 담당)는 `migrate`를 먼저 커밋한 뒤 권한 파일과 `tables.sql`을 하나씩 실행하므로, 뒤 단계가 실패하면 **앞 단계만 반영된 채로** 남을 수 있습니다.
+여러 사람이 같이 쓰는 DB(운영 DB, 공유 개발 DB)는 아래 순서로, **한 가지 버전의 코드**로만 반영합니다. 마이그레이션은 한 트랜잭션이라 실패하면 모두 취소되지만(`postgres.py`의 `migrate`), 백엔드의 `store.prepare`(`back-end/store.py:35-52`, `migrate`·커밋·권한 파일은 47~52줄, origin/develop `60bfc3f`, 다른 팀원 담당)는 `migrate`를 먼저 커밋한 뒤 권한 파일과 `tables.sql`을 하나씩 실행하므로, 뒤 단계가 실패하면 **앞 단계만 반영된 채로** 남을 수 있습니다.
 
 1. **쓰기 중지**: 서버(앱)와 예약 작업을 멈춥니다. 다른 사람이 같은 DB로 서버를 켜지 않게 알립니다.
 2. **백업**: 11.1절대로 DB 전체(`wisync`·`wisync_server` 두 스키마와 `schema_migrations`), 역할 정보, 콘텐츠 파일 폴더를 함께 백업합니다.
 3. **migrate**: 먼저 `python back-end/check_db.py before`(스키마 소유자 접속, 읽기만 함)로 예전 값이 007 규칙에 맞는지 봅니다. 예상 결과: `예전 값이 모두 새 규칙에 맞아요. 반영해도 돼요.` 그다음 반영할 버전 하나의 코드에서 3.1의 3번을 실행합니다. 예상 결과: `처리 완료`.
-4. **grants**: 3.1의 4번(권한 파일 세 개)을 실행합니다.
-5. **tables.sql**: 스키마 소유자로 `back-end/tables.sql`을 한 묶음으로 실행합니다(`psql -1 -v ON_ERROR_STOP=1 -f back-end/tables.sql`, 백엔드 담당 파일).
-6. **기동 검사**: `python back-end/check_db.py after`(스키마 소유자 접속, 읽기만 함) → 예상 결과 `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 그 뒤 서버를 켭니다. `check_db`가 보는 범위는 9.6절을 보세요(전부를 보지는 않음).
+4. **grants**: 3.1의 4번(권한 파일 세 개)을 `exchange.sql` → `app.sql` → `directory_004.sql` 순서로 실행합니다. **3번(`migrate`)과는 따로 커밋되고, 세 파일도 파일마다 따로 `BEGIN` … `COMMIT`입니다.** 그래서 한 파일이 실패하면 3번과 앞 파일은 반영된 채 남고 실패한 파일만 취소됩니다. 이때는 `migrate`를 되돌리지 말고, 오류 문구(12장)를 보고 원인(접속 계정, 역할 이름 등)을 고친 뒤 **실패한 파일부터** 다시 실행합니다. 세 파일은 다시 실행해도 같은 결과입니다(3.3절 시험). 끝까지 성공하기 전에는 서버를 켜지 않습니다.
+5. **tables.sql**: 스키마 소유자로 `back-end/tables.sql`을 한 묶음으로 실행합니다(`psql -1 -v ON_ERROR_STOP=1 -f back-end/tables.sql`, 백엔드 담당 파일). `-1`이라 실패하면 이 파일 전체가 취소되므로, 원인을 고친 뒤 이 파일만 다시 실행합니다.
+6. **기동 검사**: `python back-end/check_db.py after`(스키마 소유자 접속, 읽기만 함) → 예상 결과 `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` **이 결과가 나온 뒤에만 서버를 켭니다.** `문제가 N개 있어요.`가 나오면 그 줄이 가리키는 단계(3~5번)를 다시 하고 6번을 다시 실행합니다. `check_db`가 보는 범위는 9.6절을 보세요(전부를 보지는 않음).
+7. **모든 앱 서버의 코드 확인**: 앱 서버가 여러 대이거나 예전 폴더가 남아 있으면, **켜는 모든 앱 서버가 3번에 쓴 것과 같은 버전의 코드**인지 확인합니다(각 서버의 저장소 폴더에서 `git log --oneline -1`, 또는 `database/migrations/postgresql`에 마지막 번호 파일이 있는지). 운영 방식(소유자 접속 주소를 비워 둠)에서는 백엔드가 켤 때 마이그레이션 적용 기록과 코드를 견주지 않아서, **새 번호를 모르는 예전 코드도 켜집니다**(3.9절 013의 예). 켤 때 이것을 막는 기능은 백엔드 `back-end/store.py`의 일입니다(다른 팀원 담당, 확인 필요).
 
 규칙: **이미 적용한 마이그레이션 파일은 한 글자도 고치지 않습니다.** `migrate`는 적용한 파일의 SHA-256을 기록해 두고, 파일이 바뀌거나 없어지면 멈춥니다(`postgres.py:41-61`). 고칠 것이 있으면 새 번호(013부터)를 씁니다. 중간에 실패하면 고치지 말고 오류 문구를 12장에서 찾고, 필요하면 2번 백업으로 되돌립니다(백업 뒤 변경은 사라짐, 11.2절).
 
@@ -608,7 +626,7 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 
 011(`011_video_scene_caution.sql`)은 칼럼 하나만 더하고 사전 검사가 없어 적용 중에 멈추는 경우는 없습니다. 012(`012_login_id_lock.sql`)는 함수 본문 두 개만 바꾸고, 이미 겹친 로그인 값이 있을 때만 멈춥니다(아래). 주의할 것은 **코드 버전이 섞이는 것**입니다.
 
-- 011이나 012를 적용한 DB를 그 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인, 3.6절의 010과 같은 일).
+- 011이나 012를 적용한 DB를 그 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인, 3.6절의 010과 같은 일). 소유자 접속 주소가 있는 DB(내장 서버, 개발·시험 DB)에서만 그렇고, 회사 운영 방식에서는 예전 코드도 켜집니다(3.9절, 3.7절 7번).
 - 백엔드의 내장 DB(`%USERPROFILE%\WI-Sync`)는 한 PC의 모든 작업 폴더가 같이 쓰므로, 한 사람이 새 번호가 든 코드로 한 번 켜면 그 PC의 그 번호가 없는 다른 브랜치·작업 폴더는 모두 켜지지 않습니다.
 - 그래서 새 번호는 develop에 넣고 **모든 팀원이 같은 날 develop을 받습니다.** 011은 2026-12-28 PR #74(`096cb79`)로 develop에 들어갔습니다. 012는 2026-12-29 PR #78(`f0d9420`)로 develop에 들어갔습니다. QA 브랜치에도 2026-12-29 develop 병합(`a2216d3`)으로 011·012가 들어갔습니다(`git ls-tree origin/QA -- database/migrations/postgresql`로 확인. 그 전 QA `cbd3d2d`에는 없어서, develop으로 011·012를 적용한 DB를 그 QA 코드로 켜면 위 오류로 멈췄음). 다음에 새 번호가 생기면 QA에 develop이 병합되기 전까지 같은 일이 생기므로, develop → QA 병합 시점은 담당자가 정합니다.
 
@@ -679,7 +697,8 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 
 주의할 것은 011·012 때와 같은 **코드 버전 섞임**입니다(3.8절).
 
-- 013을 적용한 DB를 013 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인).
+- **소유자 접속 주소(`WISYNC_MIGRATION_DATABASE_URL`)가 있는 DB(한 PC 내장 서버, 개발·시험 DB)에서는** 013을 적용한 DB를 013 파일이 없는 코드로 켜면 `적용된 마이그레이션 파일이 변경되었거나 누락되었습니다.`로 멈춥니다(임시 DB에서 확인). 켤 때 `migrate`가 적용 기록과 파일을 견주기 때문입니다.
+- **회사 운영 방식(소유자 접속 주소를 비워 둠)에서는 멈추지 않고 켜집니다.** 이때 백엔드는 `migrate`를 실행하지 않고 켤 때 점검(`check_db.not_ready`)도 칼럼·권한만 보므로, 013을 모르는 예전 코드(`30fb20b` 전, 예: `c1aa9a0`)도 013 DB로 켜지고 예전 `check_db.py after`도 통과합니다. 그 코드로 내용 확인을 **한 번 저장하면 매뉴얼 단계의 그림 번호가 모두 사라지고, 확인 기록에도 '그림 번호' 줄이 남지 않습니다**(2026-12-31 임시 PostgreSQL 19에서 확인: 저장 전 `[9]`, `[11]` → 저장 뒤 칸 없음). 그래서 운영 DB는 3.7절 7번대로 **켜는 모든 앱 서버가 새 코드인지** 확인합니다. 켤 때 적용 기록과 코드를 견주어 막는 것은 백엔드(`back-end/store.py`)의 일입니다(다른 팀원 담당, 확인 필요).
 - 그래서 013도 develop에 넣고 **모든 팀원이 같은 날 develop을 받습니다.** QA 등 다른 브랜치에 develop이 병합되기 전까지는 같은 일이 생길 수 있습니다.
 
 팀원에게 보낼 공지(예, 013이 develop에 들어간 날):
@@ -699,12 +718,18 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 회사·운영 PostgreSQL은 013과 grants/app.sql을 먼저 반영해야 서버가 켜집니다.
 빠뜨리면 "wisync.manual_pictures의 label 칼럼이 없어요. (013)" 또는
 "wisync.manual_pictures 표를 쓸 권한이 없어요. (SELECT, INSERT)"를 보이고 켜지지 않습니다.
+회사·운영 PostgreSQL에서는 예전 코드도 013 DB로 켜지는데, 그 코드로 내용 확인을 저장하면
+그림 번호가 기록 없이 사라집니다. 반영한 날 모든 앱 서버를 새 코드로 바꿔 주세요.
 ```
 
 적용 순서:
 
 1. **개발·시험 DB**(소유자 접속 주소 `WISYNC_MIGRATION_DATABASE_URL`이 있음): develop을 받아 서버를 켜면 `store.prepare`가 013을 적용하고 `grants/app.sql`로 권한을 줍니다.
-2. **운영 DB**(소유자 접속 주소를 비워 둠): 서버를 켜도 013이 적용되지 않습니다. 3.7절 1~6번 순서로 반영합니다(`migrate` 뒤 권한 파일 세 개. **013의 권한은 `grants/app.sql`에만 있으므로 이 파일을 빠뜨리면 앱이 표를 읽지 못합니다**). `check_db.py after`에서 `- 013_manual_pictures.sql을 적용하지 않았어요.`가 나오면 `migrate`를 빠뜨린 것입니다. `6d94267` 이후 백엔드는 켤 때 점검(`NEEDED`·`USES`)이 이 표를 보므로, 013이나 `grants/app.sql`을 빠뜨리면 위 표처럼 서버가 켜지지 않습니다. 그때는 빠뜨린 것을 반영하고 다시 켭니다(바뀐 것은 없음).
+   - **한 PC 내장 서버를 실제 업무에 쓰고 있다면, develop을 받기 전에 먼저 백업합니다.** 서버는 켜자마자(`back-end/main.py:19` `local_db.start()` 뒤 `store` 준비) 새 번호를 적용하고, 자동 백업은 그 뒤(`main.py:166` `backup.start()`)에 돌기 때문에 **적용 직전의 백업이 저절로 생기지 않습니다**(2026-12-31 임시 PostgreSQL 19에서 013이 켜자마자 적용되는 것을 확인. 순서는 코드 읽기). 둘 중 하나를 합니다.
+     1. (확실한 방법) 서버 창에서 Ctrl+C로 서버를 끄고, 11.3절의 나(자료 폴더 통째 복사) 1~3번을 합니다. 예상 결과: `pg_ctl: 가동 중인 서버가 없음`, `robocopy 결과 코드` 0~7.
+     2. (간단한 방법) 관리자 화면의 서버 상태에서 "자동 백업" 칸의 마지막 백업 시각을 봅니다(11.3절의 가). 이 백업으로 되돌리면 **그 시각 뒤에 바뀐 자료는 사라지므로**, 마지막 백업 뒤에 아무도 자료를 바꾸지 않았을 때만 이것으로 대신합니다. 서버를 켠 채 바로 백업을 만드는 버튼은 없습니다.
+   - 그다음 서버가 꺼진 상태에서 develop을 받고 서버를 켭니다(2번 방법을 골랐다면 먼저 서버 창에서 Ctrl+C로 끕니다).
+2. **운영 DB**(소유자 접속 주소를 비워 둠): 서버를 켜도 013이 적용되지 않습니다. 3.7절 1~7번 순서로 반영합니다(`migrate` 뒤 권한 파일 세 개. **013의 권한은 `grants/app.sql`에만 있으므로 이 파일을 빠뜨리면 앱이 표를 읽지 못합니다**). `check_db.py after`에서 `- 013_manual_pictures.sql을 적용하지 않았어요.`가 나오면 `migrate`를 빠뜨린 것입니다. `6d94267` 이후 백엔드는 켤 때 점검(`NEEDED`·`USES`)이 이 표를 보므로, 013이나 `grants/app.sql`을 빠뜨리면 위 표처럼 서버가 켜지지 않습니다. 그때는 빠뜨린 것을 반영하고 다시 켭니다(바뀐 것은 없음). 반대로 **예전 코드는 막히지 않고 켜지므로**(위 "코드 버전 섞임"), 3.7절 7번대로 모든 앱 서버의 코드를 확인한 뒤 켭니다.
 3. 확인(스키마 소유자):
 
    ```sql
@@ -714,6 +739,8 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
    ```
 
    예상 결과: 첫 줄은 `013_manual_pictures.sql` 한 줄, 둘째 줄은 `INSERT`, `SELECT` 두 줄입니다(임시 DB에서 확인). `UPDATE`나 `DELETE`가 보이면 `grants/app.sql`을 다시 실행합니다(회수됨).
+
+013을 되돌려야 할 때는 3.2절 "013 되돌리기 주의"의 확인부터 합니다. 그림을 한 번이라도 넣었으면 되돌리기 파일 대신 013 적용 전 백업으로 복원합니다(2026-12-31 owner 결정).
 
 ## 4. 사원 디렉터리 CLI
 
@@ -1298,7 +1325,7 @@ WHERE w.account_id=%s AND w.watched_at IS NOT NULL;
 
 백엔드 `back-end/check_db.py`(다른 팀원 담당, origin/develop `7ba1b0c` 20~36줄 `NEEDED`, 39~53줄 `USES`, 55줄부터 `OLD`, 69~90줄 `not_ready`, 160줄부터 `main`에서 확인. 2026-12-28 PR #72(`dbac949`)에서 권한 보는 방법이 바뀜)는 값을 바꾸지 않고 읽기만 합니다. `store.prepare`도 켤 때 같은 `not_ready`를 앱 계정으로 실행합니다.
 
-- **보는 것**: `NEEDED`에 적힌 표·칼럼 15개(007의 다섯 자리, `manuals.revision`, `wisync_server`의 `manual_work`·`generation_work`·`step_embeddings`, 008의 `video_watches`의 `position_seconds`·`seen_seconds`·`watched_at`(앞의 둘은 `4f65561`부터), 011의 `video_scenes.caution`, 2026-12-31 `30fb20b`부터 013의 `manual_pictures.label`. 지금 16개, `6d94267` `check_db.py:20-37`)가 있는지, `OLD`에 적힌 예전 자리(`video_views` 등)가 남아 있지 않은지, `USES`에 적힌 표 13개(`4f65561`부터 `contents`·`content_videos`, `30fb20b`부터 `manual_pictures` 포함, `:40-55`)의 스키마 USAGE와 권한이 있는지. `after`일 때는 마이그레이션 파일이 모두 적용됐는지도 봅니다.
+- **보는 것**: `NEEDED`에 적힌 표·칼럼 16개(007의 다섯 자리, `manuals.revision`, `wisync_server`의 `manual_work`·`generation_work`·`step_embeddings`, 008의 `video_watches`의 `position_seconds`·`seen_seconds`·`watched_at`(앞의 둘은 `4f65561`부터), 011의 `video_scenes.caution`, 2026-12-31 `30fb20b`부터 013의 `manual_pictures.label`. `30fb20b` 전에는 15개. origin/develop `60bfc3f` `check_db.py:20-37`에서 16개 확인)가 있는지, `OLD`에 적힌 예전 자리(`video_views` 등)가 남아 있지 않은지, `USES`에 적힌 표 13개(`4f65561`부터 `contents`·`content_videos`, `30fb20b`부터 `manual_pictures` 포함, `:40-55`)의 스키마 USAGE와 권한이 있는지. `after`일 때는 마이그레이션 파일이 모두 적용됐는지도 봅니다.
 - **권한을 보는 방법**: `USES`에 표마다 "표 전체에 필요한 권한"과 "UPDATE로 고치는 칼럼"을 적어 둡니다. 예: `generations`는 SELECT·INSERT·DELETE와 `status`·`finished_at`·`error_message`·`published_at`의 UPDATE, `contents`·`content_videos`는 SELECT·INSERT·UPDATE(표 전체, `clean_old`의 `FOR UPDATE` 잠금용), `video_watches`는 SELECT·INSERT와 `position_seconds`·`seen_seconds`·`watched_at`의 UPDATE, `video_scenes`·`content_results`·`approved_outlines`·`review_logs`·`manual_pictures`는 SELECT·INSERT만. `manual_pictures`의 자동 번호 시퀀스 USAGE는 보지 않지만, 번호는 `GENERATED ALWAYS AS IDENTITY`라 시퀀스 USAGE 없이도 넣을 수 있습니다(2026-12-31 임시 PostgreSQL 19에서 USAGE를 회수하고 앱 계정으로 `INSERT 0 1` 확인. `grants/app.sql`은 그래도 USAGE를 줌). 2026-12-31 `73e3c2d`는 `check_db.py`를 바꾸지 않았습니다(`NEEDED` 16개·`USES` 13개 그대로. `pictures.add`가 새로 원문 PDF를 읽지만 DB 권한은 그대로 `manuals` SELECT와 `manual_pictures` SELECT·INSERT). origin/DB `9d4a325` 사본으로 `store.prepare` 두 번(`not_ready` `[]`)과 `check_db.py after`(`표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.`, 결과 코드 0)를 확인했습니다. 표 권한은 `has_table_privilege`, 칼럼 UPDATE는 `has_column_privilege`로 **칼럼마다** 봅니다. 그래서 고치는 칼럼 하나의 UPDATE만 빠져도 `- wisync.video_watches 표를 쓸 권한이 없어요. (UPDATE position_seconds, UPDATE seen_seconds)`처럼 알리고 서버가 켜지지 않습니다(2026-12-29 임시 PostgreSQL 19에서 두 칼럼 UPDATE를 회수해 확인).
 - **보지 않는 것**: `USES`에 없는 표(`user_accounts`, `employees`, `departments`, `account_sessions`, `content_games`, 퀴즈 표 등)의 권한, CHECK·FK·인덱스 모양. 그래서 이 점검이 통과해도 다른 표의 권한이 모자라면 그 기능을 쓸 때 오류가 납니다. 권한은 3.1의 4번 권한 파일로 줍니다. 운영자 역할의 권한(4.2절 사원 DELETE 포함)도 보지 않습니다. 권한을 늘리는 바꿈이라 점검 결과에는 영향이 없습니다(2026-12-29 develop `df89cb0` 사본 `check_db.py after` 통과).
 - **매뉴얼·콘텐츠 표 DELETE 회수(2026-12-29)와의 관계**: 콘텐츠 표 여섯(`contents`~`quiz_choices`) 가운데 `contents`·`content_videos`만 `USES`에 있고(`4f65561`부터, SELECT·INSERT·UPDATE), 여섯 모두 DELETE는 요구하지 않습니다. DELETE를 요구하는 것은 `generations`뿐입니다(그래서 남김). `USES`의 `manuals`는 SELECT·INSERT와 `outline`·`status`·`error_message`·`revision`의 UPDATE만 요구하고 DELETE는 요구하지 않습니다(`f0d9420` `check_db.py:38`). 백엔드·AI 코드에도 `wisync.manuals`를 지우는 SQL이 없습니다(`git grep origin/develop`, AI 시험 파일이 스키마 소유자 `wisync_owner`로 지우는 것만 있음). 그래서 `grants/app.sql`에서 DELETE를 회수해도 서버는 켜집니다(임시 PostgreSQL 19에서 `f0d9420` 사본 `store.prepare` 두 번 `[]`, `check_db.py after` `표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.` 확인). 예전 점검(모든 표에 SELECT·INSERT·UPDATE·DELETE 요구)이었다면 서버가 켜지지 않았을 것입니다.
@@ -1928,7 +1955,7 @@ Remove-Item Env:PGPASSWORD
 | 되돌리기 중 `00N 다음 마이그레이션이 적용되어 있습니다. 먼저 높은 번호부터 되돌리세요.` (N = 3~9) 또는 `010 다음 …`·`011 다음 …`·`012 다음 …`·`013 다음 …` | 더 높은 번호가 남아 있음. 아무것도 바뀌지 않음 | 3.2절대로 가장 높은 번호부터 실행 |
 | 되돌리기 중 `주의사항(video_scenes.caution)이 적힌 장면이 N개 있어 되돌리지 않았습니다. …` | 011 되돌리기 전 검사. 아무것도 지우지 않음 | 주의사항을 남길지 먼저 결정. 지우려면 백업(11장)과 별도 승인 뒤 빈 글로 비우고 다시 실행(3.2절) |
 | 되돌리기 중 `012 다음 마이그레이션이 적용되어 있습니다.` | 013이 남아 있음 | 3.2절대로 013부터 되돌림 |
-| 되돌리기 중 `그림 줄(manual_pictures)이 N개 있어 되돌리지 않았습니다. …` | 013 되돌리기 전 검사. 아무것도 지우지 않음 | 그림 목록을 남길지 먼저 결정. 지우려면 백업(11장)과 별도 승인 뒤 비우고 다시 실행(3.2절) |
+| 되돌리기 중 `그림 줄(manual_pictures)이 N개 있어 되돌리지 않았습니다. …` | 013 되돌리기 전 검사. 아무것도 지우지 않음 | 그림 줄을 비우고(`TRUNCATE`) 다시 실행하지 마세요(다시 적용하면 번호가 1부터 다시 시작해 옛 번호가 다른 그림을 가리킴). 013 적용 전에 뜬 백업으로 복원합니다(3.2절 "013 되돌리기 주의", 11.2절·11.3절) |
 | SQLSTATE 23505 `manual_pictures_place_key` | 같은 매뉴얼·쪽·자리(반올림 뒤)·이름의 그림 줄이 이미 있음 | 그 줄의 `picture_id`를 SELECT로 찾아 씀. 넣을 때 `ON CONFLICT … DO NOTHING`을 쓰면 오류 대신 0줄(9.8절) |
 | SQLSTATE 23514 `manual_pictures_box_check` / `manual_pictures_page_no_check` / `manual_pictures_label_check` | 자리가 음수·NaN이거나 x0 ≥ x1·y0 ≥ y1(반올림 뒤 폭·높이 0 포함), 쪽 번호 0 이하, 이름 200자 넘음 | 값을 확인. 자리는 왼쪽 위(x0, y0)·오른쪽 아래(x1, y1) 순서(9.8절) |
 | SQLSTATE 22003 `numeric field overflow` (`manual_pictures`) | 자리에 `Infinity`나 100000 이상 | 쪽 안의 pt 값인지 확인 |
