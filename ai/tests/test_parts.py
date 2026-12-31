@@ -43,6 +43,18 @@ def form(number=1, **changed):
     return {"locator": f"PDF {number}쪽 1번 표", "text": "\n".join(rows), "merged_cells": FORM_MERGED, "merged_down": []}
 
 
+def packed(section):
+    """서버가 넘기는 모양: 빈칸을 뺀 글과 칸 자리 grid(마지막 줄은 열의 너비)"""
+    lines, grid = [], []
+    for number, row in enumerate(section["text"].splitlines(), 1):
+        marks, cells = "", [cell.strip() for cell in row.split("|")]
+        for column, cell in enumerate(cells, 1):
+            marks += "#" if cell else ">" if [number, column] in section["merged_cells"] and marks[-1:] in ("#", ">") else "."
+        lines.append(" | ".join(filter(None, cells)))
+        grid.append(marks)
+    return {"locator": section["locator"], "text": "\n".join(lines), "grid": "\n".join([*grid, " ".join(["60"] * len(cells))])}
+
+
 class FakeModel:
     """번호마다 한 단계로 묶는 가짜 모델. steps와 review로 다른 답을 준다."""
 
@@ -181,9 +193,163 @@ class FormTest(unittest.TestCase):
             "BOLT TORQUE: 13.5 N·m", "Target Time: 1.0분", "TOOL: 전동 드릴 | M8 토크렌치", "Note: 받침 라벨 확인할 것."])
         self.assertEqual(block.facts, {"part": "BR-10", "tool": "전동 드릴 | M8 토크렌치"})
 
+    def test_sheet_without_blanks_is_read_by_its_grid(self):
+        """서버는 빈칸을 뺀 글과 칸 자리(grid)를 넘긴다. 빈칸을 남긴 표와 똑같이 읽어야 한다."""
+        want, sheet = read_layout(form()).blocks[0], packed(form())
+        self.assertEqual(sheet["text"].splitlines()[-1], "2 | M8 토크렌치 | 2 | (받침 방향 주의할 것.)")
+        self.assertEqual(sheet["grid"].splitlines()[-2:], ["....####", "60 60 60 60 60 60 60 60"])
+        block, = read_layout(sheet).blocks
+        self.assertEqual((block.parts, block.facts, block.cells), (want.parts, want.facts, want.cells))
+        self.assertEqual(parts_of(sheet, block.quote), want.parts)
+        self.assertEqual(parts_of(sheet, "2 | M8 토크렌치 | 2 | (받침 방향 주의할 것.)"), parts_of(form(), "2 | M8 토크렌치 | 2 | (받침 방향 주의할 것.)"))
+
+    def test_cell_continued_from_the_row_above(self):
+        """아래로 병합한 칸은 그 줄의 칸이 아니어서 위의 머리글을 지우지 않는다."""
+        rows = "공정명 | 덮개 조립.\nTOOL | 토크\n육각 렌치 | 9 N·m\n시간\n3분\n드라이버 | 2분"
+        sheet = page(rows, grid="##\n##\n##\n^#\n^#\n##\n80 80")
+        self.assertEqual(read_layout(sheet).blocks[0].parts.detail, "TOOL: 육각 렌치 | 드라이버\n토크: 9 N·m\n시간: 3분 | 2분")
+
+    def test_name_and_title_in_one_cell(self):
+        text = "공정명: 덮개 조립.\nTOOL | 비고\n육각 렌치\n겉면을 닦는다."
+        self.assertEqual(read_layout(page(text)).blocks, [])  # 칸 자리를 모르면 표인지도 모른다
+        block, = read_layout(page(text, grid="#>\n##\n#.\n.#\n80 80")).blocks
+        self.assertEqual((block.parts.title, block.parts.detail), ("덮개 조립.", "TOOL: 육각 렌치\n비고: 겉면을 닦는다."))
+
+    def test_grid_that_does_not_fit_the_text_is_ignored(self):
+        sheet = packed(form())
+        plain, rows = {key: sheet[key] for key in ("locator", "text")}, sheet["grid"].splitlines()
+        self.assertNotEqual(read_layout(plain).blocks, read_layout(sheet).blocks)
+        for grid in ("", None, "\n".join(rows[:-1]), "\n".join(rows[1:]), "\n".join(["#", *rows]), "\n".join([*rows[:-2], "....###.", rows[-1]])):
+            with self.subTest(grid=grid):
+                self.assertEqual(read_layout({**plain, "grid": grid}), read_layout(plain))
+        text = sheet["text"].replace("M8 토크렌치", "M8 | 토크렌치")  # 칸 안에 "|"가 있는 글
+        self.assertEqual(read_layout({**sheet, "text": text}), read_layout({**plain, "text": text}))
+
     def test_ordinary_work_table_is_not_a_form(self):
         rows = "번호 | 공정명 | 작업내용 | 규격\n1 | 커버 조립 | 커버를 덮는다. | M4\n2 | 배선 | 전선을 꽂는다. | M5"
         self.assertEqual(read_layout(page(rows)).blocks, [])
+        rows = "공정명 | 덮개 조립\n순번 | 작업 내용 | 공구\n1 | 덮개를 닫는다. | 육각 렌치\n2 | 볼트를 끼운다."
+        # 왼쪽에 빈 사진 열이 있어도 번호가 첫 글이면 작업 번호다. 번호 칸의 이름이 따로 없어도 그렇다.
+        for text, grid in ((rows, ""), (rows, "##>\n###\n###\n##.\n40 160 90"), (rows.replace("순번", "사진 | 순번"), "#>#>\n####\n.###\n^##.\n80 40 160 90"),
+                           (rows.replace("순번 | 작업 내용", "작업 사항"), "##>\n#>#\n###\n##.\n40 160 90")):
+            with self.subTest(grid=grid):
+                self.assertEqual(read_layout(page(text, grid=grid)).blocks, [])
+
+    def detail(self, *rows):
+        """(글, 칸 자리)의 줄들과 열의 너비로 양식을 읽은 [(제목, 내용, 주의사항)]"""
+        *rows, widths = rows
+        sheet = page("\n".join(text for text, _ in rows), grid="\n".join([*(marks for _, marks in rows), widths]))
+        return [(block.parts.title, block.parts.detail, block.parts.caution) for block in read_layout(sheet).blocks]
+
+    def test_value_belongs_to_the_header_it_overlaps_most(self):
+        """값 줄의 세로선이 머리글보다 15pt 왼쪽이다. 겹친 열의 수는 같으므로 너비로 정한다."""
+        self.assertEqual(self.detail(
+            ("공정명 | 센서 장착", "#>#>>"), ("토크 | 공구 | 주의사항", "#>#>#"), ("12 N·m | 육각 렌치 | 보안경을 착용한다.", "##>#>"), "145 15 145 15 190"),
+            [("센서 장착", "토크: 12 N·m\n공구: 육각 렌치", "보안경을 착용한다.")])
+
+    def test_value_merged_over_a_narrow_check_column_belongs_to_it(self):
+        """폭 12~20pt의 확인란과 옆 칸을 합친 칸. 좁아도 왼쪽 머리글의 값이다."""
+        for width in (12, 18, 20, 40):
+            with self.subTest(width=width):
+                self.assertEqual(self.detail(
+                    ("공정명 | 축 정렬", "#>#"), ("검 | 주의사항 | 공구", "###"), ("합", "#>."), ("○ | 보안경을 착용한다. | 절연 렌치", "###"), f"{width} 340 150"),
+                    [("축 정렬", "검: 합 | ○\n공구: 절연 렌치", "보안경을 착용한다.")])
+
+    def test_sentence_over_every_header_belongs_to_the_left_one(self):
+        """온 너비로 합친 칸의 문장은 맨 왼쪽 머리글의 값이고, 짧은 글은 사진 위의 글자라 머리글을 붙이지 않는다."""
+        title, head, widths = ("공정명 | 축 고정", "#>>#"), ("주의사항 | 검사 | 확인 | 횟수", "####"), "380 40 40 50"
+        self.assertEqual(self.detail(title, head, ("보안경을 착용한다.", "#>>>"), widths), [("축 고정", "", "보안경을 착용한다.")])
+        self.assertEqual(self.detail(title, head, ("CV10 앞면", "#>>>"), widths), [("축 고정", "CV10 앞면", "")])
+
+    def test_value_merged_over_two_headers_belongs_to_the_left_one(self):
+        for name, title, head, value, widths in (
+                ("같은 선", "#>#", "###", "##>", "100 80 200"),
+                ("값의 선이 15pt 왼쪽", "#>#>", "#>##", "##>>", "85 15 80 200")):
+            with self.subTest(name):
+                self.assertEqual(self.detail(("공정명 | 센서 장착", title), ("토크 | 공구 | 작업 위치", head), ("12 N·m | 육각 렌치", value), widths), [("센서 장착", "토크: 12 N·m\n공구: 육각 렌치", "")])
+
+    def test_only_numbers_beside_a_name_are_an_index(self):
+        """숫자만 있는 칸은 바로 옆 칸에 값이 적혀 있거나, 공구와 비고처럼 숫자만으로는 값이 되지 않는 칸일 때만 순번이다."""
+        for name, head, rows, want in (
+                ("토크의 값", "토크 (N·m)", [("24", "#.")], "토크 (N·m): 24"),
+                ("모르는 이름의 값", "회전수 (rpm)", [("300", "#.")], "회전수 (rpm): 300"),
+                ("이어지는 토크의 값", "토크 (N·m)", [("1", "#."), ("2", "#.")], "토크 (N·m): 1 | 2"),
+                ("이어지는 시간의 값", "작업 시간 (초)", [("1", "#."), ("2", "#."), ("3", "#.")], "작업 시간 (초): 1 | 2 | 3"),
+                ("이어지는 수량의 값", "수량", [("1", "#."), ("2", "#.")], "수량: 1\n수량: 2"),
+                ("수와 단위", "사용 시간", [("2 | 분", "##")], "사용 시간: 2 | 분"),
+                ("두 값", "토크 (N·m)", [("24 | 26", "##")], "토크 (N·m): 24 | 26"),
+                ("토크의 순번", "토크", [("1 | 12 N·m", "##"), ("2 | 24 N·m", "##"), ("3", "#.")], "토크: 12 N·m | 24 N·m | 3"),
+                ("단위가 없는 토크의 순번", "토크 (N·m)", [("1 | 7", "##"), ("2 | 43", "##"), ("3", "#."), ("4 | 8", "##")], "토크 (N·m): 7 | 43 | 3 | 8"),
+                ("건너뛴 순번", "토크", [("1 | 12 N·m", "##"), ("3 | 24 N·m", "##")], "토크: 12 N·m | 24 N·m"),
+                ("순번 자리에 적은 값", "토크 (N·m)", [("1 | 12", "##"), ("24", "#.")], "토크 (N·m): 12 | 24"),
+                ("한 줄뿐인 순번", "토크 (N·m)", [("1 | 35", "##")], "토크 (N·m): 35"),
+                ("범위일 수 있는 토크", "토크 (N·m)", [("1 | 3", "##")], "토크 (N·m): 1 | 3"),
+                ("분과 초일 수 있는 시간", "작업 시간", [("1 | 30", "##")], "작업 시간: 1 | 30"),
+                ("이어지는 수량", "수량", [("1 | EA", "##"), ("2 | EA", "##")], "수량: 1 | 수량: EA\n수량: 2 | 수량: EA"),
+                ("공구의 순번", "공구", [("1 | 육각 렌치", "##"), ("2 | 전동 드릴", "##"), ("3", "#.")], "공구: 육각 렌치 | 전동 드릴"),
+                ("이름이 없는 공구", "공구", [("1", "#."), ("2 | 전동 드릴", "##")], "공구: 전동 드릴"),
+                ("비고의 순번", "비고", [("1", "#.")], None),
+                ("순번일 수 없는 숫자", "비고", [("12", "#.")], "비고: 12"),
+                ("순번뿐인 공구", "공구", [("2", "#.")], None)):
+            with self.subTest(name):
+                self.assertEqual(self.detail(("공정명 | 덮개 조립", "#>#"), (f"{head} | 작업 방법", "#>#"), *((text, f"{marks}.") for text, marks in rows), ("덮개를 닫는다.", "..#"), "30 90 200"),
+                                 [("덮개 조립", "\n".join(filter(None, [want, "작업 방법: 덮개를 닫는다."])), "")])
+
+    def test_value_beside_a_narrow_index_is_kept(self):
+        """순번 칸이 15pt이고 셋째 줄의 세로선이 15pt 오른쪽이다. 그 자리에서 시작하는 다른 줄의 값은 순번이 아니다."""
+        self.assertEqual(self.detail(
+            ("공정명 | 호스 배관", "#>#>"), ("토크 (N·m) | 공구", "#>>#"), ("1 | 56 | 고무 망치", "##>#"), ("2 | 39 | 소켓 렌치", "##>#"), ("3 | 15 | 리벳 건", "#>##"), ("4 | 13 | 육각 렌치", "##>#"), "15 15 105 200"),
+            [("호스 배관", "토크 (N·m): 56 | 39 | 15 | 13\n공구: 고무 망치 | 소켓 렌치 | 리벳 건 | 육각 렌치", "")])
+
+    def test_tool_numbers_are_not_work_numbers(self):
+        """첫 열의 토크가 아래로 합쳐지면 다음 줄은 공구의 순번으로 시작한다. 번호마다 작업이 있는 표가 아니다."""
+        self.assertEqual(self.detail(
+            ("공정명 | 덮개 조립", "##>>"), ("토크 (N·m) | 공구 | 작업 방법", "##>#"), ("6 | 1 | 육각 렌치 | 위치를 맞춘다.", "####"), ("2 | 전동 드릴 | 덮개를 닫는다.", "^###"), "90 30 90 150"),
+            [("덮개 조립", "토크 (N·m): 6\n공구: 육각 렌치 | 전동 드릴\n작업 방법: 위치를 맞춘다. | 덮개를 닫는다.", "")])
+
+    def test_process_name_written_in_a_note_is_not_a_step(self):
+        title, head, last = ("공정명 | 센서 장착", "##>"), ("규격 | 작업 방법 | 주의사항", "###"), ("IP54 | 커버를 덮는다. | 보안경을 착용한다.", "###")
+        for name, rows, notes in (
+                ("오른쪽 비고", [("토크 | 공구 | 비고", "###"), ("24 N·m | 육각 렌치", "##."), ("공정명: 포장", "..#")], "토크: 24 N·m\n공구: 육각 렌치\n비고: 공정명: 포장"),
+                ("참고", [("토크 | 공구 | 참고", "###"), ("24 N·m | 육각 렌치", "##."), ("공정명: 포장", "..#")], "토크: 24 N·m\n공구: 육각 렌치\n참고: 공정명: 포장"),
+                ("첫 열의 비고", [("비고 | 공구 | 토크", "###"), ("공정명: 포장", "#.."), ("육각 렌치 | 24 N·m", ".##")], "비고: 공정명: 포장\n공구: 육각 렌치\n토크: 24 N·m"),
+                ("값과 한 줄에 있는 비고", [("비고 | 공구 | 토크", "###"), ("공정명: 포장 | 육각 렌치 | 24 N·m", "###")], "비고: 공정명: 포장\n공구: 육각 렌치\n토크: 24 N·m")):
+            with self.subTest(name):
+                self.assertEqual(self.detail(title, *rows, head, last, "150 200 160"), [("센서 장착", f"{notes}\n규격: IP54 | 작업 방법: 커버를 덮는다.", "보안경을 착용한다.")])
+
+    def test_forms_in_one_table(self):
+        """양식이 이어지면 공정명마다 한 단계다. 공정명이 한 칸에 있거나, 둘째 양식이 오른쪽 열에서 시작해도 그렇다."""
+        rows = [("토크 | 공구 | 비고", "###."), ("12 N·m | 육각 렌치", "##.."), None, ("토크 | 공구 | 비고", "###."), ("24 N·m | 전동 드릴", "##..")]
+        steps = [("덮개 조립", "토크: 12 N·m\n공구: 육각 렌치", ""), ("축 조립", "토크: 24 N·m\n공구: 전동 드릴", "")]
+        for name, first, second, right in (
+                ("두 칸", ("공정명 | 덮개 조립", "##>."), ("공정명 | 축 조립", "##>."), False),
+                ("한 칸", ("공정명: 덮개 조립", "#>>."), ("공정명: 축 조립", "#>>."), False),
+                ("좁은 한 칸", ("공정명: 덮개 조립", "#..."), ("공정명: 축 조립", "#..."), False),
+                ("적은 모양이 다름", ("공정명 | 덮개 조립", "##>."), ("공정명: 축 조립", "#..."), False),
+                ("오른쪽 열", ("공정명 | 덮개 조립", "##>."), ("공정명 | 축 조립", ".##>"), True)):
+            with self.subTest(name):
+                below = [(text, "." + marks[:3]) if right else (text, marks) for text, marks in rows[3:]]
+                self.assertEqual(self.detail(first, *rows[:2], second, *below, "90 120 120 120"), steps)
+
+    def test_second_form_under_any_header_but_a_note_is_a_new_step(self):
+        """둘째 공정명이 앞 양식의 작업 방법 아래에 오거나 들여 그려져 있어도 새 단계다. 두 단계가 하나로 합쳐지면 안 된다."""
+        first, value = "커버를 고정한다.", "덮개의 흠집을 확인한다. | 보안경을 착용한다."
+        steps = [("커버 장착", f"작업 방법: {first}", "장갑을 착용한다."), ("덮개 검사", "작업 방법: 덮개의 흠집을 확인한다.", "보안경을 착용한다.")]
+        title, head, above = ("공정명 | 커버 장착", "#>#>"), ("작업 방법 | 주의사항", "#>#>"), (f"{first} | 장갑을 착용한다.", "#>#>")
+        for name, *second in (
+                ("앞 머리글과 같은 칸", ("공정명: 덮개 검사 | 공구", "#>#>"), head, (value, "#>#>")),
+                ("들여 그린 양식과 문서번호", ("공정명 | 덮개 검사", ".##>"), ("작업 방법 | 주의사항", ".#>#"), (value, ".#>#"), ("문서번호: FORM-Z26", "#>>>")),
+                ("비고 아래에서 시작하는 양식", ("비고", "..#>"), ("공정명: 덮개 검사", "..#>"), ("작업 방법 | 주의사항", "..##"), (value, "..##"))):
+            with self.subTest(name):
+                self.assertEqual(self.detail(title, head, above, *second, "60 120 120 120"), steps)
+        # 둘째 양식의 머리글이 두 줄이고 값 줄이 더 왼쪽의 확인란에서 시작한다
+        self.assertEqual(self.detail(
+            ("공정명 | 커버 장착", "##>>"), ("검 | 작업 방법 | 주의사항", "##>#"), (f"○ | {first} | 장갑을 착용한다.", "##>#"), ("공정명 | 덮개 검사", ".##>"),
+            ("작업 방법 | 주의사항", ".#>#"), ("검사", "^#>^"), ("× | 흔들림을 확인한다. | 보안경을 착용한다.", "##>#"), "16 144 120 230"),
+            [("커버 장착", f"검: ○\n작업 방법: {first}", "장갑을 착용한다."), ("덮개 검사", "×\n검사: 흔들림을 확인한다.", "보안경을 착용한다.")])
+        # 둘째 양식에도 값 줄의 비고에 공정명이 적혀 있다
+        self.assertEqual(self.detail(title, head, above, ("공정명 | 덮개 검사", ".##>"), ("비고 | 작업 방법", ".#>#"), ("공정명: 포장 | 덮개를 닫는다.", ".#>#"), "60 120 120 120"),
+                         [steps[0], ("덮개 검사", "비고: 공정명: 포장\n작업 방법: 덮개를 닫는다.", "")])
 
 
 class MarkerTest(unittest.TestCase):
@@ -340,6 +506,40 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(self.model.pairs, [])
         self.analyze(form(), form(2, r7="9 N·m |  | 1.0분 |  | 1 | 전동 드릴 | 1 | "))
         self.assertEqual({pair["field"] for pair in self.model.pairs}, {"토크"})
+
+    def test_torque_is_not_compared_when_no_screw_size_is_shared(self):
+        """공정명과 품명이 같아도 체결 자재의 나사 크기가 하나도 겹치지 않으면 토크가 다른 것이 맞다. 크기를 모르거나 겹치면 견준다."""
+        for name, row, fields in (
+                ("다른 크기", "M10X30 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", set()),
+                ("하나가 겹침", "M10X30 육각 볼트 |  | 2EA |  | M8 와셔 |  | 4EA | ", {"토크"}),
+                ("띄어 쓴 크기", "M 8 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", {"토크"}),
+                ("전각 크기", "Ｍ８×25 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", {"토크"}),
+                ("소수로 쓴 크기", "M8.0 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", {"토크"}),
+                ("왼나사", "M8LH 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", {"토크"}),
+                ("오른나사와 길이", "M8RHx25 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", {"토크"}),
+                ("왼나사, 다른 크기", "M10LH 육각 볼트 |  | 2EA |  | M10 와셔 |  | 4EA | ", set()),
+                ("띄어 쓴 다른 크기", "M 10 육각 볼트 |  | 2EA |  | M10.0 와셔 |  | 4EA | ", set()),
+                ("한쪽에 크기가 없음", "육각 볼트 |  | 2EA |  | 와셔 |  | 4EA | ", {"토크"})):
+            with self.subTest(name):
+                outline, _ = self.analyze(form(), form(2, r5=row, r7="24 N·m |  | 1.0분 |  | 1 | 전동 드릴 | 1 | "),
+                                          review=lambda pairs: {"conflicts": [pair["id"] for pair in pairs], "references": []})
+                self.assertEqual({pair["field"] for pair in self.model.pairs}, fields)
+                self.assertEqual(sum("값이 다름 · 토크" in issue for step in outline for issue in step["issues"]), len(fields))
+
+    def test_screw_size_beside_its_name(self):
+        """크기가 이름 옆 규격 칸에 있는 공정표. 커넥터의 M12, 공구와 비고에 적힌 크기는 체결 자재의 크기가 아니다."""
+        def sheet(number, bolt, torque, note=""):
+            return {"locator": f"PDF {number}쪽 1번 표", "merged_cells": [], "merged_down": [], "text": "\n".join((
+                "공정명 | 센서 고정 |  | ", "품명 | 규격 | 수량 | 비고", f"커넥터 | M12 | 1 | {note}", f"볼트 | {bolt} | 2 | ", "토크 | 공구 |  | ",
+                f"{torque} | M6 토크렌치 |  | "))}
+
+        for name, bolt, note, fields in (("다른 크기", "M5X10", "M4 볼트는 뒤 공정에서 쓴다.", set()), ("같은 크기", "M4X8", "", {"토크"}), ("볼트에 크기가 없음", "", "", {"토크"})):
+            with self.subTest(name):
+                self.analyze(sheet(1, "M4X8", "1.8 N·m"), sheet(2, bolt, "5.2 N·m", note))
+                self.assertEqual({pair["field"] for pair in self.model.pairs}, fields)
+        # 볼트의 크기를 알 수 없으면 와셔의 크기만 보고 다른 볼트라고 하지 않는다.
+        self.analyze(*(sheet(number, f"{bolt} | 1 | \n와셔 | {washer}", torque) for number, bolt, washer, torque in ((1, "M4X8", "M4", "1.8 N·m"), (2, "4 mm", "M5", "5.2 N·m"))))
+        self.assertEqual({pair["field"] for pair in self.model.pairs} - {"규격"}, {"토크"})
 
 
 class QuestionTest(unittest.TestCase):

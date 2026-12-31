@@ -107,7 +107,7 @@ function chips(id, now, list) {
 }
 function logTable(list) {
   return `<section class="card" id="logs"><h2>처리 기록</h2><div class="table-wrap"><table class="table"><thead><tr><th>일시</th><th>처리한 사람</th><th>한 일</th><th>대상</th><th>사유</th></tr></thead>
-    <tbody>${list.map((l) => `<tr><td data-l="일시">${nowLabel(l.at)}</td><td data-l="처리한 사람">${esc(l.who)}</td><td data-l="한 일">${l.what}</td><td data-l="대상">${esc(l.target)}</td><td data-l="사유">${esc(l.why)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">아직 처리한 일이 없어요.</td></tr>'}</tbody></table></div></section>`
+    <tbody>${list.map((l) => `<tr><td data-l="일시">${nowLabel(l.at)}</td><td data-l="처리한 사람">${esc(l.who)}</td><td data-l="한 일">${l.what}</td><td data-l="대상">${esc(l.target)}</td><td data-l="사유">${esc(l.why)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${adminState.loaded ? '아직 처리한 일이 없어요.' : adminState.error ? '불러오지 못했어요.' : '불러오는 중…'}</td></tr>`}</tbody></table></div></section>`
 }
 const nowLabel = (seconds) => { const d = seconds ? new Date(seconds * 1000) : new Date(), z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}.${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}` }
 
@@ -188,7 +188,7 @@ function memberRows() {
   const s = adminState, q = s.q.trim().toLowerCase()
   const rows = s.members.filter((m) => `${m.name} ${m.number} ${m.department}`.toLowerCase().includes(q) && (s.memberFilter === 'all' || s.memberFilter === m.state))
   const button = (m, kind) => `<button class="link" type="button" data-ask="${kind}" data-n="${esc(m.number)}" aria-label="${esc(m.name)} ${MEMBER_ASK[kind][0]}">${MEMBER_ASK[kind][0]}</button>`
-  const empty = !s.loaded ? '불러오는 중…' : q ? '맞는 직원이 없어요. 이름, 사원 번호, 부서를 다시 확인해 주세요.' : '이 상태인 직원이 없어요.'
+  const empty = !s.loaded ? (s.error ? '불러오지 못했어요.' : '불러오는 중…') : q ? '맞는 직원이 없어요. 이름, 사원 번호, 부서를 다시 확인해 주세요.' : '이 상태인 직원이 없어요.'
   return rows.slice(0, MAX_ROWS).map((m) => `<tr class="${s.more.has(m.number) ? 'open' : ''}"><td data-l="사원 번호">${esc(m.number)}</td><td data-l="이름"><strong>${m.role === 'admin' ? `관리자${m.number === Store.company.number ? ' (나)' : ''}` : esc(m.name)}</strong></td><td data-l="부서">${esc(m.department) || '-'}</td>
         <td data-l="가입일">${m.joined ? ymd(m.joined) : '-'}</td><td data-l="마지막 로그인">${m.last ? nowLabel(m.last) : '-'}</td>
         <td data-l="상태"><span class="badge ${MEMBER_STATE[m.state][1]}">${MEMBER_STATE[m.state][0]}</span><button class="link more" type="button" data-more="${esc(m.number)}" aria-expanded="${s.more.has(m.number)}" aria-label="${esc(m.name)} 자세히">${s.more.has(m.number) ? '접기' : '펼치기'}</button></td>
@@ -331,12 +331,13 @@ Pages['/admin/members'] = {
 const SAMPLE_STATUS = {
   checked: new Date('2026-12-23T09:30').getTime() / 1000, disk: { total: 100e9, free: 18e9, percent: 82, files: 6.4e9, busy: 80, full: 95 },
   database: { version: '17.12', size: 48e6, milliseconds: 2, own: true }, llm: { connected: false, manuals: 2, courses: 0 }, addresses: ['http://192.168.0.10:8000'],
+  backup: { last: new Date('2026-12-23T09:00').getTime() / 1000, count: 5, missing: 0, folder: 'D:\\WI-Sync 백업', apart: true, problem: '', keep: 14 },
 }
 // 윈도우 탐색기와 같은 값이 나오게 1024 단위로 센다
 const sizeLabel = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}GB` : `${(bytes / 1024 ** 2).toFixed(1)}MB`)
 const serverState = { now: null, error: '', down: false }
 
-function serverCards({ disk, database, llm, addresses }) {
+function serverCards({ disk, database, llm, addresses, backup }) {
   const card = (id, title, tone, state, body) => `<section class="card" id="${id}"><div class="row-between"><h2>${title}</h2><span class="badge ${tone}">${state}</span></div>${body}</section>`
   const diskState = disk.percent >= disk.full ? ['red', '가득 참'] : disk.percent >= disk.busy ? ['orange', '확인 필요'] : ['green', '여유 있음']
   const waiting = [llm.manuals && `매뉴얼 정리 ${llm.manuals}개`, llm.courses && `교육 자료 ${llm.courses}개`].filter(Boolean).join(', ')
@@ -344,7 +345,11 @@ function serverCards({ disk, database, llm, addresses }) {
       <p>${sizeLabel(disk.total)} 중 ${sizeLabel(disk.total - disk.free)} 사용 (${disk.percent}%) · ${sizeLabel(disk.free)} 남음</p><p>WI-Sync의 PDF와 영상 ${sizeLabel(disk.files)}</p>
       <p class="muted small">서버 PC의 디스크 전체 기준이에요. ${disk.full}%를 넘으면 새로 올릴 수 없어요. 공간이 모자라면 서버 담당자에게 알려 주세요. 매뉴얼을 지워도 학습 기록을 증명할 PDF와 영상은 남아서 공간이 줄지 않아요.</p>`)
     + card('db', '데이터베이스', 'green', '연결됨', `<p>PostgreSQL ${esc(database.version)} · 응답 ${database.milliseconds < 1 ? '1ms 미만' : `${database.milliseconds}ms`} · 저장한 크기 ${sizeLabel(database.size)}</p>
-      <p class="muted small">${database.own ? '이 서버 PC에 저장해요. 자동 백업은 아직 없으니, 서버를 끈 뒤 자료 폴더를 통째로 복사해 두세요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
+      <p class="muted small">${database.own ? '이 서버 PC에 저장해요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
+    + (backup ? card('backup', '자동 백업', ...(backup.problem ? ['red', '백업 못 함'] : !backup.last ? ['gray', '준비 중'] : backup.apart && !backup.missing ? ['green', '백업됨'] : ['orange', '확인 필요']), `
+      ${backup.problem ? `<p>${esc(backup.problem)}</p>` : ''}<p>${backup.last ? `마지막 백업 ${nowLabel(backup.last)} · ${backup.count}개 보관 중` : '아직 백업이 없어요.'}</p><p class="server-address">${esc(backup.folder)}</p>
+      ${backup.missing ? `<p>PDF나 영상 ${backup.missing}개를 찾지 못해 백업에 넣지 못했어요. 서버 담당자에게 알려 주세요.</p>` : ''}
+      <p class="muted small">${backup.apart ? '' : '서버와 같은 디스크에 있어서 디스크가 고장 나면 함께 사라져요. USB나 다른 디스크의 폴더로 바꿔 주세요. '}서버가 켜져 있으면 하루에 한 번 데이터베이스와 PDF·영상을 함께 백업하고, 최근 ${backup.keep}개를 남겨요.</p>`) : '')
     + card('model', 'AI 연결', llm.problem ? 'red' : llm.connected ? 'green' : 'gray', llm.problem ? '쓸 수 없음' : llm.connected ? '연결됨' : '연결 대기', `${llm.problem ? `<p>${esc(llm.problem)}</p>` : ''}<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 매뉴얼이 없어요.'}</p>
       <p class="muted small">${llm.problem ? '게시한 자료의 학습은 지금도 돼요.' : llm.connected ? (llm.content ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '매뉴얼 정리를 할 수 있어요. 영상·퀴즈 만들기는 아직 연결되지 않았어요.') : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
     + card('address', '접속 주소', addresses.length ? 'green' : 'gray', addresses.length ? '다른 기기도 접속' : '이 PC에서만',

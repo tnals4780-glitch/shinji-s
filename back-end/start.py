@@ -1,4 +1,5 @@
 """서버 켜기: python back-end/start.py
+백업 되살리기: python back-end/start.py restore
 
 처음 한 번은 자료 폴더 안에 가상환경을 만들고 필요한 패키지를 설치한다.
 자료 폴더(가상환경, 데이터베이스, PDF와 영상, .env)는 저장소 밖에 둔다.
@@ -53,7 +54,7 @@ def main():
     except (OSError, subprocess.CalledProcessError) as err:
         sys.exit(f'준비하지 못했어요. 인터넷 연결을 확인하고 다시 켜 주세요.\n{err}')
     try:
-        sys.exit(subprocess.run([python, HERE / 'main.py']).returncode)
+        sys.exit(subprocess.run([python, HERE / ('backup.py' if sys.argv[1:] == ['restore'] else 'main.py')]).returncode)
     except KeyboardInterrupt:
         pass
 
