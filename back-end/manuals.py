@@ -11,6 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 import courses
 import llm
 import pdf
+import pictures
 import store
 from auth import Key, admin_user
 from values import OPTIONAL, differences, flat, measures, text_of, values
@@ -407,6 +408,8 @@ def convert(key):
         return
     outline = result['steps']
     check_outline(outline, sections)
+    if number := pictures.wrong_step(key, outline):
+        raise llm.broken(f'{number}단계의 그림 번호가 이 매뉴얼의 그림이 아니에요.', number)
     store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
                   (store.as_json(outline), 'needs_review' if issue_count(outline) or note or result['note'] else 'draft',
                    '\n'.join(filter(None, [note, result['note']])), key))
