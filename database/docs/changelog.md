@@ -1,5 +1,38 @@
 # 변경 기록 (database/)
 
+## 2026-12-31 — 새 사원 번호 규칙을 웹과 맞춤, 백엔드 `73e3c2d`에 매뉴얼 맞춤
+
+상태: owner 승인(2026-12-31 "고치고 커밋·푸시해줘")으로 DB 브랜치에 커밋·푸시. 마이그레이션 SQL·권한·DB CHECK는 바꾸지 않음. 시작 때 로컬 DB를 `git merge --ff-only origin/DB`로 `9d4a325`(PR #137, develop `2dc5aa8`이 합쳐짐)에 맞춤. 백엔드 담당의 `73e3c2d`가 origin/develop과 origin/DB에 들어 있는 것을 `git merge-base --is-ancestor`로 확인. `drafts/`는 그대로.
+
+### 변경
+
+- `db/directory/roster.py`: 새로 넣는 사원 번호에 웹(`back-end/members.py`의 `NUMBER`)과 같은 규칙을 적용. 앞뒤 공백을 뺀 값 전체가 `[0-9A-Za-z가-힣][0-9A-Za-z가-힣._-]*`와 맞고 64자까지(64자는 전처럼 `LIMITS`). 전에 막던 공백·전각·원 숫자(이제 자모도)는 그대로 `NUMBER_RULE`(`auth.py` `WORDING`의 열쇠라 바꾸지 않음), 그 밖의 어긋남(`A/B`, 첫 글자 `.` `_` `-`, 한자 등)은 새 `NUMBER_FORM`. `NUMBER_FORM`은 웹의 `BAD_NUMBER`와 글자까지 같아 화면에 그대로 맞게 나오므로 백엔드 변경이 필요 없음. 이미 DB에 있는 번호의 줄은 전처럼 검사하지 않음(이름·부서 고치기 됨). 값은 바꾸지 않음, 관리자 ID 겹침 검사·앞자리 0 보존 그대로. `import`와 `exchange` 둘 다 `make_plan`을 거치므로 함께 적용(CLI에는 한 명씩 넣는 명령 없음).
+- `tests/check_postgres_roster.py`: 8번(웹과 같은 입력 표 32개: `members.py`의 정규식·문구와 `auth.py` `WORDING`의 열쇠를 소스에서 읽어 견주고, 같은 값을 CSV 미리보기에 넣어 받음·거절과 사유가 같은지), 9번(이미 있는 `A/B`·`ㄱㄴ`·`.X1`의 이름 고치기는 되고 새 `A/C`는 거절). 30 → 87개.
+- 매뉴얼 4.3(웹과 같아진 규칙, 새 문구, `WORDING`, 적용하는 곳, CHECK를 더하지 않은 까닭, 확인한 입력, 남은 작은 차이), 7.1(규칙과 `errors` 읽기), 12장(새 미리보기 문구 한 줄).
+- 매뉴얼 9.2: 지운 단계의 그림 번호 기록 이름이 `지운 단계의 그림 번호`로 바뀜(옛 기록은 `그림 번호`로 남아 섞임), 되살리기 동작(같은 원문으로 다시 넣으면 돌아오고 새 번호 뒤에 붙음, 마지막 지운 때만, 옛 기록은 안 돌아옴, 50개 넘으면 알림 없이 잘림), 이 줄의 `old_value` 형식이 백엔드와의 약속이 됨, 확인 결과.
+- 매뉴얼 9.6(`73e3c2d`는 `check_db` 그대로), 9.8(동작 표: 겹친 번호를 AI 결과에서도 뺌, 지운 단계 되살리기 줄. `add` 절을 새로: 넣기 전 확인 다섯 가지와 `PictureError` 문구, 시험 결과 표, `round()` 주의), 6장·9.7의 어긋난 줄 번호(`llm.py`, `reviews.py`).
+- 매뉴얼 11.3: 되살리기 0번(남은 것 지우기), "중간에 그만두면"(오류·Ctrl+C 때 `wisync_restore`와 `files_restoring`을 바로 지움, 창 닫기·PC 꺼짐은 다음 되살리기가 지움), 남는 것 표, 고쳐진 것, 줄 번호(`9d4a325`), 시험.
+- 매뉴얼 3.3: 시험 개수(`roster` 87, 합계 595), `roster` 시험이 `back-end/`를 읽기만 한다는 것. `README.md`: 시험 설명 한 줄.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55961): database/tests 10개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `013` 100, `app_manuals` 26, `remove_employee` 26, `roster` 87, **합계 595개 통과, 실패 0, 건너뜀 없음**(백엔드 사본 시험 포함, 사본은 develop `2dc5aa8` = origin/DB `9d4a325`의 `back-end/`).
+- 다른 임시 PostgreSQL 19(포트 55962, 내장 서버와 같은 역할)에서 `9d4a325`의 `back-end/` 사본 + 이 작업 트리의 `database/`: `store.prepare` 두 번(`not_ready` `[]`) + `check_db.py after` 통과(결과 코드 0). 웹 직원 등록을 직접 불러(`members.register`·`add_person`·`edit_person`) 같은 입력 표가 CLI와 같은 결과(40개). 그림 번호 되살리기(`reviews.review` 직접, 19개), `pictures.add` 확인(22개 중 21개, 아래 남은 것 2), 되살리기 중단 정리(`backup.make`·`restore` 직접, 24개).
+- 시험용 Python은 저장소 밖 가상 환경을 읽기만 했고 `pdfplumber`·`pypdfium2`·`ai`는 대역 모듈(AI 코드 실행 없음, `pypdfium2` 대역은 쪽 크기만 줌). 미검증: `back-end/tests`, 실제 PDF의 쪽 크기 재기, AI 정리 경로 실행, 실제 창에서 Ctrl+C·창 닫기, `start.py restore`의 대화형 입력.
+
+### 남은 것 (보고만, 다른 팀원 담당)
+
+1. (낮음) 돌아온 그림 번호와 보낸 번호를 합쳐 50개를 넘으면 앞의 50개만 남아 돌아온 번호가 알림 없이 빠짐(`reviews.py:283`). 시험함.
+2. (정보) `pictures.add`에 쪽으로 `True`를 주면 `PictureError`가 아니라 DB 오류(`isinstance(True, int)`), 쪽에 글자 `'1'`을 주면 `원문에 1쪽이 없어요`로 나옴. 부르는 곳이 아직 없음. 시험함.
+3. (정보) `지운 단계의 그림 번호` 줄의 `old_value`를 손으로 다른 모양으로 바꾸면 그 매뉴얼 저장이 늘 500(`ValueError`). 앱은 기록을 고칠 수 없어 손으로 고칠 때만. 시험함.
+4. (정보) 웹 한 명 등록은 길이(64자)를 앞뒤 공백을 빼기 전에 봄(`members.py:46`). CSV 올리기와 CLI는 뺀 뒤에 봄.
+5. (정보) 사원 번호 칸에 길이·제어 문자 문제와 글자 규칙 문제가 함께 있으면 사유가 두 줄로 나옴(웹 화면의 문제 수도 그만큼). 받음·거절은 같음.
+
+### 검토와 반영
+
+- 1회차: `roster.py` 주석의 기준 커밋을 확인한 develop 커밋으로 바꾸고, 11.3의 이름 바꾸기 실패 줄 번호(`:233-243`)를 고침. `roster` 시험 다시 87개 통과.
+- 2회차: 문서와 코드(`roster.py`, `members.py`, `reviews.py`, `pictures.py`, `backup.py` `9d4a325`)의 줄 번호·문구·시험 숫자를 다시 견줌. 고칠 것 없음.
+
 ## 2026-12-31 — 백엔드 그림 번호(`30fb20b`)와 11차 반영(`eb1f4ac`)에 문서 맞춤
 
 상태: owner 승인(2026-12-31 "고치고 커밋·푸시해줘")으로 DB 브랜치에 커밋·푸시. SQL·마이그레이션·권한·시험 파일은 바꾸지 않음. 시작 때 로컬 DB를 `git merge --ff-only origin/DB`로 `01c8063`(PR #131)에 맞춤. 백엔드는 origin/develop `6d94267`(PR #133, `30fb20b`·`eb1f4ac` 포함)을 `git archive`로 저장소 밖에 꺼내 읽고 시험함. `drafts/`는 그대로.

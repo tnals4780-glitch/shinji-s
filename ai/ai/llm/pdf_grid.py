@@ -19,6 +19,8 @@ MATERIAL_NAMES = {"".join(name.split()) for name in MATERIAL_COLUMNS}
 UNSURE = "표가 가로인지 세로인지 방향을 정하지 못해 위에서 아래로 읽었습니다. 단계의 순서와 내용을 원문에서 확인하세요."
 PERSONAL = re.compile(r"담당|작업자|인원|서명|날짜|일자|목적|구분|장소|부서|시간|기간")  # 단계가 아니라 작업 전체를 알리는 표의 이름
 PHASE = re.compile(r"준비|점검|확인|검사|작업|정리|조치|청소|마무리|마감|완료|시작|종료")  # 이름 줄이 아니라 작업의 차례일 수 있는 말
+CHECKED = re.compile(r"확인|점검|검사|측정|관리|체크")
+MEASURE = re.compile(r"온도|압력|토크|전압|전류|시간|방향|길이|폭|간격|두께|깊이|수량")  # 이름으로도 쓰고, 확인할 것으로도 적는 말
 PHASE_COLUMN = re.compile(r"[가-힣]+\s+(?:전|중|후)")
 TURN = re.compile(r"\d\s*(?:차|회|단)")  # "토크" 아래에 나누어 적는 말
 ORDER = re.compile(r"no\.?|번호|순번|순서|단계|step|차례|순|공정(?:번호|순서)?|작업(?:번호|순서)", re.I)  # 순번 줄의 이름
@@ -119,6 +121,12 @@ def named(text):
     """이름으로도 쓰는 말: 비고, 확인 사항, 하는 일"""
     name = _bare(text)
     return bool(_field(text) or len(name) <= 8 and (PLAIN_COLUMN.search(name) or RECORD.search(text) or SPOKEN.fullmatch(text.strip()) or LIKELY.search(name)))
+
+
+@lru_cache(4096)
+def _own_value(name, text):
+    """이름으로도 쓰는 말이지만 그 이름의 값인가: "사용 공구 | 측정기", "확인 항목 | 온도"."""
+    return heading_name(name) == heading_name(text) == "공구" or bool(CHECKED.search(name) and MEASURE.fullmatch(_bare(text)))
 
 
 @lru_cache(4096)
@@ -246,7 +254,7 @@ def direction(cells):
         return UNKNOWN
     busy = any(sum(map(work_cell, one)) > 1 and 2 * sum(map(work_cell, one)) >= sum(map(_said, one)) for one in values)
     # 가운데에 이름만 적힌 줄이 있으면 이름이 여러 줄에 나뉜 양식이다.
-    split = any(sum(bool(_field(cell.text)) for cell in one) > 1 for row, one in rows.items() if row)
+    split = any(sum(bool(_field(cell.text)) and (cell == one[0] or not _own_value(one[0].text, cell.text)) for cell in one) > 1 for row, one in rows.items() if row)
     sure = labels and works and strict > 1  # 왼쪽이 이름 줄인 것이 분명한가
     if heads and heads >= strict or split or not busy and any(DOCUMENT.fullmatch(_bare(cell.text)) for cell in cells) or not sure and 2 * sum(map(_pure, top)) > len(top):
         return UP
@@ -449,8 +457,9 @@ def _crowded(cells):
 def _paired(cells):
     """이름과 값이 한 줄에 번갈아 적힌 한 단계의 표를 이름이 맨 위인 모양으로. 아니면 None."""
     rows, width = _rows(cells), _width(cells)
+    beside = {(cell.top, cell.right): cell.text for cell in cells}  # {(줄, 오른쪽 끝): 글}. 바로 왼쪽 칸을 찾는 데 쓴다
     names = [column for column in range(width) if (mine := [cell for cell in cells if cell.left == column]) and all(_nameable(cell.text) for cell in mine)
-             and 2 * sum(_pure(cell.text) for cell in mine) >= len(mine) and any(_field(cell.text) for cell in mine)]
+             and 2 * sum(_pure(cell.text) and not _own_value(beside.get((cell.top, column), ""), cell.text) for cell in mine) >= len(mine) and any(_field(cell.text) for cell in mine)]
     if len(names) < 2 or names[0] != 0 or any(right - left < 2 for left, right in zip(names, [*names[1:], width])):
         return None
     pairs = []
@@ -458,7 +467,7 @@ def _paired(cells):
         for cell in rows[row]:
             if cell.left in names:
                 pairs.append([cell, None])
-            elif not pairs or pairs[-1][0].top != row or pairs[-1][1] or _field(cell.text):
+            elif not pairs or pairs[-1][0].top != row or pairs[-1][1] or _field(cell.text) and not _own_value(pairs[-1][0].text, cell.text):
                 return None
             else:
                 pairs[-1][1] = cell
@@ -589,7 +598,7 @@ def continuation(first, first_grid, second, second_grid, columns=None):
     old, names = [name for name, _ in before], [name for name, _ in after]
     counted, recounted = ([bool(ORDER.fullmatch(_bare(name)) and values and all(map(_count_of, values))) for name, values in lines] for lines in (before, after))  # 순번 줄인가
     if (not other or all(counted) or not all(map(_nameable, names)) or any(DOCUMENT.fullmatch(_bare(name)) for name in [*old, *names])
-            or any(_field(cell.text) for row in (_rows(body)[0], rest[0]) for cell in row if cell.left > 0)):
+            or any(_field(cell.text) and not _own_value(row[0].text, cell.text) for row in (_rows(body)[0], rest[0]) for cell in row if cell.left > 0)):
         return None
     kinds = [_kind(name) for name in names]
     again = len(set(kinds)) < len(kinds) or not set(kinds).isdisjoint(map(_kind, old))

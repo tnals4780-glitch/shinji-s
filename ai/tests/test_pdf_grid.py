@@ -67,6 +67,19 @@ class DirectionTest(unittest.TestCase):
             with self.subTest(names=[name for name, _ in rows]):
                 self.assertEqual(upright(rows), (rows, "", way))
 
+    def test_values_that_are_also_names(self):
+        """공구 줄의 측정기와 확인 줄의 온도는 표의 이름으로도 쓰지만 그 줄의 값이다. 이름 줄로 보면 단계가 말없이 틀린다."""
+        rows = [NUMBERS, WORK, ["사용 공구", "측정기", "수공구"], ["확인 항목", "온도", "압력"], CAUTION]
+        for some in (rows, rows[1:], [[*row[:2]] for row in rows]):
+            with self.subTest(some):
+                self.assertEqual(upright(some), (turned(*some), "", SIDE))
+        form = [["공정명", "축 정비", "사용 공구", "전용공구"], ["작업 방법", "축을 닦는다.", "확인 항목", "온도"]]
+        self.assertEqual(upright(form), ([["공정명", "사용 공구", "작업 방법", "확인 항목"], ["축 정비", "전용공구", "축을 닦는다.", "온도"]], "", SIDE))
+        parts = [NUMBERS, WORK, ["공구", "규격", "수량"], ["렌치", "M8", "1"]]  # 아래에 붙은 표의 이름 줄은 그대로 이름이다
+        for some in (parts, [row[:2] for row in parts]):
+            with self.subTest(some):
+                self.assertEqual(upright(some), (some, "", UP))
+
     def test_merged_tools_keep_the_source_and_flag_the_next_step(self):
         rows, grid, way = upright([NUMBERS, WORK, ["공구", "천"]], "###\n###\n##>\n80 120 120")
         self.assertEqual(way, SIDE)
@@ -233,7 +246,8 @@ class ContinuationTest(unittest.TestCase):
 
     def test_fields_on_the_next_page(self):
         first = [NUMBERS, WORK]
-        for second in ([TOOL, CAUTION], [["규격", "M4", "M6"], ["토크", "5 N·m", "8 N·m"]], [["작업 시간", "10분", "5분"]], [NUMBERS, TOOL, CAUTION]):
+        for second in ([TOOL, CAUTION], [["규격", "M4", "M6"], ["토크", "5 N·m", "8 N·m"]], [["작업 시간", "10분", "5분"]], [NUMBERS, TOOL, CAUTION],
+                       [["사용 공구", "측정기", "전용공구"], ["확인 항목", "온도", "압력"]]):
             with self.subTest(second[0][0]):
                 fields = [row for row in second if row != NUMBERS]
                 names, (rows, grid) = continuation(first, "", second, "", self.LINES)

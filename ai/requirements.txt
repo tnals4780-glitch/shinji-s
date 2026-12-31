@@ -2,3 +2,5 @@ httpx>=0.28,<1
 pydantic>=2.10,<3
 pdfplumber>=0.11.11,<0.12
 pypdfium2>=5,<6
+pillow>=11,<14
+av>=17,<20

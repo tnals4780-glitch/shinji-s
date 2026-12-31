@@ -85,16 +85,26 @@ def approved_steps(course):
     return numbered(outline)
 
 
+def removed_steps(manual):
+    """관리자가 지운 단계들. 원문 근거와 위치만 쓴다."""
+    from reviews import read_fields  # 맨 위에서 부르면 서로를 먼저 불러 서버가 켜지지 않는다
+    return [read_fields(row['old_value']) for row in
+            store.many("SELECT old_value FROM wisync.review_logs WHERE manual_id=%s AND item='단계 지우기' ORDER BY review_log_id", (manual,))]
+
+
 def build(course):
     """LLM 담당의 기능(예시 자료면 준비해 둔 것)에서 영상과 퀴즈를 받아 저장한다."""
     row = store.one('''SELECT m.manual_id, m.title, m.version_label, m.source_path, w.mode FROM wisync.generations g
                        JOIN wisync.manuals m ON m.manual_id = g.manual_id
                        JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id WHERE g.generation_id=%s''', (course,))
-    steps = for_lesson(approved_steps(course)[0])
+    steps, held = approved_steps(course)
+    steps = for_lesson(steps)
     path = store.new_path('videos', '.mp4')
     making = (store.FILES / path).with_name(f'making-{course}.mp4')
     try:
-        manual = {'name': row['title'], 'version': row['version_label'], 'pdf': (store.FILES / row['source_path']).read_bytes()}
+        # left_out은 영상에 넣지 않는 단계. 그 단계의 그림이 옆 단계에 붙지 않게 알려 준다
+        manual = {'name': row['title'], 'version': row['version_label'], 'pdf': (store.FILES / row['source_path']).read_bytes(),
+                  'left_out': held + removed_steps(row['manual_id'])}
         made = llm.content_of(manual, steps, making, lambda text: progress.__setitem__(course, str(text)), row['mode'] == 'sample')
         making.replace(store.FILES / path)
         made['seconds'] = mp4_seconds(store.FILES / path) or made['seconds']

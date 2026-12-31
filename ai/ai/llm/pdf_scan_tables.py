@@ -3,7 +3,7 @@ from dataclasses import replace
 from itertools import groupby
 
 from ai.llm.pdf_grid import (
-    SIDE, UNKNOWN, _bare, _field, _pure, continuation, named, named_again, upright,
+    SIDE, UNKNOWN, _bare, _field, _own_value, _pure, continuation, named, named_again, upright,
 )
 from ai.llm.pdf_parts import PROCESS_NAME, _forms, _split_table, column_values
 from ai.llm.pdf_tables import DOCUMENT, is_beside, work_cell
@@ -33,15 +33,17 @@ def _metadata(row):
             or len(row) >= 4 and label(row[0]) and label(row[2]) and not named(row[1]))
 
 
-def _header(row):
+def _header(row, width):
+    """Does a new table start here? A row as wide as the table above, such as "사용 공구 | 측정기" or "확인 항목 | 온도", belongs to that table."""
     cells = list(filter(None, row))
-    return len(cells) > 1 and all(_pure(cell) or DOCUMENT.fullmatch(_bare(cell)) for cell in cells)
+    return (len(cells) > 1 and all(_pure(cell) or DOCUMENT.fullmatch(_bare(cell)) for cell in cells)
+            and not (len(row) == width and all(_own_value(cells[0], cell) for cell in cells[1:])))
 
 
 def _resumes(rows, at, width):
     """Does the table go on below the short row? Then the row belongs to it and only lacks a blank cell."""
     for row in rows[at + 1:]:
-        if len(row) == 1 or _header(row):
+        if len(row) == 1 or _header(row, width):
             return False
         if len(row) == width and not _metadata(row):
             return True
@@ -63,7 +65,7 @@ def _blocks(rows):
             continue
         if start is not None:
             header = rows[start]
-            boundary = _header(row) or len(row) != len(header) and (
+            boundary = _header(row, len(header)) or len(row) != len(header) and (
                 _metadata(header) or _metadata(row) and not _resumes(rows, at, len(header)))
             if boundary or len(row) >= 3 and _metadata(header) and not _metadata(row):
                 yield start, at
