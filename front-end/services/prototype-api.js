@@ -100,6 +100,8 @@ const Api = {
   // withoutHeld: 보류한 단계는 빼고 승인. 원문과 다른 값이 있으면 code가 source_mismatch인 오류와 mismatches 목록이 온다.
   review: (id, steps, revision, approve = false, withoutHeld = false, together = false, removed = []) =>
     Api.call(`/manuals/${encodeURIComponent(id)}/review`, { method: 'PUT', data: { steps, revision, approve, without_held: withoutHeld, together, removed } }),
+  // 문서의 중요 경고 하나를 원문과 대조했다고 적고 푼다. { revision, id, text, pages, tables, reason }. 답은 매뉴얼(manual)과 같은 모양
+  confirmNote: (id, data) => Api.call(`/manuals/${encodeURIComponent(id)}/notes/confirm`, { method: 'POST', data }),
   generate: (id, data) => Api.call(`/manuals/${encodeURIComponent(id)}/generate`, { method: 'POST', data }),
   courses: () => Api.call('/courses'),
   course: (id) => Api.call('/courses/' + encodeURIComponent(id)),

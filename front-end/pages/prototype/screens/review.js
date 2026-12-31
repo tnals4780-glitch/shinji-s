@@ -7,7 +7,7 @@
 //   남은 항목을 모두 보류했으면 보류한 단계만 빼고(without_held) 승인해 만들 수 있다.
 //   고른 값이 원문과 다르면 서버가 source_mismatch로 거절한다 → 사유를 적고 "이 값으로 확정"하면 단계의 confirmed에 넣어 다시 저장한다.
 function freshReview() {
-  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', typedFor: '', saved: '', bulk: '' }
+  return { index: 0, done: [], hold: [], choice: null, open: [], doc: null, error: '', busy: false, holding: false, mismatch: null, field: '', typed: '', typedFor: '', saved: '', bulk: '', notes: {}, noteError: null, notesOpen: false }
 }
 let reviewState = freshReview()
 
@@ -66,6 +66,7 @@ function heldPanel(s) {
     ${numericHeld(s.doc.outline) ? '<div class="notice orange small">보류한 항목에 수치가 있어요. 만들어서 미리보기까지는 할 수 있지만, 이 항목을 확인하기 전에는 게시할 수 없어요.</div>' : ''}
     ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
     ${makeNote(s.doc)}
+    ${blockedNote(s.doc)}
     ${approveButton(s, '', '보류한 내용은 빼고 만들기', '보류한 내용은 빼고 승인하기')}
     <span class="muted small">보류를 풀려면 아래 목록에서 항목을 눌러 값을 확인해 주세요.</span></div>`
 }
@@ -73,15 +74,87 @@ function heldPanel(s) {
 function approveButton({ doc, busy }, size, make, approve) {
   const ended = doc.status === 'approved' && !doc.can_make
   const label = busy ? (doc.can_make ? '만드는 중…' : '승인하는 중…') : ended ? '승인했어요' : doc.can_make ? make : approve
-  return `<button class="btn primary ${size}" id="approve" ${busy || ended || !doc.outline.length ? 'disabled' : ''}>${label}</button>`
+  return `<button class="btn primary ${size}" id="approve" ${busy || ended || isBlocked(doc) || !doc.outline.length ? 'disabled' : ''}>${label}</button>`
 }
 const makeNote = (doc) => (doc.can_make ? '' : `<div class="notice blue small">영상·퀴즈를 만드는 AI가 아직 연결되지 않았어요. ${doc.status === 'approved' ? '승인한 내용은 저장했고, 연결되면 여기서 이어서 만들 수 있어요.' : '지금은 승인까지 할 수 있어요.'}</div>`)
-// 어느 단계에도 들어가지 않은 원문처럼 매뉴얼 전체에서 확인할 것. 한 줄에 하나씩이고, 여러 개면 접어 둔다
+// ---- 매뉴얼 전체의 안내. 중요 경고와 일반 안내는 서버(doc_notes.py)가 나눠 준 그대로 보여 준다 ----
+const importantLeft = (doc) => doc.notes?.important.length || 0
+const NOTES_SHOWN = 3 // 나머지는 접어 둔다
+const isBlocked = (doc) => importantLeft(doc) > 0 && doc.status !== 'approved'
+// 쪽마다 똑같이 되풀이되는 머리글 표: 서버가 묶어 준 것만 표와 쪽을 모두 보여 주고 한 번에 확인한다
+const repeatedTable = (doc, one, draft, pdf) => `<div class="small">아래 표가 ${one.pages.length}쪽에 똑같이 나와요. 다른 것은 쪽 번호뿐이에요.</div>
+  <div class="highlight">${one.table.split('\n').map(esc).join('<br>')}</div>
+  <details class="small"><summary>표가 나온 쪽 모두 보기 (${one.pages.length}쪽)</summary><p>${one.pages.map((page) => (pdf ? `<a class="link" href="${Api.pageImage(doc.id, page)}" target="_blank" rel="noopener" aria-label="원문 ${page}쪽 보기">${page}쪽</a>` : `${page}쪽`)).join(' ')}</p></details>
+  <label class="check"><input type="checkbox" data-page="all" ${draft.pages.length ? 'checked' : ''} /> 작업이 없는 머리글 표인 것을 원문에서 봤어요</label>`
+// 중요 경고: 하나씩 원문과 비교하고 적어야 풀린다. 적던 글과 표시는 s.notes에 둬서 화면을 다시 그려도 남는다
+function warnedNote(s) {
+  const { doc } = s, list = doc.notes?.important || []
+  if (!list.length) return ''
+  const pdf = /\.pdf$/i.test(doc.filename)
+  const rows = list.map((one, i) => {
+    const draft = s.notes[one.id] || { pages: [], reason: '' }
+    return `<li class="hold-box" data-note="${i}" role="group" aria-label="중요 경고 ${i + 1}">
+      <div><span class="badge orange">${esc(one.kind)}</span> <strong class="small">${esc(one.text)}</strong></div>
+      <span class="small">${esc(one.why)}</span>
+      ${one.tables.length ? repeatedTable(doc, one, draft, pdf) : one.pages.length ? `<div class="check-btns">${one.pages.map((page) => `<span><label class="check"><input type="checkbox" data-page="${page}" ${draft.pages.includes(page) ? 'checked' : ''} /> ${page}쪽을 봤어요</label>
+        ${pdf ? `<a class="link small" href="${Api.pageImage(doc.id, page)}" target="_blank" rel="noopener" aria-label="원문 ${page}쪽 보기">보기 ↗</a>` : ''}</span>`).join('')}</div>` : ''}
+      <label class="small">확인한 내용 (필수)<input class="choice-input" data-reason maxlength="500" value="${esc(draft.reason)}" placeholder="예: 결재 칸이라 작업이 없음, 빠진 값을 4단계에 넣음" /></label>
+      ${s.noteError?.id === one.id ? `<div class="error" role="alert">${esc(s.noteError.text)}</div>` : ''}
+      <button class="btn" type="button" data-confirm disabled>이 경고 확인</button></li>`
+  })
+  return `<section class="card" id="warned" aria-labelledby="warnedTitle"><h2 id="warnedTitle" tabindex="-1">확인하지 않은 중요 경고 ${list.length}개</h2>
+    <p class="small">${doc.status === 'approved' ? '이미 승인한 내용은 그대로예요. 하지만 이 경고를 모두 확인하기 전에는 새로 게시할 수 없어요.' : '원문의 작업이나 값이 빠졌을 수 있어서, 모두 확인하기 전에는 승인하고 게시할 수 없어요.'}</p>
+    <ol class="small"><li>쪽을 눌러 원문을 보고 작업 단계와 비교해 주세요.</li>
+      <li>빠지거나 틀린 것이 있으면 먼저 <a class="link" href="#/edit">전체 내용 보기·수정</a>에서 고치고 저장해 주세요.</li>
+      <li>본 쪽에 표시하고, 무엇을 확인했는지 적은 뒤 "이 경고 확인"을 눌러 주세요.</li></ol>
+    <p class="muted small">고칠 것이 많으면 매뉴얼 변환에서 더 또렷한 PDF를 새로 올려 다시 분석할 수 있어요. 새 매뉴얼로 올라가고, 이 매뉴얼은 그대로 남아요.</p>
+    ${list.length > NOTES_SHOWN ? `<ul class="check-list">${rows.slice(0, NOTES_SHOWN).join('')}</ul><details id="moreNotes" ${s.notesOpen ? 'open' : ''}><summary class="small">나머지 ${list.length - NOTES_SHOWN}개 보기</summary><ul class="check-list">${rows.slice(NOTES_SHOWN).join('')}</ul></details>` : `<ul class="check-list">${rows.join('')}</ul>`}
+    <span class="muted small">확인한 사람, 일시, 적은 내용은 확인 기록에 남아요.</span></section>`
+}
+// 서버가 저장하고 보낸 매뉴얼로 바꾼다. 저장하거나 경고를 풀면 경고의 id가 모두 바뀌므로, 남은 경고의 글과 차례가 그대로면 적던 글과 표시를 새 id로 옮긴다. done은 방금 푼 경고
+function takeDoc(s, doc, done) {
+  const before = (s.doc.notes?.important || []).filter((one) => one !== done), now = doc.notes?.important || []
+  const list = (notes) => JSON.stringify(notes.map((one) => [one.text, one.pages, one.tables]))
+  s.notes = list(before) === list(now) ? Object.fromEntries(now.map((one, i) => [one.id, s.notes[before[i].id]]).filter(([, draft]) => draft)) : {}
+  s.doc = doc
+}
+function bindWarned(s, redraw) {
+  const more = document.getElementById('moreNotes')
+  if (more) more.ontoggle = () => { s.notesOpen = more.open }
+  document.querySelectorAll('[data-note]').forEach((box) => {
+    const one = s.doc.notes.important[Number(box.dataset.note)], ok = box.querySelector('[data-confirm]')
+    const reason = box.querySelector('[data-reason]'), pages = [...box.querySelectorAll('[data-page]')]
+    const keep = () => {
+      const checked = pages.filter((el) => el.checked), seen = one.tables.length ? (checked.length ? one.pages : []) : checked.map((el) => Number(el.dataset.page))
+      s.notes[one.id] = { pages: seen, reason: reason.value }
+      ok.disabled = !!s.busy || !reason.value.trim() || seen.length < pages.length
+    }
+    keep()
+    reason.oninput = keep
+    pages.forEach((el) => (el.onchange = keep))
+    ok.onclick = async () => {
+      const draft = s.notes[one.id]
+      s.busy = true; s.noteError = null; s.saved = ''; redraw()
+      try {
+        takeDoc(s, await Api.confirmNote(s.doc.id, { revision: s.doc.revision, id: one.id, text: one.text, tables: one.tables, ...draft }), one)
+        s.approveError = ''
+        previewState.checkingFor = '' // 미리보기로 돌아가면 자동 점검을 다시 한다
+        s.saved = importantLeft(s.doc) ? `중요 경고 하나를 확인했어요. ${importantLeft(s.doc)}개 남았어요.` : '중요 경고를 모두 확인했어요.'
+      } catch (err) { s.noteError = { id: one.id, text: err.message } }
+      s.busy = false
+      redraw()
+      if (location.hash === '#/review') document.getElementById('warnedTitle')?.focus({ preventScroll: true })
+    }
+  })
+}
+// 승인 단추 옆에 막힌 까닭과 할 일을 적는다
+const blockedNote = (doc) => (importantLeft(doc) ? `<div class="notice orange small">확인하지 않은 중요 경고가 ${importantLeft(doc)}개 있어 ${doc.status === 'approved' ? '새로 게시할 수 없어요.' : '아직 승인할 수 없어요.'} 이 화면 위쪽의 중요 경고를 원문과 비교하고 하나씩 확인해 주세요.</div>` : '')
+// 일반 안내는 승인을 막지 않는다. 한 줄에 하나씩이고, 여러 개면 접어 둔다
 function missedNote(doc) {
-  const lines = doc.error.split('\n').filter(Boolean)
+  const lines = doc.notes ? doc.notes.general : (doc.error || '').split('\n').filter(Boolean) // 나눈 것이 없으면 모두 보여 준다
   if (!lines.length) return ''
   if (lines.length === 1) return `<div class="notice orange small">${esc(lines[0])}</div>`
-  return `<details class="notice orange small missed"><summary>원문에서 확인할 곳이 ${lines.length}개 있어요. 눌러서 보기</summary><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul></details>`
+  return `<details class="notice orange small missed"><summary>안내가 ${lines.length}개 있어요. 눌러서 보기</summary><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul></details>`
 }
 const reviewLogLink = (doc) => `<a class="link small" href="${Api.reviewLog(doc.id)}" download>확인 기록 받기(CSV)</a>`
 
@@ -268,7 +341,7 @@ function bindBulk(s) {
     ok.disabled = true
     ok.textContent = '저장하는 중…'
     try {
-      s.doc = await Api.review(s.doc.id, steps, s.doc.revision, false, false, true)
+      takeDoc(s, await Api.review(s.doc.id, steps, s.doc.revision, false, false, true))
       Object.assign(s, { bulk: '', index: 0, choice: null, holding: false, mismatch: null, error: '', saved: `${name} ${picked.length}개 단계를 확인했어요.` })
       if (location.hash === '#/review') render()
     } catch (err) {
@@ -332,7 +405,7 @@ Pages['/review'] = {
           </div>
           <div class="title-side"><strong id="left">남은 항목 ${left}개</strong><a href="#/edit" class="btn" id="all">전체 내용 보기·수정</a>${LIVE ? reviewLogLink(s.doc) : ''}</div>
         </div>
-        ${LIVE ? missedNote(s.doc) : ''}
+        ${LIVE ? warnedNote(s) + missedNote(s.doc) : ''}
         ${LIVE && left <= 0 ? heldPanel(s) : ''}
         ${s.saved ? `<div class="notice green small" role="status">${esc(s.saved)}</div>` : ''}
         ${LIVE ? (s.bulk ? bulkPanel(s) : bulkAsk(s.doc)) : ''}
@@ -417,6 +490,7 @@ Pages['/review'] = {
         return
       }
       bindApprove()
+      bindWarned(s, rerender)
       if (!reviewItems().length) return
       bindBulk(s)
       if (s.bulk) return
@@ -491,7 +565,7 @@ Pages['/review'] = {
       steps[item.stepIndex].holds[item.issue] = why.value.trim().slice(0, 500)
       s.busy = true; s.error = ''; rerender()
       try {
-        s.doc = await Api.review(s.doc.id, steps, s.doc.revision)
+        takeDoc(s, await Api.review(s.doc.id, steps, s.doc.revision))
         s.busy = false; s.holding = false
         const next = reviewItems().findIndex((r) => !r.held)
         if (next !== -1) s.index = next // 모두 보류했으면 위에 "보류한 내용은 빼고 만들기"가 보인다
@@ -522,7 +596,7 @@ Pages['/review'] = {
       s.saved = ''
       s.busy = true; s.error = ''; s.approveError = ''; rerender()
       try {
-        s.doc = await Api.review(s.doc.id, steps, s.doc.revision)
+        takeDoc(s, await Api.review(s.doc.id, steps, s.doc.revision))
         // 서버가 다시 계산해 같은 문구를 붙이면 그대로 남는다 → 안내
         const back = s.doc.outline[item.stepIndex]?.issues.includes(item.issue) && !(item.held && steps[item.stepIndex].fix_reading)
         // 확인한 항목은 목록에서 빠지므로 같은 자리가 다음 항목이다. 보류한 것은 건너뛴다
@@ -568,6 +642,7 @@ function emptyReview() {
       ${steps(1)}
       <h1>내용 확인</h1>
       <p class="sub">${esc(doc.process)} · ${esc(doc.version)} · 작업 단계 ${doc.outline.length}개</p>
+      ${warnedNote(s)}
       ${missedNote(doc)}
       <div class="notice green">${doc.status === 'approved' ? '<b>내용 확인을 마치고 승인했어요.</b> 내용을 고치면 다시 승인해야 해요.'
         : `원문과 작업 단계를 비교한 뒤 승인해 주세요.${doc.can_make ? ' 승인하면 교육영상과 퀴즈를 만들기 시작해요.' : ''}`}</div>
@@ -577,6 +652,7 @@ function emptyReview() {
       ${reviewLogLink(doc)}
       ${s.approveError ? `<div class="error" role="alert">${esc(s.approveError)}</div>` : ''}
       ${s.mismatch ? confirmBox(s.mismatch.list) : ''}
+      ${blockedNote(doc)}
       <div class="bottom-btns">
         <a href="#/edit" class="btn big">전체 내용 보기·수정</a>
         ${approveButton(s, 'big', doc.status === 'approved' ? '교육 자료 만들기' : '승인하고 교육 자료 만들기', '승인하기')}
@@ -595,7 +671,7 @@ function bindApprove() {
   const approve = async (steps) => {
     s.busy = true; s.error = ''; s.approveError = ''; s.mismatch = null; render()
     try {
-      if (s.doc.status !== 'approved' || steps !== s.doc.outline) s.doc = await Api.review(s.doc.id, steps, s.doc.revision, true, heldSteps(steps).length > 0)
+      if (s.doc.status !== 'approved' || steps !== s.doc.outline) takeDoc(s, await Api.review(s.doc.id, steps, s.doc.revision, true, heldSteps(steps).length > 0))
       s.busy = false
       if (!s.doc.can_make) { redraw(); if (here()) window.scrollTo(0, 0); return }
       await Api.generate(s.doc.id)

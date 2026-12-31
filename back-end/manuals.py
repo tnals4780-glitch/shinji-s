@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 import courses
+import doc_notes
 import llm
 import pdf
 import pictures
@@ -95,6 +96,7 @@ def detail(key):
     outline, source = llm.divided(row['outline'], sections), llm.source_of(sections)
     return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [], 'pictures': pictures.of_manual(key),
             'outline': [{**step, 'id': number, 'together': together(step, source), 'from_image': read_from_image(step, sections)} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
+            'notes': doc_notes.split(key, row['revision'], row['error'], sections),  # 승인과 게시를 막는 중요 경고와 일반 안내
             'analysis_available': row['status'] == 'approved'}
 
 
@@ -248,9 +250,9 @@ def remove(key: Key, admin=Depends(admin_user)):
 
 @router.post('/{key}/retry')
 def retry(key: Key, admin=Depends(admin_user)):
-    """읽지 못한 매뉴얼을 다시 올리지 않고, 저장해 둔 PDF로 처음부터 다시 정리한다."""
+    """읽지 못한 매뉴얼을 다시 올리지 않고, 저장해 둔 PDF로 처음부터 다시 정리한다. 저장 번호를 올려 전에 열어 둔 화면의 요청을 막는다."""
     with store.tx() as db:
-        if not db.execute("""UPDATE wisync.manuals m SET status='waiting', error_message=NULL FROM wisync_server.manual_work w
+        if not db.execute("""UPDATE wisync.manuals m SET status='waiting', error_message=NULL, revision=m.revision+1 FROM wisync_server.manual_work w
                              WHERE w.manual_id = m.manual_id AND m.manual_id=%s AND m.status='unreadable' AND w.deleted_at IS NULL""", (key,)).rowcount:
             raise HTTPException(409, '다시 시도할 수 있는 상태가 아니에요. 목록을 새로고침해 주세요.')
         db.execute("UPDATE wisync_server.manual_work SET sections='[]' WHERE manual_id=%s", (key,))
@@ -260,10 +262,6 @@ def retry(key: Key, admin=Depends(admin_user)):
 
 
 # ---- 변환: 한 번에 하나씩 차례대로 ----
-def page_names(pages):
-    return ', '.join(map(str, pages[:10])) + '쪽' + (f' 외 {len(pages) - 10}쪽' if len(pages) > 10 else '')
-
-
 def page_ranges(pages, most=None):
     """이어진 쪽은 묶는다: 1~3, 7쪽. most를 주면 그만큼만 적고 나머지는 수만 적는다."""
     groups = []
@@ -398,7 +396,7 @@ def read_text(key, source, images=False):
     check = '빠진 작업이 있는지 원문에서 확인해 주세요.'
     notes = [f'{UNREAD}: {page_ranges(numbers)}. {reason} {check}' for reason, numbers in unread.items()] + notes
     if empty := [page['page'] for page in pages if page['page'] in blank and not page['scan']]:
-        notes.insert(0, f'글자가 없어 읽지 못한 쪽: {page_names(empty)}. {check}')
+        notes.insert(0, f'글자가 없어 읽지 못한 쪽: {page_ranges(empty)}. {check}')
     if pictures := [page['page'] for page in pages if page['picture'] >= pdf.PICTURE and not page['scan'] and page['page'] not in blank]:
         notes.append(f'그림이 있는 쪽: {page_ranges(pictures, 10)}. 글자가 있는 쪽이라 그림 속 글자는 읽지 않았어요. 그림에만 있는 값이 있는지 원문에서 확인해 주세요.')
     note = '\n'.join(notes)

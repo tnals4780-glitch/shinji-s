@@ -11,8 +11,9 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+import doc_notes
 import pictures
 import store
 from auth import Key, admin_user
@@ -346,7 +347,7 @@ def check_steps(old, new, sections, every, removed, history=(), known=()):
 
 @router.put('/{key}/review')
 def review(key: Key, form: Review, admin=Depends(admin_user)):
-    row = store.one('''SELECT m.status, m.outline, m.revision, w.sections FROM wisync.manuals m
+    row = store.one('''SELECT m.status, m.outline, m.revision, m.error_message, w.sections FROM wisync.manuals m
                        JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id
                        WHERE m.manual_id=%s AND w.deleted_at IS NULL''', (key,))
     if not row:
@@ -384,6 +385,7 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
             raise HTTPException(409, '보류한 항목이 있어요. 보류한 내용은 빼고 만들지 골라 주세요.')
         if len(held) == len(outline):
             raise HTTPException(409, '모든 단계가 보류 중이라 만들 내용이 없어요.')
+        doc_notes.refuse(row['error_message'], '승인')
         status = 'approved'
         log.append(('승인', None, '', f'보류한 단계 {len(held)}개 제외' if held else '', '', '', '', ''))
     with store.tx() as db:
@@ -394,12 +396,30 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
                           (store.as_json(outline), status, key, form.revision)).rowcount:
             raise stale
         if form.approve:
+            doc_notes.refuse(db.execute('SELECT error_message FROM wisync.manuals WHERE manual_id=%s', (key,)).fetchone()['error_message'], '승인')  # 그사이 생긴 경고
             db.execute('INSERT INTO wisync.approved_outlines(manual_id, revision, outline) VALUES (%s, %s, %s)',
                        (key, form.revision + 1, store.as_json(outline)))
         db.cursor().executemany('''INSERT INTO wisync.review_logs(manual_id, revision, actor_account_id, action, step, title, item,
                                                                  old_value, new_value, reason, locator)
                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)''',
                                 [(key, form.revision + 1, admin['id'], *line) for line in log])
+    return detail(key)
+
+
+class Seen(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    revision: StrictInt
+    id: str = Field(max_length=64)
+    text: str = Field(max_length=20000)
+    pages: list[StrictInt] = Field(max_length=5000)  # 원문을 봤다고 표시한 쪽
+    tables: list[str] = Field([], max_length=5000)  # 되풀이되는 머리글 표로 묶은 경고면 표 이름 모두
+    reason: str = Field(max_length=500)  # 원문과 비교해 무엇을 확인했는지
+
+
+@router.post('/{key}/notes/confirm')
+def confirm_note(key: Key, form: Seen, admin=Depends(admin_user)):
+    """문서의 중요 경고 하나를 원문과 대조했다고 적고 푼다. 한 번에 하나만 된다."""
+    doc_notes.confirm(key, form, admin)
     return detail(key)
 
 

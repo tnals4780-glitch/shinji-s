@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+import doc_notes
 import llm
 import pictures
 import questions
@@ -333,7 +334,7 @@ def video_path(key):
 # ---- 자동 점검 ----
 def run_checks(row):
     body = body_of(row)
-    manual = store.one('SELECT status, revision FROM wisync.manuals WHERE manual_id=%s', (row['manual'],))
+    manual = store.one('SELECT status, revision, error_message FROM wisync.manuals WHERE manual_id=%s', (row['manual'],))
     steps, held = approved_steps(row['id'])
     open_issues = sum(issue not in step['holds'] for step in steps + held for issue in step['issues'])
     # 그림에서 읽은 단계는 문구가 아니라 단계의 글로 본다. 일반 문구로 저장된 예전 보류도 걸린다
@@ -353,11 +354,13 @@ def run_checks(row):
     confirmed = [{'step': step['no'], 'title': step['title'], 'value': value, 'reason': reason}
                  for step in steps for value, reason in step['confirmed'].items()]
     latest = manual['status'] == 'approved' and manual['revision'] == row['revision']
+    warned = doc_notes.left(manual['error_message'])
     quiz_note = ' '.join(f"퀴즈 {number}번의 답이 승인한 {step}단계의 값과 달라요({', '.join(found)})." for number, step, found in wrong)
     # (이름, 통과했는지, 통과했을 때의 문구, 걸렸을 때의 문구)
     checks = [
         ('issues', not open_issues, '확인할 항목을 모두 처리했어요', f'확인할 항목이 {open_issues}개 남았어요'),
         ('holds', not numeric, '보류한 수치 항목이 없어요', f"보류한 수치 항목이 있어요({', '.join(str(step['no']) + '단계' for step in numeric)})"),
+        ('notes', not warned, '문서의 중요 경고를 모두 확인했어요', '문서에 확인하지 않은 중요 경고가 있어 게시할 수 없어요. 원문과 비교하고 하나씩 확인해 주세요.'),
         ('revision', latest, '지금 승인한 내용과 같아요', '만든 뒤에 내용을 고쳤어요. 승인하고 다시 만들어 주세요.'),
         ('scenes', same, f'승인한 단계와 영상 장면이 같아요({len(scenes)}장면)', '영상 장면이 승인한 단계와 달라요. 다시 만들어 주세요.'),
         ('quiz', grounded and not wrong, f'퀴즈 정답의 숫자가 승인한 값과 같아요({len(questions)}문제)',
@@ -404,7 +407,9 @@ def publish(key: Key, form: Publish = Publish(), admin=Depends(admin_user)):
             return JSONResponse({'detail': '이름이 같은 자료를 이미 게시하고 있어요. 예전 자료를 내릴지 골라 주세요.', 'code': 'same_name',
                                  'same': [{'process': one['process'], 'version': one['version']} for one in others]}, status_code=409)
         # 점검하는 사이에 내용을 고쳤으면 게시하지 않는다
-        now = db.execute('SELECT status, revision FROM wisync.manuals WHERE manual_id=%s FOR UPDATE', (row['manual'],)).fetchone()
+        now = db.execute('SELECT status, revision, error_message FROM wisync.manuals WHERE manual_id=%s FOR UPDATE', (row['manual'],)).fetchone()
+        if now:
+            doc_notes.refuse(now['error_message'], '게시')
         if not now or now['status'] != 'approved' or now['revision'] != row['revision'] or not db.execute(
                 "UPDATE wisync.generations SET published_at=now() WHERE generation_id=%s AND status='ready' AND published_at IS NULL",
                 (key,)).rowcount:

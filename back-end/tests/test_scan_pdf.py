@@ -1062,7 +1062,7 @@ class HoldTest(ImageCase):
             row = {'id': 0, 'manual': 0, 'revision': 1, 'status': 'review', 'error': ''}
             with mock.patch.object(courses, 'approved_steps', return_value=([], [{**step, 'locator': locator}])), \
                     mock.patch.object(courses, 'body_of', return_value={}), mock.patch.object(courses, 'video_path', return_value=None), \
-                    mock.patch.object(store, 'one', return_value={'status': 'approved', 'revision': 1}):
+                    mock.patch.object(store, 'one', return_value={'status': 'approved', 'revision': 1, 'error_message': ''}):
                 self.assertEqual({one['id']: one['ok'] for one in courses.run_checks(row)['checks']}['holds'], wanted)
 
     def test_what_counts_as_a_number(self):

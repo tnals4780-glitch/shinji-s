@@ -40,7 +40,7 @@ function liveChecks(s) {
   if (!c) return '<div class="card checks" id="checks"><h2>자동 점검</h2><p class="muted small">점검하는 중…</p></div>'
   const bad = c.checks.filter((x) => !x.ok).length
   // 걸린 항목마다 고칠 수 있는 화면으로 보낸다
-  const fix = { issues: '/review', holds: '/review', revision: '/review', scenes: '/edit', quiz: '/edit', items: '/edit' }
+  const fix = { notes: '/review', issues: '/review', holds: '/review', revision: '/review', scenes: '/edit', quiz: '/edit', items: '/edit' }
   return `<div class="card checks" id="checks">
     <h2>자동 점검 ${c.passed ? '<span class="badge green">모두 통과</span>' : `<span class="badge orange">확인할 것 ${bad}개</span>`}</h2>
     <ul class="small check-list">${c.checks.map((x) => `<li class="${x.ok ? '' : 'bad'}">${x.ok ? '✓' : '⚠'} ${esc(x.label)}${x.detail ? ` · ${esc(x.detail)}` : ''}${!x.ok && fix[x.id] ? ` <a class="link" href="#${fix[x.id]}">고치러 가기 ›</a>` : ''}
