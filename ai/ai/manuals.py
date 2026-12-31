@@ -20,9 +20,9 @@ from pydantic import BaseModel, Field, model_validator
 
 from ai.llm.local import LocalModelError
 from ai.llm.pdf_fields import JUDGES, fastener_size, is_label_row, labeled_values, owns_label, part_code, trim, used_tools, without_torque, without_unused
-from ai.llm.pdf_labels import WORK_NAME, is_labeled, read_label
+from ai.llm.pdf_labels import WORK_NAME, heading_name, is_labeled, read_label
 from ai.llm.pdf_parts import (
-    DEPTH, SENTENCE, Block, _mark, _wraps, carried_tables, contents_rows, heading_text, in_letters, is_blank, is_caution, item_rows, listed_things, parts_of, read_layout, mixed_spec, sentence_starts, split_rows, table_facts,
+    DEPTH, SENTENCE, Block, _column_kind, _mark, _said, _wraps, carried_tables, contents_rows, heading_text, in_letters, is_blank, is_caution, item_rows, listed_things, parts_of, read_layout, mixed_spec, sentence_starts, split_rows, table_facts,
     table_header, title_rows, told_sections, unknown_columns,
 )
 from ai.llm.pdf_review import review_pdf
@@ -814,6 +814,9 @@ def _section_steps(section, reader, numbers, contents=(), carried=None):
         unsure = item.table.aligned(rows[0]) is None if item.table else "|" in rows[0] and rows[0].count("|") < header.count("|")
         if unsure and (loose := _loose_cells(rows[0], step)):
             step["issues"].append(f"표의 빈칸 때문에 「{loose[0][:40]}」의 열을 알 수 없습니다. 규격과 공구를 원문에서 확인하세요.")
+        shared = dict.fromkeys((name, text) for row in item.rows for start, name, text in section.get("merged_above", {}).get(row, ())
+                               if start not in item.rows and _said(text) and (heading_name(name) or _column_kind(name) == "caution" or is_caution(text)))
+        step["issues"] += [f"{name} 「{text[:40]}」 칸이 앞 단계와 합쳐져 있습니다. 이 단계에도 해당하는지 원문에서 확인하세요." for name, text in shared]
         after_unread, numbers.lost = numbers.lost, False
         restarts = locator.endswith("표") and not result and _mark(rows[0])[1] == 1  # 표마다 번호를 새로 센다.
         if item.table:
@@ -889,10 +892,13 @@ def analyze_sections(sections, client, pdf=None):
 
     pdf: 원본 파일의 바이트. 따로 넘어온 표의 자리를 보아, 표 위의 번호 제목이 단계가 되지 않게 한다. 없으면 그 제목은 단계로 남는다.
     """
+    from ai.llm.pdf_grid import folded, spread, unsure
+    stored, unclear = {section["locator"]: section["text"].splitlines() for section in sections if section.get("grid")}, unsure(sections)
+    sections = [spread(section) for section in sections]
     if pdf:
         over = rows_over_tables(pdf, sections)
         sections = [{**section, "over_tables": over.get(section["locator"], {})} for section in sections]
-    outline, warnings, owners, unread = [], [], {}, []
+    outline, warnings, owners, unread, quoted = [], [], {}, [], []
     numbers, text_pages, reader = _Numbers(), set(), _StepReader(client)
     contents, carried = contents_rows(sections), carried_tables(sections)
     for section in sections:
@@ -914,6 +920,8 @@ def analyze_sections(sections, client, pdf=None):
                 text_pages.add(page)
             outline.append(step)
             owners.update({(locator, row): step for row in rows})
+            if locator in stored:
+                quoted.append((step, [stored[locator][row - 1] for row in rows]))
         # 그림 설명은 본문 번호에 영향을 주지 않는다. 스캔만 있는 쪽은 앞쪽의 번호를 잇는다.
         if image_section and page in text_pages:
             numbers = text_numbers
@@ -941,7 +949,10 @@ def analyze_sections(sections, client, pdf=None):
         except Exception:  # 오래 걸려 읽은 단계까지 잃지 않게 한다.
             logging.exception("값 비교가 뜻밖의 오류로 멈췄습니다.")
             warnings.append(REVIEW_UNFINISHED)
-    return outline, warnings
+    for step, rows in quoted:
+        step["quote"] = folded(rows)
+    table_notes = [section["table_note"] for section in sections if section.get("table_note")]
+    return outline, table_notes + unclear + warnings
 
 
 def analyze_manual(connect, client, root, *, account_id, source_path, title, version_label,

@@ -152,9 +152,12 @@ def _table_operation(text, header):
     """Check the operation column, keeping empty cells in their original positions."""
     cells = [cell.strip() for cell in text.split("|")]
     columns = [cell.strip().casefold() for cell in header.split("|")]
-    for index, name in enumerate(columns):
-        if name in WORK_COLUMNS:
-            return index < len(cells) and bool(HAS_TEXT.search(cells[index])) and not FIELD_VALUE.fullmatch(cells[index])
+    place = next((index for index, name in enumerate(columns) if name in WORK_COLUMNS), None)
+    if cells[1 if place is None else place:][:1] == [""]:  # 작업명 칸을 아래로 합친 행은 다른 칸에 작업 문장이 있다.
+        from ai.llm.pdf_tables import work_cell  # pdf_tables가 이 모듈을 쓰므로 여기서 불러온다.
+        return any(map(work_cell, cells))
+    if place is not None:
+        return place < len(cells) and bool(HAS_TEXT.search(cells[place])) and not FIELD_VALUE.fullmatch(cells[place])
     if MATERIAL_COLUMNS.intersection(columns):
         return False
     # A continuation page can have numbered rows without a repeated header.
@@ -1066,7 +1069,7 @@ def _search_sources(sections, facets, order, specs, names, pairs, every_caution=
         lines = [line.strip() for line in section["text"].splitlines() if line.strip()]
         is_table = locator.endswith(" 표")
         process = _process_row(lines, locator)
-        cautions, listed = caution_rows(lines) if "caution" in facets else (set(), set())
+        cautions, listed = caution_rows(lines, section.get("grid", "")) if "caution" in facets else (set(), set())
         header, header_row = "", 0
         for row, quote in enumerate(lines, 1):
             # "주의사항" 제목 행은 그 아래 행이 답이다.
