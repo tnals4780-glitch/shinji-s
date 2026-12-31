@@ -700,10 +700,11 @@ class ScreenTest(FormCase):
     def document(self, saved, outline=None):
         """서버가 화면에 줄 모양(back-end의 manuals.detail). 원문 목록(sections)은 같은 PDF에서 읽는다."""
         sections, _ = manuals._read_sections(self.root / saved.source_path)
-        outline = [{**step, "id": number, "together": [], "from_image": False} for number, step in enumerate(outline or saved.outline, 1)]
+        outline = [{**step, "id": number, "together": [], "from_image": False,
+                    "pictures": [], "no_pictures": False} for number, step in enumerate(outline or saved.outline, 1)]
         return {"id": str(saved.manual_id), "process": "가짜 작업지침서", "version": "Rev.1", "filename": "a.pdf",
                 "status": saved.status, "error": "\n".join(saved.warnings), "outline": outline,
-                "sections": sections, "assets": [], "revision": 0, "days_left": 7}
+                "sections": sections, "assets": [], "pictures": [], "revision": 0, "days_left": 7}
 
     def screen(self, document, *actions, fails=None):
         here = Path(__file__).resolve()

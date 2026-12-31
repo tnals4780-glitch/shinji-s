@@ -43,16 +43,19 @@ class FormData {
   get(name) { return this.values[name] ?? null }
   has(name) { return name in this.values }
 }
-const storage = () => { const data = {}; return { getItem: (key) => data[key] ?? null, setItem: (key, value) => { data[key] = String(value) }, clear() {} } }
+const storage = () => { const data = {}; return { getItem: (key) => data[key] ?? null, setItem: (key, value) => { data[key] = String(value) }, removeItem(key) { delete data[key] }, clear() {} } }
 
 const context = vm.createContext({
-  document, FormData, structuredClone, setTimeout, clearTimeout, console,
+  document, FormData, URLSearchParams, structuredClone, setTimeout, clearTimeout, console,
   location: { protocol: 'http:', hash: '#/review', search: '' }, localStorage: storage(), sessionStorage: storage(),
   scrollY: 0, scrollTo() {}, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }), fetch() { throw new Error('시험에서는 서버를 부르지 않는다') },
 })
 context.window = context
-for (const name of ['pages/prototype/data.js', 'services/prototype-api.js', 'components/prototype-ui.js',
-  'pages/prototype/screens/review.js', 'pages/prototype/screens/edit.js']) {
+// 화면 파일은 index.html에 적힌 차례대로 모두 불러온다(파일이 늘어도 여기는 고치지 않는다). 테마와 주소 이동(router)은 아래에서 대신한다
+const page = 'pages/prototype'
+for (const [, src] of readFileSync(join(root, page, 'index.html'), 'utf8').matchAll(/<script src="([^"?]+)/g)) {
+  if (src === 'theme-init.js' || src === 'router.js') continue
+  const name = join(page, src)
   vm.runInContext(readFileSync(join(root, name), 'utf8'), context, { filename: name })
 }
 vm.runInContext(`
@@ -112,7 +115,7 @@ async function drive(text) {
   }
   return JSON.stringify({
     items: items.map(({ apply, ...item }) => item), review, edit,
-    outline: reviewState.doc.outline.map(({ id, together, from_image, fix_reading, ...step }) => step), // 서버가 저장하는 모양
+    outline: reviewState.doc.outline.map(({ id, together, from_image, fix_reading, pictures, no_pictures, ...step }) => step), // 서버가 저장하는 모양
     left: reviewItems().map(({ issue, held }) => ({ issue, held })), after: (location.hash = '#/review', Pages['/review'].render()),
   })
 }
