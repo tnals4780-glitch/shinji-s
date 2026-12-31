@@ -922,6 +922,67 @@ class LockTest(ScanCase):
                     if third['caution']:  # 예전 AI는 이 칸을 채우지 않는다
                         self.assertIn(f"주의사항: {third['caution']}", text)
 
+    # ---- 지운 단계의 확인할 항목과 보류 ----
+    def open_third(self):
+        """셋째 단계에 확인할 항목이 둘 있고 하나는 보류한 매뉴얼. 다른 단계의 항목은 없앤다."""
+        doc = self.upload([lines(40, *self.TEXT)])
+        stored = store.one('SELECT outline FROM wisync.manuals WHERE manual_id=%s', (self.key,))['outline']
+        for number, step in enumerate(stored, 1):
+            step.update(issues=['토크 확인', '순서 확인'] if number == 3 else [], holds={'토크 확인': '도면 담당자 확인'} if number == 3 else {})
+        store.execute('UPDATE wisync.manuals SET outline=%s WHERE manual_id=%s', (store.as_json(stored), self.key))
+        doc = self.get()
+        return doc, json.loads(json.dumps(doc['outline'][2]))
+
+    def cut(self, doc, *numbers):
+        return self.fixed(doc, [one for one in doc['outline'] if one['id'] not in numbers], removed=[{'id': number, 'reason': '정리'} for number in numbers])
+
+    def check_back(self, doc, place=-1):
+        step = doc['outline'][place]
+        self.assertEqual((step['issues'], step['holds']), (['토크 확인', '순서 확인'], {'토크 확인': '도면 담당자 확인'}))
+        self.assertEqual(self.put(doc, doc['outline'], approve=True, without_held=True).status_code, 409)  # 남은 항목이 승인을 막는다
+
+    def test_open_checks_come_back_in_a_later_save(self):
+        for quote in (None, lambda text: text[:-1], lambda text: text.split('\n')[0]):  # 근거를 조금 줄여 넣어도 같다
+            with self.subTest(quote=quote):
+                doc, third = self.open_third()
+                doc = self.cut(doc, 3)
+                gone = [(row['전 값'], row['사유']) for row in self.log() if row['항목'] == '지운 단계의 확인할 항목']
+                self.assertEqual(gone, [('토크 확인', '도면 담당자 확인'), ('순서 확인', '')])
+                doc['outline'][0]['tool'] = '손'
+                doc = self.fixed(doc, doc['outline'])  # 사이에 다른 것을 저장해도 같다
+                doc = self.fixed(doc, [*doc['outline'], self.new(third, **({'quote': quote(third['quote'])} if quote else {}))])
+                self.check_back(doc)
+
+    def test_open_checks_come_back_in_other_orders(self):
+        doc, third = self.open_third()  # 같은 단계를 먼저 더하고 원래 단계를 지운다
+        doc = self.fixed(doc, [*doc['outline'], self.new(third)])
+        self.assertEqual(doc['outline'][-1]['issues'], [])
+        self.check_back(self.cut(doc, 3))
+        doc, third = self.open_third()  # 다른 근거로 더한 뒤 지운 단계의 원문으로 옮긴다
+        doc = self.cut(doc, 3)
+        doc = self.fixed(doc, [*doc['outline'], self.new(third, quote=self.TEXT[0])])
+        self.assertEqual(doc['outline'][-1]['issues'], [])
+        doc['outline'][-1]['quote'] = third['quote']
+        self.check_back(self.fixed(doc, doc['outline']))
+
+    def test_returned_checks_can_be_solved_once(self):
+        doc, third = self.open_third()
+        doc = self.cut(doc, 3)
+        doc = self.fixed(doc, [*doc['outline'], self.new(third)])
+        doc['outline'][-1].update(issues=[], holds={})
+        doc = self.fixed(doc, doc['outline'])
+        doc['outline'][-1]['quote'] = third['quote'].split('\n')[0]  # 푼 뒤에 근거를 고쳐도 다시 묻지 않는다
+        doc = self.fixed(doc, doc['outline'])
+        self.assertEqual(doc['outline'][-1]['issues'], [])
+        self.assertEqual(self.fixed(doc, doc['outline'], approve=True)['status'], 'approved')
+
+    def test_checked_step_comes_back_without_checks(self):
+        doc, third = self.open_third()
+        second = doc['outline'][1]  # 둘째 단계에는 항목이 없다
+        doc = self.cut(doc, 2)
+        doc = self.fixed(doc, [*doc['outline'], self.new(second)])
+        self.assertEqual((doc['outline'][-1]['issues'], doc['outline'][-1]['holds']), ([], {}))
+
     def test_other_sources_can_be_added_after_deleting(self):
         doc = self.upload([lines(40, *self.TEXT), lines(40, *self.TEXT)])
         third = doc['outline'][2]
@@ -953,6 +1014,28 @@ class LockTest(ScanCase):
                                        ('PDF 1쪽 이미지 판독', '|', False)):
             with self.subTest(locator=locator, quote=quote):
                 self.assertIs(manuals.read_from_image({'locator': locator, 'quote': quote}, sections), wanted)
+
+
+class LeftoverTest(ScanCase):
+    """지우지 못해 적어 둔 파일이라도 데이터베이스가 쓰고 있으면 지우지 않는다(백업을 되살린 뒤)."""
+
+    def test_used_files_are_not_deleted(self):
+        self.upload([lines(60, *STEPS)])
+        path = store.one('SELECT source_path FROM wisync.manuals WHERE manual_id=%s', (self.key,))['source_path']
+        (store.FILES / 'videos' / 'old.mp4').write_bytes(b'x')
+        store.LEFTOVERS.write_text(f'{path}\nvideos/old.mp4\n', encoding='utf-8')
+        store.remove_leftovers()
+        self.assertTrue((store.FILES / path).is_file())
+        self.assertFalse((store.FILES / 'videos' / 'old.mp4').exists())
+        self.assertFalse(store.LEFTOVERS.exists())
+
+
+class RosterWordingTest(unittest.TestCase):
+    def test_new_messages_are_in_our_words(self):
+        from auth import worded
+        from database.db.directory import roster
+        for text in (roster.NUMBER_RULE, roster.ADMIN_RULE):
+            self.assertTrue(worded(text).endswith('주세요.') and worded(text) != text, text)
 
 
 class FixReadingTest(ImageCase):

@@ -18,6 +18,7 @@ from psycopg_pool import ConnectionPool
 ROOT = Path(__file__).resolve().parents[1]
 sys.path += [str(ROOT), str(ROOT / 'ai')]  # database.… 과 ai.… 를 찾기 위해
 import check_db  # noqa: E402
+from backup import USED_FILES  # noqa: E402
 from database.db.directory.postgres import DirectoryError, connect, migrate  # noqa: E402
 
 DATA = Path(os.environ.get('WISYNC_DATA_DIR') or Path.home() / 'WI-Sync')
@@ -134,6 +135,8 @@ def remove_leftovers():
         remove_file(f'videos/{left.name}')
     if LEFTOVERS.is_file():
         paths = LEFTOVERS.read_text(encoding='utf-8').split()
+        used = {row['path'] for row in many(USED_FILES)}  # 백업을 되살리면 지우려던 파일을 다시 쓰기도 한다
         LEFTOVERS.unlink()
         for path in paths:
-            remove_file(path)
+            if path not in used:
+                remove_file(path)
