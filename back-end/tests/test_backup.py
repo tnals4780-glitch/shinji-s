@@ -125,6 +125,88 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(two.read_bytes(), '하나'.encode() * 100)  # 지난 백업은 바뀌지 않는다
         self.assertEqual({path.name for path in self.folder.iterdir()}, {second.name, third.name, '내 폴더'})
 
+    # ---- 파일이 빠진 백업 ----
+    def named_files(self):
+        """부서마다 같은 이름의 PDF를 쓰는 것으로 본다. 진짜 표로 찾는 것은 test_scan_pdf.py의 LeftoverTest가 본다."""
+        return mock.patch.object(backup, 'USED_FILES', "SELECT 'manuals/' || name || '.pdf' AS path FROM wisync.departments")
+
+    def test_backup_without_a_file_stops_the_restore(self):
+        with self.named_files():
+            self.add('둘')
+            (self.files / 'manuals' / '둘.pdf').unlink()
+            backup.make()
+            folder, info = backup.backups()[0]
+            self.assertEqual((info['missing'], backup.state()['whole']), (1, None))
+            self.add('셋')
+            with self.assertRaisesRegex(backup.MissingFiles, '둘.pdf'):
+                backup.restore(folder, info)
+            self.assertEqual((self.departments(), self.names(self.files)), ({'하나', '둘', '셋'}, {'하나', '셋'}))
+            backup.restore(folder, info, without_files=True)  # 사람이 알고도 고른 때만
+            self.assertEqual((self.departments(), self.names(self.files)), ({'하나', '둘'}, {'하나'}))
+
+    def test_restore_program_asks_before_leaving_files_out(self):
+        def answer(*lines):
+            local = backup.local_db
+            with mock.patch.multiple(local, start=lambda: True, stop=lambda: None, create=True), mock.patch('builtins.print') as told, \
+                    mock.patch('builtins.input', side_effect=lines):
+                try:
+                    backup.main()
+                except SystemExit as stop:
+                    return str(stop)
+                return ' '.join(str(one.args[0]) for one in told.call_args_list)
+        with self.named_files():
+            self.add('둘')
+            (self.files / 'manuals' / '둘.pdf').unlink()
+            backup.make()
+            self.add('셋')
+            self.assertIn('그만뒀어요', answer('1', ''))
+            self.assertEqual(self.departments(), {'하나', '둘', '셋'})
+            told = answer('1', '빠진 채로')
+            self.assertIn('파일이 빠진 백업', told)
+            self.assertIn('되살렸어요', told)
+            self.assertEqual(self.departments(), {'하나', '둘'})
+
+    def test_file_lost_after_the_backup_stops_the_restore(self):
+        with self.named_files():
+            made = backup.make()
+            (made / 'files' / 'manuals' / '하나.pdf').unlink()
+            with self.assertRaises(backup.MissingFiles):
+                backup.restore(*backup.backups()[0])
+
+    def test_last_whole_backup_is_kept(self):
+        when = iter(range(1_800_000_000, 1_900_000_000, backup.DAY))
+        with self.named_files(), mock.patch.object(backup, 'KEEP', 2), mock.patch.object(backup.time, 'time', lambda: next(when)):
+            old, whole = backup.make(), backup.make()
+            (self.files / 'manuals' / '하나.pdf').unlink()
+            made = [backup.make() for _ in range(3)]
+            self.assertEqual({path.name for path in self.folder.iterdir()}, {whole.name, *(one.name for one in made[-2:])})
+            self.assertEqual(backup.state()['whole'], 1_800_000_000 + backup.DAY)
+            self.assertFalse(old.exists())
+
+    # ---- 되살린 뒤 ----
+    def test_restored_database_is_closed_to_other_roles(self):
+        self.server.psql('postgres', 'postgres', '-c', 'DROP ROLE IF EXISTS outsider')
+        self.server.psql('postgres', 'postgres', '-c', 'CREATE ROLE outsider')
+        backup.make()
+        backup.restore(*backup.backups()[0])
+        with psycopg.connect(self.server_url('postgres')) as db:
+            can = db.execute("SELECT has_database_privilege('outsider', 'wisync', 'CONNECT'), has_database_privilege('wisync_app', 'wisync', 'CONNECT')").fetchone()
+        self.assertEqual(can, (False, True))
+
+    def test_only_recent_old_data_is_kept(self):
+        stamps = [f'2026010{day}_120000' for day in range(1, 6)]
+        with psycopg.connect(self.server_url('postgres'), autocommit=True) as db:
+            for name in (*(f'wisync_before_{stamp}' for stamp in stamps), 'wisync_before_mine'):
+                db.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
+        names = [*(f'files_before_{stamp}' for stamp in stamps[1:]), 'files_before_내 것']
+        for name in names:
+            (self.files.parent / name).mkdir()
+        self.assertEqual(backup.clean_before(), [])
+        with psycopg.connect(self.server_url('postgres')) as db:
+            left = {name for name, in db.execute("SELECT datname FROM pg_database WHERE datname LIKE 'wisync%'")}
+        self.assertEqual(left, {'wisync', 'wisync_before_mine', *(f'wisync_before_{stamp}' for stamp in stamps[-3:])})
+        self.assertEqual({path.name for path in self.files.parent.glob('files*')}, {'files', 'files_before_내 것', *(f'files_before_{stamp}' for stamp in stamps[-3:])})
+
     def test_no_space_leaves_nothing(self):
         with mock.patch.object(backup, 'SPARE', 10 ** 18), self.assertRaises(backup.BackupError):
             backup.make()

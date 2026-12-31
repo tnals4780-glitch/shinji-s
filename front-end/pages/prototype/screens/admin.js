@@ -331,7 +331,7 @@ Pages['/admin/members'] = {
 const SAMPLE_STATUS = {
   checked: new Date('2026-12-23T09:30').getTime() / 1000, disk: { total: 100e9, free: 18e9, percent: 82, files: 6.4e9, busy: 80, full: 95 },
   database: { version: '17.12', size: 48e6, milliseconds: 2, own: true }, llm: { connected: false, manuals: 2, courses: 0 }, addresses: ['http://192.168.0.10:8000'],
-  backup: { last: new Date('2026-12-23T09:00').getTime() / 1000, count: 5, missing: 0, folder: 'D:\\WI-Sync 백업', apart: true, problem: '', keep: 14 },
+  backup: { last: new Date('2026-12-23T09:00').getTime() / 1000, whole: new Date('2026-12-23T09:00').getTime() / 1000, count: 5, missing: 0, folder: 'D:\\WI-Sync 백업', apart: true, problem: '', keep: 14 },
 }
 // 윈도우 탐색기와 같은 값이 나오게 1024 단위로 센다
 const sizeLabel = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}GB` : `${(bytes / 1024 ** 2).toFixed(1)}MB`)
@@ -348,7 +348,7 @@ function serverCards({ disk, database, llm, addresses, backup }) {
       <p class="muted small">${database.own ? '이 서버 PC에 저장해요.' : '회사의 데이터베이스에 저장해요. 백업은 데이터베이스 담당자에게 확인해 주세요.'}</p>`)
     + (backup ? card('backup', '자동 백업', ...(backup.problem ? ['red', '백업 못 함'] : !backup.last ? ['gray', '준비 중'] : backup.apart && !backup.missing ? ['green', '백업됨'] : ['orange', '확인 필요']), `
       ${backup.problem ? `<p>${esc(backup.problem)}</p>` : ''}<p>${backup.last ? `마지막 백업 ${nowLabel(backup.last)} · ${backup.count}개 보관 중` : '아직 백업이 없어요.'}</p><p class="server-address">${esc(backup.folder)}</p>
-      ${backup.missing ? `<p>PDF나 영상 ${backup.missing}개를 찾지 못해 백업에 넣지 못했어요. 서버 담당자에게 알려 주세요.</p>` : ''}
+      ${backup.missing ? `<p>PDF나 영상 ${backup.missing}개를 찾지 못해 마지막 백업에 넣지 못했어요. ${backup.whole ? `빠진 것이 없는 백업은 ${nowLabel(backup.whole)} 것이고, 지우지 않고 남겨 둬요.` : '빠진 것이 없는 백업은 아직 없어요.'} 서버 담당자에게 알려 주세요.</p>` : ''}
       <p class="muted small">${backup.apart ? '' : '서버와 같은 디스크에 있어서 디스크가 고장 나면 함께 사라져요. USB나 다른 디스크의 폴더로 바꿔 주세요. '}서버가 켜져 있으면 하루에 한 번 데이터베이스와 PDF·영상을 함께 백업하고, 최근 ${backup.keep}개를 남겨요.</p>`) : '')
     + card('model', 'AI 연결', llm.problem ? 'red' : llm.connected ? 'green' : 'gray', llm.problem ? '쓸 수 없음' : llm.connected ? '연결됨' : '연결 대기', `${llm.problem ? `<p>${esc(llm.problem)}</p>` : ''}<p>${waiting ? `기다리거나 만드는 중: ${waiting}` : '기다리는 매뉴얼이 없어요.'}</p>
       <p class="muted small">${llm.problem ? '게시한 자료의 학습은 지금도 돼요.' : llm.connected ? (llm.content ? '매뉴얼 정리와 영상·퀴즈 만들기를 할 수 있어요.' : '매뉴얼 정리를 할 수 있어요. 영상·퀴즈 만들기는 아직 연결되지 않았어요.') : '연결되면 올려 둔 매뉴얼을 이어서 정리해요. 게시한 자료의 학습은 지금도 돼요.'}</p>`)
