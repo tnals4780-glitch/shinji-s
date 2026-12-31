@@ -13,9 +13,13 @@ wisync_directory_operator, 운영자 로그인 wisync_testop_<임의>)를 만들
 make_plan. 관리자 ID와 같은 번호(대소문자 무시)는 미리보기에서 오류이고 승인하면 'rejected' 기록만 남음(전에는 미리보기
 통과 뒤 승인에서 23505로 전체 취소, 기록 없음). 가운데 공백·전각 숫자·영문·원 숫자는 오류(값을 바꾸지 않음).
 앞자리 0, 영문·`-`, 한글 번호는 그대로 받고 글자 그대로 저장. 이미 DB에 있는 예전 번호의 줄은 막지 않음.
+8번(2026-12-31): 백엔드 직원 화면의 규칙(back-end/members.py NUMBER·BAD_NUMBER, auth.py WORDING)을 소스에서 읽어
+같은 입력 표를 두 규칙에 넣고 받음·거절이 같은지 견줌. 이미 있는 옛 번호(`A/B`, 자모)는 고칠 수 있음.
 운영·개발 DB 주소를 넣지 마세요.
 """
+import ast
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -37,6 +41,31 @@ HEADER = 'employee_number,department_code,name\n'
 BAD = {'00 19': roster.NUMBER_RULE, '\uff10\uff10\uff12\uff10': roster.NUMBER_RULE, 'AB\uff11': roster.NUMBER_RULE,
        '\u2460\u2461': roster.NUMBER_RULE, 'Site-Admin': roster.ADMIN_RULE, 'SITE-ADMIN': roster.ADMIN_RULE}
 GOOD = ('00012', 'A-0013', '가-0014', 'e0015', '0016')
+BACKEND = Path(__file__).resolve().parents[2] / 'back-end'
+# (CSV 칸에 적은 값, 받는지). 웹 규칙: 앞뒤 공백을 뺀 값 전체가 NUMBER와 맞고 64자까지
+TABLE = (('01', True), ('00123', True), ('A-001', True), ('가나1', True), ('a.b_c-d', True), ('Z', True),
+         ('9', True), ('힣1', True), ('A' * 64, True), ('  A-0099  ', True), ('\u3000가-1\u3000', True),
+         ('A/B', False), ('A B', False), ('A\u00a0B', False), ('A\tB', False), ('\uff10\uff11', False),
+         ('AB\uff11', False), ('\u2460', False), ('.A1', False), ('_A1', False), ('-A1', False),
+         ('ㄱㄴ', False), ('가ㄱ', False), ('\u1100\u1161', False), ('A' * 65, False), ('é1', False),
+         ('漢1', False), ('A@B', False), ('A+B', False), ('A"B', False), ('A\u200bB', False))
+
+
+def backend_rule():
+    """members.py의 NUMBER·BAD_NUMBER와 auth.py WORDING의 열쇠를 소스에서 읽는다(백엔드 코드는 실행하지 않음)."""
+    found = {}
+    for name in ('members.py', 'auth.py'):
+        for node in ast.parse((BACKEND / name).read_text(encoding='utf-8')).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                found[node.targets[0].id] = node.value
+    pattern = found['NUMBER'].args[0].value  # re.compile(r'...')
+    return re.compile(pattern), found['BAD_NUMBER'].value, {key.value for key in found['WORDING'].keys}
+
+
+def web_accepts(raw, number):
+    """웹(members.py)이 새 번호로 받는지: 앞뒤 공백을 빼고, 비어 있지 않고 64자까지, NUMBER 전체 일치."""
+    value = raw.strip()
+    return bool(value) and len(value) <= 64 and number.fullmatch(value) is not None
 
 
 def csv_file(folder, name, numbers, bom=False):
@@ -128,6 +157,49 @@ def test(db, op, app, folder):
                             ('00 19', True), ('00\u00a019', True), ('\uff10\uff11', True), ('\u2460', True),
                             ('A\uff21', True)):
         check(f'odd_number({value!r}) = {expected}', roster.odd_number(value) is expected)
+
+    print('8. 웹(back-end/members.py)과 같은 입력 표: 새 번호의 받음·거절이 같은지')
+    number, bad_number, wording = backend_rule()
+    check('정규식 글자가 백엔드 NUMBER와 같음', roster.NUMBER.pattern == number.pattern
+          and roster.NUMBER.flags == number.flags)
+    check('NUMBER_FORM이 백엔드 BAD_NUMBER와 글자까지 같음(화면에 그대로 나감)', roster.NUMBER_FORM == bad_number)
+    check('NUMBER_RULE이 auth.py WORDING의 열쇠(화면 말투 바꾸기가 그대로 됨)', roster.NUMBER_RULE in wording)
+    rows = list(TABLE)
+    path = csv_file(folder, 'table.csv', ['"' + value.replace('"', '""') + '"' for value, _ in rows])
+    preview = roster.roster(op, path)
+    found = reasons(preview)
+    for line, (value, expected) in enumerate(rows, 2):
+        web = web_accepts(value, number)
+        ours = line not in found
+        print(f'     {line}행 {value[:20]!r}{"…" if len(value) > 20 else ""} → 웹 {web}, 명단 {ours} {found.get(line, "")}')
+        check(f'{value[:20]!r}: 웹과 명단 CLI 결과가 같고 표와 맞음({expected})', web is ours is expected)
+        if not ours:
+            value = value.strip()
+            want = ['employee_number 값이 비어 있거나 길이·문자 규칙에 맞지 않습니다.'] \
+                if len(value) > 64 or not value.isprintable() else []
+            if roster.odd_number(value):
+                want.append(roster.NUMBER_RULE)
+            elif not number.fullmatch(value):
+                want.append(roster.NUMBER_FORM)
+            check(f'{value[:20]!r}: 사유 {len(want)}개(길이·제어 문자 → 길이 문구, 공백·전각·자모 → NUMBER_RULE, 그 밖 → NUMBER_FORM)', found[line] == want)
+    check('앞뒤 공백은 빼고 저장 대상이 됨(미리보기에 insert)', preview['insert'] == sum(expected for _, expected in rows))
+
+    print('9. 이미 DB에 있는 옛 번호는 그대로 받고 고칠 수 있음(새 규칙은 새 번호에만)')
+    db.execute("INSERT INTO wisync.employees(employee_number, name, department_id) "
+               "SELECT number, '가짜 옛 사원', department_id FROM wisync.departments, "
+               "unnest(ARRAY['A/B', 'ㄱㄴ', '.X1']) AS number")
+    old = csv_file(folder, 'old.csv', ['A/B', 'ㄱㄴ', '.X1', 'A/C'])
+    preview = roster.roster(op, old)
+    print(f'     미리보기 오류 {preview["errors"]}, update {preview["update"]}')
+    check('옛 번호 세 줄은 이름 고치기(update), 같은 모양의 새 번호 A/C만 거절',
+          preview['update'] == 3 and preview['errors'] == [{'line': 5, 'reason': roster.NUMBER_FORM}])
+    fixed = csv_file(folder, 'old2.csv', ['A/B', 'ㄱㄴ', '.X1'])
+    preview = roster.roster(op, fixed)
+    done = roster.roster(op, fixed, approval=preview['approval'])
+    names = {row['employee_number']: row['name'] for row in db.execute(
+        "SELECT employee_number, name FROM wisync.employees WHERE employee_number = ANY(ARRAY['A/B', 'ㄱㄴ', '.X1'])")}
+    check('옛 번호의 이름이 고쳐지고 번호 글자는 그대로', done['status'] == 'applied' and len(names) == 3
+          and all(name.startswith('가짜 사원') for name in names.values()))
 
 
 def main():

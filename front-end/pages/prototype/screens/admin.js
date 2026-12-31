@@ -131,7 +131,7 @@ function memberDialog() {
     const edit = a.kind === 'edit', joined = edit && a.member.state !== 'none'
     const teams = [...new Set(s.members.map((m) => m.department).filter(Boolean))].sort()
     return frame(edit ? '직원 정보 고치기' : '직원 등록', `<p class="muted">${joined ? '이미 가입해서 사원 번호는 바꿀 수 없어요.' : '등록한 직원은 사원 번호로 직접 가입할 수 있어요.'}</p>
-      <label>사원 번호<input id="addNumber" maxlength="64" placeholder="예: 00012 (앞자리 0까지)" autocomplete="off" value="${esc(a.number || '')}"${joined ? ' disabled' : ''}></label>
+      <label>사원 번호<input id="addNumber" maxlength="80" placeholder="예: 00012 (앞자리 0까지)" autocomplete="off" value="${esc(a.number || '')}"${joined ? ' disabled' : ''}></label>
       <label>이름<input id="addName" maxlength="120" autocomplete="off" value="${esc(a.name || '')}"></label>
       <label>부서<input id="addDepartment" maxlength="64" list="teams" autocomplete="off" value="${esc(a.department || '')}"></label>
       <datalist id="teams">${teams.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>${error}`, cancel + ok(edit ? '저장' : '등록'))

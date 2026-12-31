@@ -118,6 +118,10 @@ const Api = {
   player: (id, kind) => `?course=${encodeURIComponent(id)}#/pkg/${kind}`,
   analysis: (id) => `/api/manuals/${encodeURIComponent(id)}/analysis.json`,
   pageImage: (id, page) => `/api/manuals/${encodeURIComponent(id)}/pages/${page}`,
+  // 원문 그림: 쪽마다 [너비, 높이](pt), 잘라 낸 그림의 주소, 새로 고른 그림 { page, box, label } 적기
+  pages: (id) => Api.call(`/manuals/${encodeURIComponent(id)}/pages`),
+  picture: (id, number) => `/api/manuals/${encodeURIComponent(id)}/pictures/${number}`,
+  addPicture: (id, data) => Api.call(`/manuals/${encodeURIComponent(id)}/pictures`, { method: 'POST', data }),
   photo: (id, name) => `/api/manuals/${encodeURIComponent(id)}/photos/${encodeURIComponent(name)}`,
   videoUrl: (id) => `/api/courses/${encodeURIComponent(id)}/video`,
 }

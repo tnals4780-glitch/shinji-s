@@ -7,6 +7,7 @@ import threading
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 
 import courses
 import llm
@@ -92,7 +93,7 @@ def detail(key):
     row = get_manual(key)
     sections = store.one('SELECT sections FROM wisync_server.manual_work WHERE manual_id=%s', (key,))['sections']
     outline, source = llm.divided(row['outline'], sections), llm.source_of(sections)
-    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [],
+    return {**summary(row, waiting_ids()), 'sections': sections, 'assets': [], 'pictures': pictures.of_manual(key),
             'outline': [{**step, 'id': number, 'together': together(step, source), 'from_image': read_from_image(step, sections)} for number, step in enumerate(outline, 1)],  # 화면이 id를 그대로 돌려줘 같은 단계를 알아본다(reviews.py)
             'analysis_available': row['status'] == 'approved'}
 
@@ -189,6 +190,46 @@ def page(key: Key, number: int, admin=Depends(admin_user)):
     if not image:
         raise HTTPException(404, '원문 쪽을 찾지 못했어요.')
     return Response(image, media_type='image/jpeg')
+
+
+@router.get('/{key}/pages')
+def page_list(key: Key, admin=Depends(admin_user)):
+    """원문 쪽마다 [너비, 높이](pt). 화면에서 그린 네모를 그림의 자리로 바꿀 때 쓴다."""
+    get_manual(key)
+    try:
+        return pictures.page_sizes(store.one('SELECT source_path FROM wisync.manuals WHERE manual_id=%s', (key,))['source_path'])
+    except FileNotFoundError:
+        raise HTTPException(404, '매뉴얼의 원문 PDF 파일이 없어요.') from None
+
+
+@router.get('/{key}/pictures/{number}')
+def picture(key: Key, number: Key, admin=Depends(admin_user)):
+    """원문에서 그림의 자리만 잘라 보여 준다."""
+    get_manual(key)
+    try:
+        image = pictures.image(key, number)
+    except FileNotFoundError:
+        image = None
+    if not image:
+        raise HTTPException(404, '그림을 찾지 못했어요.')
+    return Response(image, media_type='image/jpeg')
+
+
+class NewPicture(BaseModel):
+    page: int
+    box: tuple[float, float, float, float]
+    label: str = Field('', max_length=1000)
+
+
+@router.post('/{key}/pictures')
+def add_picture(key: Key, form: NewPicture, admin=Depends(admin_user)):
+    """관리자가 원문에서 고른 그림을 적고 번호를 준다. 단계에는 내용 확인을 저장할 때(reviews.py) 들어간다."""
+    get_manual(key)
+    try:
+        number = pictures.add(key, form.page, form.box, form.label)
+    except pictures.PictureError as err:
+        raise HTTPException(400, str(err)) from None
+    return next(one for one in pictures.of_manual(key) if one['id'] == number)
 
 
 @router.delete('/{key}')
@@ -376,9 +417,32 @@ def check_outline(outline, sections):
             raise llm.broken(f'{number}단계의 detail과 caution이 모두 비어 있어요.', number)
         if flat(step['quote']) not in texts.get(step['locator'], ''):
             raise llm.broken(f"{number}단계의 quote가 {step['locator']}의 글에 없어요.", number)
-        step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={})
+        step.update(issues=list(dict.fromkeys(step['issues'])), holds={}, confirmed={}, no_pictures=False)
         if llm.vision and step['locator'].endswith(llm.IMAGE_SUFFIX):
             step['issues'] = [issue for issue in step['issues'] if issue != llm.vision.IMAGE_REVIEW_ISSUE] + [image_issue(step)]
+
+
+def find_pictures(key, source, outline):
+    """LLM 담당의 기능이 찾은 그림을 적고 단계에 번호를 넣는다. 찾지 못해도 정리한 단계는 그대로 쓴다. 관리자에게 알릴 글을 돌려준다."""
+    try:
+        found = llm.pictures_of(source, outline)
+    except llm.LlmError:  # 까닭은 서버 창에 남겼다
+        return '단계에 넣을 그림을 찾지 못했어요. 필요한 그림은 "전체 내용 보기·수정"에서 넣어 주세요.'
+    notes = []
+    for number, (step, some) in enumerate(zip(outline, found or []), 1):
+        for one in some:
+            try:
+                page, box, label = one
+                step['pictures'].append(pictures.add(key, page, box, label))
+            except psycopg.OperationalError:
+                raise
+            except Exception as err:  # 잘못된 그림 하나만 뺀다
+                logging.warning('%s단계의 그림을 넣지 못했어요: %s', number, err)
+        step['pictures'] = list(dict.fromkeys(step['pictures']))
+        if len(step['pictures']) > llm.MAX_PICTURES:
+            notes.append(f"{number}단계는 찾은 그림이 {len(step['pictures'])}개라 앞의 {llm.MAX_PICTURES}개만 넣었어요.")
+            step['pictures'] = step['pictures'][:llm.MAX_PICTURES]
+    return '\n'.join(notes)
 
 
 def convert(key):
@@ -410,6 +474,9 @@ def convert(key):
     check_outline(outline, sections)
     if number := pictures.wrong_step(key, outline):
         raise llm.broken(f'{number}단계의 그림 번호가 이 매뉴얼의 그림이 아니에요.', number)
+    if with_ai:
+        progress[key] = '단계의 그림을 찾는 중'
+        note = '\n'.join(filter(None, [note, find_pictures(key, source, outline)]))
     store.execute("UPDATE wisync.manuals SET outline=%s, status=%s, error_message=%s WHERE manual_id=%s AND status='converting'",
                   (store.as_json(outline), 'needs_review' if issue_count(outline) or note or result['note'] else 'draft',
                    '\n'.join(filter(None, [note, result['note']])), key))

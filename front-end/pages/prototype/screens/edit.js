@@ -204,7 +204,7 @@ if (LIVE) {
   const openIssues = (step) => step.issues.filter((issue) => !step.holds?.[issue])
   // 있던 작업 설명은 비울 수 없다. 처음부터 비어 있던 단계는 작업 설명이나 주의사항 중 하나만 있으면 된다
   const needsDetail = (doc, step) => Boolean(doc.outline.find((one) => one.id === step.id)?.detail) || !step.caution.trim()
-  const blank = () => ({title: '', detail: '', part: '', tool: '', spec: '', condition: '', direction: '', caution: '', locator: '', quote: '', ordered: false, issues: []})
+  const blank = () => ({title: '', detail: '', part: '', tool: '', spec: '', condition: '', direction: '', caution: '', locator: '', quote: '', ordered: false, issues: [], pictures: []})
 
   Pages['/edit'] = {
     title: '작업 단계 수정',
@@ -224,6 +224,7 @@ if (LIVE) {
       const held = heldSteps(draft.outline)
       const step = draft.outline[selected]
       const photoChoices = doc.assets || []
+      const hasPhotos = photoChoices.length > 0 || step?.image // 연결할 사진이 없으면 작업 사진 칸을 보이지 않는다
       const selectedPhoto = photoChoices.find(asset => asset.name === step?.image)
       const photoFinding = selectedPhoto?.vision
       const regions = (photoFinding?.regions || []).filter(region => Array.isArray(region) &&
@@ -249,10 +250,11 @@ if (LIVE) {
                 ${doc.sections.map(section => `<option value="${esc(section.locator)}" ${step.locator===section.locator?'selected':''}>${esc(section.locator)}</option>`).join('')}
               </select></label>
               <label>원문 근거<textarea name="quote" maxlength="16000" required>${esc(step.quote)}</textarea></label>
-              <label>작업 사진<select name="image">
+              <div class="pictures" id="pictures" role="group" aria-labelledby="picturesTitle"></div>
+              ${hasPhotos ? `<label>작업 사진<select name="image">
                 <option value="">사진 연결 안 함</option>
                 ${photoChoices.map(asset => `<option value="${esc(asset.name)}" ${step.image === asset.name ? 'selected' : ''}>${esc(asset.locator)} · ${esc(asset.name)}</option>`).join('')}
-              </select></label>
+              </select></label>` : ''}
               <label><input name="ordered" type="checkbox" ${step.ordered?'checked':''}> 작업 순서를 확인했어요</label>
               ${step.issues.length ? `<p class="notice orange">${step.issues.map((issue) => esc(issue) + (step.holds?.[issue] ? ` <b>(보류 중 · 사유: ${esc(step.holds[issue])})</b>` : '')).join('<br>')}</p>
                 <label><input name="resolved" type="checkbox" ${draft.solved.includes(step) ? 'checked' : ''}> 원문과 비교해 확인할 항목을 해결했어요</label>` : ''}
@@ -270,15 +272,15 @@ if (LIVE) {
             <p class="muted small" id="unsavedNote" ${unsaved ? '' : 'hidden'}>저장하지 않은 내용이 있어요.</p>
             ${step ? '' : messageLine()}
           </section>
-          <section class="card" id="origin"><details open><summary class="link">원문과 사진 보기</summary><h2>원문</h2>
+          <section class="card" id="origin"><details open><summary class="link">${hasPhotos ? '원문과 사진 보기' : '원문 보기'}</summary><h2>원문</h2>
             <div id="step-page">${sourcePage(doc, step?.locator)}</div>
             <pre id="step-source">${esc(doc.sections.find(section => section.locator === step?.locator)?.text)}</pre>
-            <h2>연결한 사진</h2>
+            ${hasPhotos ? '<h2>연결한 사진</h2>' : ''}
             ${selectedPhoto ? `<div class="vision-image"><img class="page-image" src="${Api.photo(doc.id, selectedPhoto.name)}" alt="매뉴얼에 연결한 사진">
               <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="표시 위치 후보">
                 ${regions.map(([x,y,w,h], i) => `<rect x="${x*1000}" y="${y*1000}" width="${w*1000}" height="${h*1000}" class="${step.roi && step.roi.every((value,j)=>value===regions[i][j])?'selected':''}"/><text x="${x*1000}" y="${Math.max(20,y*1000)}">${i+1}</text>`).join('')}
               </svg></div>
-              <p class="muted">${esc(selectedPhoto.locator)} · 작업 위치가 맞는지 확인해 주세요.</p>` : '<p>연결한 사진이 없어요.</p>'}
+              <p class="muted">${esc(selectedPhoto.locator)} · 작업 위치가 맞는지 확인해 주세요.</p>` : hasPhotos ? '<p>연결한 사진이 없어요.</p>' : ''}
             ${photoFinding?.status === 'review' ? `<div class="notice blue small"><strong>AI가 사진을 확인한 결과</strong>
               <p>${photoFinding.image_kind === 'uncertain' ? '유형 확인 필요' : photoFinding.has_photo ? (photoFinding.has_diagram ? '현장 사진 · 도면/CAD' : '현장 사진') : photoFinding.has_diagram ? '도면/CAD' : '기타 사진'}</p>
               <p>${esc(photoFinding.description)}</p>
@@ -309,7 +311,7 @@ if (LIVE) {
         for (const name of ['title', 'detail', 'locator', 'quote', ...STEP_FIELDS.map(([key]) => key)]) {
           if (canWrite(step) || !['title', 'caution'].includes(name)) step[name] = data.get(name)
         }
-        if (step.image !== data.get('image')) {
+        if (data.has('image') && step.image !== data.get('image')) {
           step.image = data.get('image') || ''
           step.roi = null
         }
@@ -434,7 +436,19 @@ if (LIVE) {
       }
       const fix = document.getElementById('fix-reading')
       if (fix) fix.onclick = () => { updateDraft(); draft.outline[selected].fix_reading = true; redraw(); document.querySelector('#step-editor [name=title]').focus({ preventScroll: true }) }
-      form.elements.image.onchange = () => { updateDraft(); redraw() }
+      if (form.elements.image) form.elements.image.onchange = () => { updateDraft(); redraw() }
+      const drawPictures = () => {
+        const step = draft.outline[selected]
+        document.getElementById('pictures').innerHTML = pictureList(doc, step, step.no_pictures || doc.outline.find((one) => one.id === step.id)?.pictures.length)
+        bindPictures(doc, step, (ids, focus) => {
+          updateDraft()
+          step.pictures = ids
+          mark()
+          drawPictures()
+          document.querySelector(focus)?.focus({ preventScroll: true })
+        })
+      }
+      drawPictures()
       document.querySelectorAll('[data-region]').forEach(button => {
         button.onclick = () => {
           updateDraft()
