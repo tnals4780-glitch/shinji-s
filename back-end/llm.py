@@ -3,8 +3,10 @@
 LLM 담당이 ai/ai/connect.py에 아래 함수를 만들면 서버를 다시 켤 때 저절로 연결된다. 둘은 따로 연결되고, make_steps가 먼저 있어야 한다.
     make_steps(pdf, sections, progress)                → {'steps': [...], 'note': ''}
     make_content(manual, steps, video_path, progress)  → {'scenes': [...], 'quiz': [...], 'seconds': 123.4}
+                 manual은 {'name', 'version', 'pdf', 'left_out'}. pdf는 원문 파일, left_out은 보류하거나 지워서 넣지 않는 단계들이다
 없거나 AI가 꺼져 있으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
 스캔 쪽은 ai/ai/llm/pdf_vision.py의 지시문과 connect.client()의 모델로 읽는다. 그 파일이 없으면 읽지 않고 어느 쪽인지 알린다.
+find_pictures(pdf, steps)도 있으면 정리한 단계에 원문 그림을 넣는다. 단계 순서대로, 단계마다 [(쪽, (x0, y0, x1, y1), 이름), ...]을 돌려준다.
 """
 import importlib
 import json
@@ -60,6 +62,7 @@ class Step(BaseModel):
     locator: str = Field(max_length=100)
     image: str = Field('', max_length=200)  # 작업 사진 이름. pictures와 다른 칸이다
     pictures: PictureIds = []  # 이 단계의 그림 번호들
+    no_pictures: bool = False  # 관리자가 그림을 일부러 모두 뺐다. pictures가 비었는데 이것도 아니면 아직 찾지 못한 단계다. 서버가 정한다(reviews.py)
     ordered: bool = False
     issues: list[str] = Field([], max_length=50)
     holds: dict[str, str] = {}
@@ -183,7 +186,7 @@ def cut(title, detail, quote, caution, locator, text, grid=''):
 
 def divided(outline, sections):
     """예전에 정리한 단계는 내용에 제목과 주의사항이 섞여 있다. 저장된 글은 두고, 읽을 때 나눈다."""
-    outline = [{'pictures': [], **step} for step in outline]  # 그림 번호 칸이 생기기 전에 저장한 단계
+    outline = [{'pictures': [], 'no_pictures': False, **step} for step in outline]  # 그림 칸이 생기기 전에 저장한 단계
     if not hasattr(rag, 'divided'):
         return outline
     places, result = {section['locator']: place_of(section) for section in sections}, []
@@ -245,6 +248,17 @@ def read_image(source, number, text):
 
 def outline_of(pdf, sections, progress):
     return shaped(Outline, call(module.make_steps, pdf, sections, progress))
+
+
+def pictures_of(pdf, steps):
+    """단계마다 찾은 그림 [(쪽, 자리, 이름), ...]. LLM 담당의 기능이 아직 없으면 None."""
+    find = getattr(module, 'find_pictures', None)
+    if not callable(find):
+        return None
+    found = call(find, pdf, [{**step, 'no': number} for number, step in enumerate(steps, 1)])
+    if not isinstance(found, (list, tuple)) or len(found) != len(steps) or not all(isinstance(some, (list, tuple)) for some in found):
+        raise broken(f'find_pictures는 단계 {len(steps)}개의 그림 목록을 단계 순서대로 돌려줘야 해요.')
+    return found
 
 
 def content_of(manual, steps, video, progress, sample=False):

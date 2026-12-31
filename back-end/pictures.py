@@ -35,7 +35,7 @@ def place(manual, page, box):
         sizes = page_sizes(row['source_path'])
     except FileNotFoundError:
         raise PictureError('매뉴얼의 원문 PDF 파일이 없어요.') from None
-    if not isinstance(page, int) or not 1 <= page <= len(sizes):
+    if type(page) is not int or not 1 <= page <= len(sizes):
         raise PictureError(f'원문에 {page}쪽이 없어요. 이 매뉴얼은 {len(sizes)}쪽까지예요.')
     try:
         x0, y0, x1, y1 = map(rounded, box)
@@ -66,6 +66,28 @@ def add(manual, page, box, label=''):
             or db.execute('''SELECT picture_id FROM wisync.manual_pictures
                              WHERE manual_id=%s AND page_no=%s AND x0=%s AND y0=%s AND x1=%s AND y1=%s AND label=%s''', values).fetchone()
     return row['picture_id']
+
+
+def of_manual(manual):
+    """이 매뉴얼에 적은 그림 모두. 지금 단계에 넣지 않은 것도 있다."""
+    return store.many('''SELECT picture_id AS id, page_no AS page, ARRAY[x0, y0, x1, y1]::float8[] AS box, label
+                         FROM wisync.manual_pictures WHERE manual_id=%s ORDER BY page_no, y0, x0, picture_id''', (manual,))
+
+
+@lru_cache(64)
+def cropped(path, page, box):
+    return pdf.crop_image((store.FILES / path).read_bytes(), page, box)
+
+
+def ids(manual):
+    return {row['picture_id'] for row in store.many('SELECT picture_id FROM wisync.manual_pictures WHERE manual_id=%s', (manual,))}
+
+
+def image(manual, number):
+    """그림의 자리를 원문에서 잘라 낸 JPEG. 이 매뉴얼의 그림이 아니면 None."""
+    row = store.one('''SELECT m.source_path, p.page_no, ARRAY[p.x0, p.y0, p.x1, p.y1]::float8[] AS box FROM wisync.manual_pictures p
+                       JOIN wisync.manuals m USING (manual_id) WHERE p.manual_id=%s AND p.picture_id=%s''', (manual, number))
+    return row and cropped(row['source_path'], row['page_no'], tuple(row['box']))
 
 
 def wrong_step(manual, steps):

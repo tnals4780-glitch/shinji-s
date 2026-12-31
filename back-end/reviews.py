@@ -28,6 +28,8 @@ LOCKED = {'title': '제목은', 'caution': '주의사항은'}
 AGAIN = '있던 단계의 제목으로 같은 원문을 다시 넣음'
 PICTURES = '그림 번호'
 GONE_PICTURES = '지운 단계의 그림 번호'  # 기록에서 '단계 지우기' 다음 줄들 가운데 하나
+ALL_OUT = '그림을 모두 뺌'  # GONE_PICTURES의 전 값. 그림을 일부러 모두 뺀 단계를 지웠다
+LEFT_PICTURES = '되살리지 못한 그림 번호'  # 지운 단계들의 그림만으로 한 단계에 넣을 수를 넘었다
 UNCHECKED = '지운 단계의 확인할 항목'  # 기록에서 '단계 지우기' 바로 다음 줄들. 사유는 보류한 까닭이다
 
 
@@ -133,31 +135,35 @@ def step_lines(step, history, sections):
     return source_lines(places[TEXTS['quote']], places[TEXTS['locator']], sections)
 
 
-def gone_checks(gone, history, sections):
-    """지운 단계마다 지울 때 남아 있던 확인할 항목, 보류, 그림 번호. 같은 단계를 여러 번 지웠으면 마지막 것만 본다. now는 이번에 지우는 것이다."""
+def gone_checks(gone, history, sections, known):
+    """지운 단계마다 지울 때 남아 있던 확인할 항목, 보류, 그림 번호. 같은 단계를 여러 번 지웠으면 마지막 것만 본다. now는 이번에 지우는 것이다.
+
+    known은 이 매뉴얼의 그림 번호들. 기록의 값이 숫자가 아니거나 여기에 없으면 건너뛴다. 기록 한 줄이 잘못됐다고 저장이 막히면 안 된다.
+    """
     steps, last = {}, None
     for row in history:
         if row['item'] == '단계 지우기':
-            last = {**read_fields(row['old_value']), 'issues': [], 'holds': {}, 'pictures': [], 'now': False}
+            last = {**read_fields(row['old_value']), 'issues': [], 'holds': {}, 'pictures': [], 'no_pictures': False, 'now': False}
             steps[last['locator'], flat(last['quote']), *words(last)] = last
         elif row['item'] == UNCHECKED and last:
             last['issues'].append(row['old_value'])
             if row['reason']:
                 last['holds'][row['old_value']] = row['reason']
         elif row['item'] == GONE_PICTURES and last:
-            last['pictures'] = [int(number) for number in row['old_value'].split(', ')]
+            last['no_pictures'] = row['old_value'] == ALL_OUT
+            last['pictures'] = [number for number in map(int, re.findall(r'(?<![\w.-])[0-9]{1,19}(?![\w.-])', row['old_value'])) if number in known]
     for step in gone:
         steps[step['locator'], flat(step['quote']), *words(step)] = {**step, 'now': True}
     return [{**step, 'lines': step_lines(step, history, sections)} for step in steps.values()]
 
 
 def returned_checks(before, step, checks, history, sections):
-    """단계를 지웠다가 같은 원문으로 다시 넣으면 남아 있던 확인할 항목, 보류, 그림 번호도 돌아온다. (항목, 보류, 그림 번호)를 돌려준다.
+    """단계를 지웠다가 같은 원문으로 다시 넣으면 남아 있던 확인할 항목, 보류, 그림 번호도 돌아온다. (항목, 보류, 그림 번호, 그림을 일부러 모두 뺐는지)를 돌려준다.
 
     먼저 같은 원문으로 단계를 더하고 원래 단계를 지우거나, 더한 단계의 근거를 지운 단계의 원문으로 옮겨도 같다.
     """
     if not checks or before and not any(row['action'] == '단계 추가' and row['title'] == before['title'] for row in history):
-        return [], {}, []
+        return [], {}, [], False
     lines = source_lines([step['quote']], [step['locator']], sections)
     was = source_lines([before['quote']], [before['locator']], sections) if before else set()
     found = [one for one in checks if lines & one['lines'] and (one['now'] or not was & one['lines'])]
@@ -167,7 +173,7 @@ def returned_checks(before, step, checks, history, sections):
         issues += [issue for issue in one['issues'] if issue not in issues]
         holds |= one['holds']
         numbers += one['pictures']
-    return issues, holds, numbers
+    return issues, holds, numbers, any(one['no_pictures'] for one in exact or found)
 
 
 def gone_steps(gone, history, sections):
@@ -224,12 +230,12 @@ def check_locked(number, before, step, sections, fixing):
     return True
 
 
-def check_steps(old, new, sections, every, removed, history=()):
+def check_steps(old, new, sections, every, removed, history=(), known=()):
     """새 단계 목록을 확인하고 (정리한 목록, 원문과 다른 값, 기록할 일)을 돌려준다.
 
     원문과 다른 값은 고치거나 항목을 확인한 단계에서만 알리고, 승인할 때(every)는 보류해서 뺄 단계만 빼고 모두 알린다.
     확인할 때 함께 알려야, 확정한 단계가 승인할 때 다시 나오지 않는다.
-    history는 이 매뉴얼의 확인 기록이다. 지운 단계의 제목과 주의사항을 여기서 안다.
+    history는 이 매뉴얼의 확인 기록이다. 지운 단계의 제목과 주의사항을 여기서 안다. known은 이 매뉴얼의 그림 번호들이다.
     """
     texts, source = {section['locator']: flat(section['text']) for section in sections}, source_of(sections)
     result, mismatches, log = [], [], []
@@ -242,8 +248,8 @@ def check_steps(old, new, sections, every, removed, history=()):
         # 기록의 동작은 데이터베이스가 받는 낱말만 쓸 수 있어 '수정'으로 적는다. 지운 글은 여기에만 남으므로 모두 적는다
         log.append(('수정', number, gone['title'], '단계 지우기', fields_text(gone), '', reason, gone['locator']))
         log += [('수정', number, gone['title'], UNCHECKED, issue, '', gone['holds'].get(issue, ''), gone['locator']) for issue in gone['issues']]
-        if gone['pictures']:
-            log.append(('수정', number, gone['title'], GONE_PICTURES, picture_names(gone), '', '', gone['locator']))
+        if gone['pictures'] or gone['no_pictures']:
+            log.append(('수정', number, gone['title'], GONE_PICTURES, picture_names(gone) or ALL_OUT, '', '', gone['locator']))
     if any(step['id'] in removed for step in new):  # 지운 단계를 새 단계로 다시 넣으면 확인할 항목이 빠진다
         raise HTTPException(400, '지운 단계가 저장할 내용에 그대로 있어요. 화면을 새로 고친 뒤 다시 해 주세요.')
     if not new:
@@ -258,7 +264,7 @@ def check_steps(old, new, sections, every, removed, history=()):
             raise HTTPException(400, f'지운 {number}단계에 확인할 항목이 남아 있어서 같은 원문으로 새 단계를 넣을 수 없어요. '
                                      '"지운 단계 되돌리기"를 눌러 그 단계를 고치고, 새로 넣은 단계는 지워 주세요.')
     cut = [old[number - 1] for number in sorted(removed)]
-    gone, checks = gone_steps(cut, history, sections), gone_checks(cut, history, sections)
+    gone, checks = gone_steps(cut, history, sections), gone_checks(cut, history, sections, known)
     written = gone + [{**step, 'lines': source_lines([step['quote']], [step['locator']], sections)} for step in old if not read_from_image(step, sections)] \
         if None in pairs else []
     shuffled = moved(pairs)
@@ -278,9 +284,16 @@ def check_steps(old, new, sections, every, removed, history=()):
         fixed = bool(before) and check_locked(number, before, step, sections, fixing[number - 1])
         check_returned(number, before, step, gone, history, sections)
         base = before or Step(title='', detail='', quote='', locator='').model_dump()
-        issues, holds, numbers = returned_checks(before, step, checks, history, sections)
+        issues, holds, numbers, all_out = returned_checks(before, step, checks, history, sections)
         sent = base['pictures'] if step['pictures'] is None else step['pictures']
-        step['pictures'] = list(dict.fromkeys(sent + numbers))[:MAX_PICTURES]
+        numbers = list(dict.fromkeys(numbers))
+        numbers, left = numbers[:MAX_PICTURES], numbers[MAX_PICTURES:]
+        step['pictures'] = list(dict.fromkeys(sent + numbers))
+        if len(step['pictures']) > MAX_PICTURES:  # 화면에서 보낸 것만 줄이면 되게, 돌아오는 것은 넘칠 만큼 두지 않는다
+            raise HTTPException(400, f"{number}단계에 지운 단계의 그림 {len(numbers)}개가 돌아와서 그림이 모두 {len(step['pictures'])}개예요. "
+                                     f"한 단계에는 {MAX_PICTURES}개까지 넣을 수 있어요. 이 단계의 원문 그림에서 {len(step['pictures']) - MAX_PICTURES}개를 빼고 다시 저장해 주세요.")
+        # 있던 그림을 모두 빼면 일부러 뺀 것으로 적어 둔다. 아직 그림을 찾지 못한 단계와 가른다. 화면이 보낸 값은 쓰지 않는다
+        step['no_pictures'] = not step['pictures'] and bool(base['pictures'] or base['no_pictures'] or all_out)
         if issues:  # 이번 저장에서는 풀 수 없다. 돌아온 항목을 화면에서 보고 확인해야 한다
             base = {**base, 'issues': list(dict.fromkeys(base['issues'] + issues)), 'holds': base['holds'] | holds}
             step.update(issues=list(dict.fromkeys(step['issues'] + issues)), holds=step['holds'] | holds)
@@ -314,6 +327,8 @@ def check_steps(old, new, sections, every, removed, history=()):
             note('수정', '단계 순서', f'{was_number}단계', f'{number}단계')
         for key in edits:
             note('수정', TEXTS[key], base[key], step[key], '이미지 판독 오류 정정' if key in LOCKED else '')
+        if left:
+            note('수정', LEFT_PICTURES, ', '.join(map(str, left)))
         if base['pictures'] != step['pictures']:
             note('수정', PICTURES, picture_names(base), picture_names(step))
         for issue in base['issues']:
@@ -352,7 +367,7 @@ def review(key: Key, form: Review, admin=Depends(admin_user)):
                             WHERE manual_id=%s AND (action='단계 추가' OR item IN ('단계 지우기', %s, %s, '원문 근거', '원문 위치')) ORDER BY review_log_id""", (key, UNCHECKED, GONE_PICTURES))
     outline, mismatches, log = check_steps(old, store.clean([step.model_dump() for step in form.steps]),
                                            row['sections'], form.approve,
-                                           {one.id: store.clean(one.reason).strip() for one in form.removed}, history)
+                                           {one.id: store.clean(one.reason).strip() for one in form.removed}, history, pictures.ids(key))
     if number := pictures.wrong_step(key, outline):  # 저장할 때와 승인할 때 모두 본다. 데이터베이스는 막지 못한다
         raise HTTPException(400, f'{number}단계의 그림이 이 매뉴얼에 없어요. 그림을 다시 골라 주세요.')
     if mismatches:
