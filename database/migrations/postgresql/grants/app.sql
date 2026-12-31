@@ -34,6 +34,19 @@ GRANT USAGE ON SEQUENCE wisync.user_accounts_id_seq, wisync.account_admin_logs_a
     wisync.quiz_choices_choice_id_seq, wisync.content_results_content_result_id_seq
     TO wisync_app_runtime;
 
+-- 적용 기록(schema_migrations): 서버가 켤 때 적용한 번호의 이름만 읽어, 코드가 모르는 번호나 빠진 번호가 있으면
+-- 켜지 않는다(back-end/store.py, check_db.applied). 이름(name) 칼럼의 SELECT만 준다. sha256·applied_at은 읽지 못하고
+-- INSERT·UPDATE·DELETE·TRUNCATE도 없다. 표 전체 REVOKE ALL은 칼럼 권한까지 회수하므로, 손으로 더 준 권한이 있어도
+-- 다시 실행하면 이 한 칸만 남는다. 표는 postgres.migrate(CLI migrate, store.prepare)가 처음 적용할 때 만든다.
+-- 손으로 SQL만 실행해 표가 없는 DB에서는 건너뛴다. 명단 운영자·교환 역할에는 주지 않는다.
+DO $$
+BEGIN
+    IF to_regclass('wisync.schema_migrations') IS NOT NULL THEN
+        REVOKE ALL ON wisync.schema_migrations FROM wisync_app_runtime;
+        GRANT SELECT (name) ON wisync.schema_migrations TO wisync_app_runtime;
+    END IF;
+END $$;
+
 -- 004 다음 번호가 만든 표의 권한. 마이그레이션 안에서도 주지만, 앱 역할을 마이그레이션 뒤에 만들었을 때
 -- 이 파일을 다시 실행하면 같은 권한이 생긴다. 아직 적용하지 않은 번호의 표나 지운 표는 건너뛴다.
 -- 010부터는 새 표의 권한을 마이그레이션 안에 넣지 않고 이 파일에만 둔다.
