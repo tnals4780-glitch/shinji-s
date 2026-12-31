@@ -4,6 +4,7 @@ LLM 담당이 ai/ai/connect.py에 아래 함수를 만들면 서버를 다시 �
     make_steps(pdf, sections, progress)                → {'steps': [...], 'note': ''}
     make_content(manual, steps, video_path, progress)  → {'scenes': [...], 'quiz': [...], 'seconds': 123.4}
                  manual은 {'name', 'version', 'pdf', 'left_out'}. pdf는 원문 파일, left_out은 보류하거나 지워서 넣지 않는 단계들이다
+                 steps의 picture_places는 그 단계에 넣을 그림 [(쪽, (x0, y0, x1, y1), 이름), ...]이다. []이면 일부러 모두 뺀 것이고, 없으면 make_content가 찾는다
 없거나 AI가 꺼져 있으면 올린 PDF는 'AI 연결 대기'로 남고, 자료 폴더의 sample 안에 있는 예시 자료로 나머지 화면을 확인한다.
 스캔 쪽은 ai/ai/llm/pdf_vision.py의 지시문과 connect.client()의 모델로 읽는다. 그 파일이 없으면 읽지 않고 어느 쪽인지 알린다.
 find_pictures(pdf, steps)도 있으면 정리한 단계에 원문 그림을 넣는다. 단계 순서대로, 단계마다 [(쪽, (x0, y0, x1, y1), 이름), ...]을 돌려준다.

@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_URL = 'WISYNC_MIGRATION_DATABASE_URL'
 APP_ROLE = 'wisync_app_runtime'
+DIRECTORY_ROLE = 'wisync_directory_operator'  # 직원 관리 때만 골라 쓴다(store.py의 directory)
 ACTIONS = ('단계 추가', '수정', '확인', '보류', '원문과 다른 값 확정', '승인')  # 007의 review_logs가 받는 낱말
 MAX_SECONDS = Decimal('999999.99')  # numeric(8, 2)
 
@@ -68,6 +69,23 @@ def columns(db):
         WHERE n.nspname IN ('wisync', 'wisync_server') AND a.attnum > 0 AND NOT a.attisdropped''')}
 
 
+def files():
+    """이 코드가 아는 번호(마이그레이션 파일 이름)."""
+    return {path.name for path in (ROOT / 'database' / 'migrations' / 'postgresql').glob('*.sql')}
+
+
+def applied(db):
+    """데이터베이스에 적용한 번호. 적용 기록이 없거나 접속한 계정이 읽을 수 없으면 None."""
+    row = db.execute('''SELECT has_schema_privilege(n.oid, 'USAGE') AND has_column_privilege(c.oid, 'name', 'SELECT') AS readable
+                        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE (n.nspname, c.relname) = ('wisync', 'schema_migrations')''').fetchone()
+    return {row['name'] for row in db.execute('SELECT name FROM wisync.schema_migrations')} if row and row['readable'] else None
+
+
+def not_applied(done):
+    return [f'{name}을 적용하지 않았어요.' for name in sorted(files() - done)]
+
+
 def not_ready(db, role=None):
     """서버를 켜기에 모자란 것: [안내]. role을 주지 않으면 접속한 계정의 권한을 본다."""
     found = columns(db)
@@ -89,6 +107,15 @@ def not_ready(db, role=None):
                          {'role': role, 'needs': list(needs), 'changes': changes, 'schema': schema, 'table': table}).fetchone()
         if not row['inside'] or row['lacks']:
             result.append(f"{schema}.{table} 표를 쓸 권한이 없어요. ({', '.join(row['lacks']) or 'USAGE'})")
+    # 이 권한은 로그인 계정에 바로 준다. role(권한 묶음)을 볼 때는 그 묶음으로 접속하는 계정 가운데 하나라도 있는지 본다
+    row = db.execute('''SELECT EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_roles login, pg_catalog.pg_roles directory
+                            WHERE directory.rolname = %(directory)s AND pg_has_role(login.oid, directory.oid, 'SET')
+                              AND CASE WHEN %(role)s::text IS NULL THEN login.rolname = current_user
+                                       ELSE login.rolcanlogin AND NOT login.rolsuper AND pg_has_role(login.oid, %(role)s::text, 'MEMBER') END) AS able''',
+                     {'directory': DIRECTORY_ROLE, 'role': role}).fetchone()
+    if not row['able']:
+        result.append(f'앱 서버 계정에 직원 관리 권한({DIRECTORY_ROLE})이 없어요. (front-end/README.md의 "회사의 PostgreSQL 쓰기"에 있는 GRANT 한 줄)')
     return result
 
 
@@ -161,7 +188,7 @@ def old_values(db):
 
 def main():
     sys.path.append(str(ROOT))
-    from database.db.directory.postgres import MIGRATIONS, DirectoryError, connect
+    from database.db.directory.postgres import DirectoryError, connect
     import psycopg
     if sys.argv[1:] not in (['before'], ['after']):
         sys.exit('사용법: python back-end/check_db.py before 또는 after')
@@ -172,9 +199,9 @@ def main():
                 problems, good = old_values(db), '예전 값이 모두 새 규칙에 맞아요. 반영해도 돼요.'
             else:
                 problems, good = [], '표, 칼럼, 권한이 모두 있어요. 서버를 켜도 돼요.'
-                applied = {row['name'] for row in db.execute('SELECT name FROM wisync.schema_migrations')} \
-                    if ('wisync', 'schema_migrations', 'name') in columns(db) else set()
-                problems += [f'{path.name}을 적용하지 않았어요.' for path in sorted(MIGRATIONS.glob('*.sql')) if path.name not in applied]
+                done = applied(db) or set()
+                problems += [f'{name}을 이 코드가 몰라요. 최신 코드를 받아 주세요.' for name in sorted(done - files())]
+                problems += not_applied(done)
                 problems += not_ready(db, APP_ROLE)
     except (DirectoryError, psycopg.Error) as err:
         sys.exit(f'점검하지 못했어요. 접속 주소와 권한을 확인해 주세요.\n{err}')
