@@ -90,6 +90,16 @@ def image(manual, number):
     return row and cropped(row['source_path'], row['page_no'], tuple(row['box']))
 
 
+def with_places(manual, steps):
+    """단계마다 영상에 넣을 그림을 picture_places에 [(쪽, (x0, y0, x1, y1), 이름), ...]으로 적는다.
+
+    관리자가 일부러 모두 뺀 단계는 []이다. 아직 그림을 찾지 못한 단계에는 이 칸이 없고, 영상을 만드는 기능이 찾는다. 예전에 승인한 단계에는 두 칸이 없다.
+    """
+    known = {row['id']: (row['page'], tuple(row['box']), row['label']) for row in of_manual(manual)}
+    return [{**step, 'picture_places': [known[number] for number in step.get('pictures', [])]}
+            if step.get('pictures') or step.get('no_pictures') else step for step in steps]
+
+
 def wrong_step(manual, steps):
     """이 매뉴얼의 것이 아닌 그림 번호가 있는 첫 단계의 차례. 모두 맞으면 None."""
     wanted = list({number for step in steps for number in step['pictures']})

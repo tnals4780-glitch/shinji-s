@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 import llm
+import pictures
 import questions
 import store
 from auth import Key, admin_user, current_user
@@ -98,7 +99,7 @@ def build(course):
                        JOIN wisync.manuals m ON m.manual_id = g.manual_id
                        JOIN wisync_server.manual_work w ON w.manual_id = m.manual_id WHERE g.generation_id=%s''', (course,))
     steps, held = approved_steps(course)
-    steps = for_lesson(steps)
+    steps = pictures.with_places(row['manual_id'], for_lesson(steps))
     path = store.new_path('videos', '.mp4')
     making = (store.FILES / path).with_name(f'making-{course}.mp4')
     try:

@@ -116,6 +116,26 @@ class MakeContentTest(Case):
                         shown[scene['id']] |= {number for number in range(1, 5) if sum(counts[17 + 40 * number:24 + 40 * number]) > 20000}
         self.assertEqual(shown, {1: {1}, 3: {4}})
 
+    def test_chosen_pictures_are_given(self):
+        """고른 그림은 쪽, 자리, 이름으로 넘긴다. 일부러 모두 뺀 단계는 [], 아직 찾지 못한 단계에는 칸이 없다."""
+        doc = self.upload([lines(60, *LINES)])
+        add = sys.modules['pictures'].add
+        one, two = add(self.key, 1, (40, 60.5, 200, 160.25), '그림 2 볼트 위치'), add(self.key, 1, (40, 200, 200, 300))
+        steps = doc['outline']
+        steps[0]['pictures'], steps[1]['pictures'] = [two, one], [one]
+        doc = self.saved(doc, steps)
+        doc['outline'][1]['pictures'] = []
+        self.fixed(doc, doc['outline'], approve=True)
+        with mock.patch.object(scan.llm.module, 'make_content', wraps=scan.llm.module.make_content) as given:
+            self.assertEqual(self.make()['status'], 'review')
+        self.assertEqual([step.get('picture_places', '없음') for step in given.call_args.args[1]],
+                         [[(1, (40, 200, 200, 300), ''), (1, (40, 60.5, 200, 160.25), '그림 2 볼트 위치')], [], '없음', '없음'])
+
+    def test_steps_approved_before_pictures(self):
+        self.approved(*LINES)
+        old = [{name: value for name, value in step.items() if name not in ('pictures', 'no_pictures')} for step in self.stored()]
+        self.assertEqual(sys.modules['pictures'].with_places(self.key, old), old)
+
     def test_why_it_could_not_be_made_is_shown(self):
         self.approved('1. 바닥을 쓴다.')
         before = list(scan.store.FILES.rglob('*.mp4'))
