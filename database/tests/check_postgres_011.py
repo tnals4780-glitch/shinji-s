@@ -82,15 +82,32 @@ def migrate_fails(db, error, sql_dir=None):
     return t010.migrate_fails(db, error, sql_dir)
 
 
-def migrate_to_011(db):
-    """서버가 켤 때 쓰는 postgres.migrate로 있는 번호를 모두 적용한 뒤, 011 다음 번호는 높은 번호부터 되돌려 011까지만 남긴다.
-    (2026-12-28 012 추가 때 더함. 이 시험은 011 상태를 본다. 012는 check_postgres_012)"""
+def migrate_to(db, last):
+    """서버가 켤 때 쓰는 postgres.migrate로 있는 번호를 모두 적용한 뒤, last 다음 번호는 높은 번호부터 되돌려 last까지만 남긴다.
+    (2026-12-28 012 추가 때 011용으로 더하고, 2026-12-31 013 추가 때 012 시험도 쓰도록 번호를 받게 함)"""
     migrate(db)
     later = [row['name'] for row in db.execute(
-        'SELECT name FROM wisync.schema_migrations WHERE name > %s ORDER BY name DESC', (NAME_011,))]
+        'SELECT name FROM wisync.schema_migrations WHERE name > %s ORDER BY name DESC', (last,))]
     for name in later:
         db.execute(ROLLBACK.with_name(f'postgresql_{name[:3]}_down.sql').read_text(encoding='utf-8'))
     return later
+
+
+def migrate_to_011(db):
+    """011까지만 남긴다. 이 시험은 011 상태를 본다. 012는 check_postgres_012, 013은 check_postgres_013"""
+    return migrate_to(db, NAME_011)
+
+
+# 011 다음 번호가 새로 만든 표(백엔드 사본은 마지막 번호까지 적용하므로 구조 비교에서 뺀다). 012는 표를 만들지 않음
+LATER_TABLES = ('manual_pictures',)  # 013
+
+
+def without_later(found):
+    """catalog() 결과에서 LATER_TABLES의 칼럼·제약·인덱스를 뺀 것(트리거·함수는 없음)."""
+    columns, constraints, indexes, others = found
+    return [[row for row in columns if row['table_name'] not in LATER_TABLES],
+            [row for row in constraints if row['tbl'] not in {f'wisync.{name}' for name in LATER_TABLES}],
+            [row for row in indexes if not row['indexname'].startswith(LATER_TABLES)], others]
 
 
 def scene_rows(db):
@@ -257,7 +274,8 @@ def test(db, base, admin, app_url, owner_url):
     db.execute(ROLLBACK_011.read_text(encoding='utf-8'))
     check('백엔드를 켜기 전 010 상태(열 줄)', db.execute(COUNT).fetchone()['n'] == 10)
     if backend(owner_url, app_url):
-        check('백엔드가 켤 때 011(과 그 뒤 번호) 적용 → 011 구조(012는 함수 본문만 바꿔 구조 같음)', catalog(db) == after_011)
+        check('백엔드가 켤 때 011(과 그 뒤 번호) 적용 → 013의 새 표를 빼면 011 구조(012는 함수 본문만 바꿔 구조 같음)',
+              without_later(catalog(db)) == after_011 and catalog(db) != after_011)
 
 
 def backend(owner_url, app_url):
