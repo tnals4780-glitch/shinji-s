@@ -6,8 +6,9 @@
     python -B -m database.tests.check_postgres_app_manuals
 
 시험 클러스터의 관리자 접속만 넣으세요. 임시 DB 하나와 역할 세 개(wisync_app_runtime, wisync_app,
-wisync_directory_operator), 백엔드 사본 시험 때 둘째 로그인 wisync_app_b를 만들고 끝나면 지웁니다.
-네 역할 가운데 하나라도 이미 있는 클러스터에서는 시작 전에 멈춥니다.
+wisync_directory_operator), 백엔드 사본 시험 때 앱 역할에 드는 역할 셋(둘째 로그인 wisync_app_b,
+NOLOGIN 역할 wisync_app_nologin, 슈퍼유저 로그인 wisync_app_super)을 만들고 끝나면 지웁니다.
+이 여섯 역할 가운데 하나라도 이미 있는 클러스터에서는 시작 전에 멈춥니다.
 시험 클러스터는 127.0.0.1 trust(비밀번호 없이 접속)여야 합니다(앱 계정 wisync_app으로 직접 접속).
 
 먼저 예전 권한(DELETE ON wisync.manuals)을 다시 줘서 "앱이 매뉴얼을 지우면 검토 기록·학습 결과·시청 기록이
@@ -18,7 +19,9 @@ wisync_directory_operator), 백엔드 사본 시험 때 둘째 로그인 wisync_
 
 백엔드 사본 시험(선택): WISYNC_TEST_BACKEND_PYTHON이 있으면 check_postgres_011과 같은 방법으로
 store.prepare 두 번과 check_db.py after를 보고, 회사 운영 방식(소유자 주소 없이 앱 계정으로만 켬)으로
-적용 기록 읽기 권한, 모르는 번호, 빠진 번호, 직원 관리 SET 권한 점검을 봅니다. 값이 없으면 '미검증'으로 건너뜁니다.
+적용 기록 읽기 권한, 모르는 번호, 빠진 번호, 직원 관리 SET 권한 점검을 봅니다. 직원 관리 권한은 앱 역할에 든
+로그인(슈퍼유저 제외)을 모두 보아, 하나라도 없으면 그 이름을 알리고 멈추는지 봅니다(develop 3d318ab부터, 매뉴얼 9.6절).
+값이 없으면 '미검증'으로 건너뜁니다.
 운영·개발 DB 주소를 넣지 마세요.
 """
 import os
@@ -45,7 +48,9 @@ APP = 'wisync_app_runtime'   # 권한을 받는 역할(NOLOGIN)
 LOGIN = 'wisync_app'         # 앱 서버가 접속하는 계정(LOGIN, APP의 구성원)
 OPERATOR = 'wisync_directory_operator'
 OTHER_LOGIN = 'wisync_app_b'  # 직원 관리 역할 없이 앱 역할만 받은 둘째 로그인(9단계)
-ROLES = (LOGIN, OTHER_LOGIN, APP, OPERATOR)
+NOLOGIN_MEMBER = 'wisync_app_nologin'  # 앱 역할에 든 NOLOGIN 역할(9단계, 점검 대상 아님)
+SUPER_LOGIN = 'wisync_app_super'  # 앱 역할에 든 슈퍼유저 로그인(9단계, 점검 대상 아님)
+ROLES = (LOGIN, OTHER_LOGIN, NOLOGIN_MEMBER, SUPER_LOGIN, APP, OPERATOR)
 GRANTS = MIGRATIONS / 'grants'
 ROOT = Path(__file__).resolve().parents[2]
 NAMES = 'SELECT name FROM wisync.schema_migrations ORDER BY name'
@@ -236,6 +241,11 @@ def test(db, app, owner_url, app_url):
 ONLY_NAME = {('schema_migrations.name', 'SELECT')}
 
 
+def lacks(login):
+    """백엔드(check_db.not_ready)가 직원 관리 권한 없는 앱 로그인마다 내는 문구. 서버를 켤 때와 check_db.py after가 같다."""
+    return f'앱 서버 계정 {login}에 직원 관리 권한({OPERATOR})이 없어요.'
+
+
 def migration_privileges(db):
     return {one for one in privileges(db) if one[0].split('.')[0] == 'schema_migrations'}
 
@@ -283,17 +293,39 @@ def company(db, owner_url, app_url):
         db.execute('INSERT INTO wisync.schema_migrations(name, sha256, applied_at) VALUES (%(name)s, %(sha256)s, %(applied_at)s)', last)
         db.execute(f'REVOKE {OPERATOR} FROM {LOGIN}')
         code, said = run('직원 관리 역할을 뺀 앱 계정')
-        check('직원 관리 SET 권한 없음: 켜지 않고 알림', code != 0 and '켜짐' not in said and f'직원 관리 권한({OPERATOR})이 없어요' in said)
+        check('직원 관리 SET 권한 없음: 켜지 않고 그 계정 이름을 알림', code != 0 and '켜짐' not in said and lacks(LOGIN) in said)
         code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
-        check('check_db.py after도 알림(그 권한이 있는 앱 로그인이 하나도 없음)', code == 1 and '직원 관리 권한' in said)
+        check('check_db.py after도 같은 문구로 알림(앱 로그인 하나, 권한 없음)', code == 1 and '문제가 1개 있어요.' in said and lacks(LOGIN) in said)
         db.execute(f'GRANT {OPERATOR} TO {LOGIN} WITH INHERIT FALSE, SET TRUE')
         db.execute(f'CREATE ROLE {OTHER_LOGIN} LOGIN IN ROLE {APP}')
         other_url = psycopg.conninfo.make_conninfo(app_url, user=OTHER_LOGIN)
         code, said = run('둘째 로그인(앱 역할만, 직원 관리 없음)', url=other_url)
-        check('둘째 로그인으로 켜면 멈춤(그 로그인에 SET 권한 없음)', code != 0 and '직원 관리 권한' in said)
+        check('둘째 로그인으로 켜면 멈추고 그 계정 이름을 알림', code != 0 and '켜짐' not in said and lacks(OTHER_LOGIN) in said)
         code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
-        check('check_db.py after는 통과(SET 권한이 있는 앱 로그인 wisync_app이 있음)',
-              code == 0 and '표, 칼럼, 권한이 모두 있어요.' in said)
+        check('check_db.py after도 멈추고 권한 없는 로그인 wisync_app_b만 알림(wisync_app은 권한 있음, 9.6절)',
+              code == 1 and '문제가 1개 있어요.' in said and lacks(OTHER_LOGIN) in said and lacks(LOGIN) not in said)
+        db.execute(f'GRANT {OPERATOR} TO {OTHER_LOGIN} WITH INHERIT TRUE, SET FALSE')
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('직원 관리 역할을 INHERIT로만(SET 없이) 받은 로그인도 권한 없음으로 알림',
+              code == 1 and '문제가 1개 있어요.' in said and lacks(OTHER_LOGIN) in said)
+        db.execute(f'GRANT {OPERATOR} TO {OTHER_LOGIN} WITH SET TRUE')
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('앱 로그인 둘 모두 SET 권한이 있으면 통과', code == 0 and '표, 칼럼, 권한이 모두 있어요.' in said)
+        code, said = run('둘째 로그인으로 켜기(SET 권한 받은 뒤)', url=other_url)
+        check('둘째 로그인으로도 켜짐', code == 0 and '켜짐' in said)
+        db.execute(f'DROP ROLE {OTHER_LOGIN}')
+        db.execute(f'CREATE ROLE {NOLOGIN_MEMBER} NOLOGIN IN ROLE {APP}')
+        db.execute(f'CREATE ROLE {SUPER_LOGIN} LOGIN SUPERUSER IN ROLE {APP}')
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('앱 역할에 든 NOLOGIN 역할과 슈퍼유저 로그인은 직원 관리 권한이 없어도 보지 않음(통과)',
+              code == 0 and '표, 칼럼, 권한이 모두 있어요.' in said and NOLOGIN_MEMBER not in said and SUPER_LOGIN not in said)
+        db.execute(f'DROP ROLE {NOLOGIN_MEMBER}')
+        db.execute(f'DROP ROLE {SUPER_LOGIN}')
+        db.execute(f'REVOKE {APP} FROM {LOGIN}')
+        code, said = run('check_db.py after', args=('check_db.py', 'after'), owner=True)
+        check('앱 역할에 든 로그인이 하나도 없으면 멈추고 알림',
+              code == 1 and f'{APP}로 접속하는 앱 서버 계정이 없어요. (database/docs/manual 2.2절)' in said)
+        db.execute(f'GRANT {APP} TO {LOGIN}')
         code, said = run('되돌린 뒤 다시 켜기')
         check('모두 되돌린 뒤 wisync_app으로 켜짐, 경고 없음', code == 0 and '켜짐' in said and '확인하지 못했어요' not in said)
 
