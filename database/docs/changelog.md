@@ -1,5 +1,27 @@
 # 변경 기록 (database/)
 
+## 2026-12-31 — 11차 검토 반영: 매뉴얼에 자동 백업(E2), 코드 줄 번호(E5), 다른 PC 복원 버전(E6)
+
+상태: **DB 브랜치 커밋·푸시 승인**(owner 2026-12-31 항목). 시작 때 로컬 DB `9c50d67` → `git merge --ff-only origin/DB`로 `4bdef60`(PR #125, develop `c1aa9a0`과 같은 내용). 근거는 11차 검토 보고와 `4bdef60`의 `back-end/backup.py`, `local_db.py`, `main.py`, `start.py`, `status.py`, `store.py`, `front-end/pages/prototype/screens/admin.js`(2026-12-30 `370b595` 자동 백업). 문서만 바꿈. 마이그레이션·권한 파일·코드·시험·`drafts/`는 그대로.
+
+### 변경 (`docs/manual/README.md`)
+
+- 11장 머리: 한 PC 내장 서버는 자동 백업·`start.py restore`(11.3의 가), 회사 PostgreSQL은 자동 백업이 없어 11.1·11.2대로 한다는 안내와 회사 DB에서 `restore`가 멈출 때의 문구.
+- 11.3(E2): 화면에서 빠진 옛 문구("자동 백업은 아직 없으니 …") 정리, 구성 표에 자동 백업 줄. 새 **가. 자동 백업과 되살리기** — 언제(하루 한 번, 10분마다 확인, 계정 없는 DB 건너뜀, 실패 시 다시), 어디에(`WISYNC_BACKUP_DIR`, 없으면 `<자료 폴더>\backups`), 무엇을(`wisync.dump`·`files`·`info.json`, 하드 링크, 역할은 담지 않음), 최근 14개, 공간 부족 문구, 서버 상태 화면, 되살리기 단계와 실제 출력, 남는 `wisync_before_*`·`files_before_*`·`wisync_restore`와 지우는 명령(승인 뒤), 다른 PC 되살리기, 백엔드 동작 주의 세 가지(찾지 못한 파일이 있어도 완료본, `files-to-delete.txt`가 되살린 파일을 지울 수 있음, 되살린 직후 접속 권한 기본값 — 다른 팀원 담당, 확인 필요). 옛 가·나는 **나. 자료 폴더 통째 복사**(자동 백업 폴더도 함께 복사됨, 빼는 `/XD`), **다. `pg_dump`**로 이름을 바꿈.
+- E6: 다른 PC로 되살릴 때 PostgreSQL은 백업을 만든 PC와 같거나 더 높은 주 버전(가의 "다른 PC로 되살리기", 다의 마지막 줄). 같은 19끼리만 시험, 높은 버전은 미검증.
+- E5: develop `c1aa9a0` 기준으로 밀린 코드 줄 번호 고침 — `main.py:166-168`→`:167-171`, `store.py:54-55`→`:53-54`, `admin.js:347`→`:348-352`, `edit.js:172`→`:185`, `edit.js:190`→`:245`, `edit.js:154-155`→`:206`·`:242`, `manuals.py:438-439`·`:393`→`:451-452`·`:405-406`, `manuals.py:332`→`:345`, `manuals.py:216-217`→`:374`, `reviews.py:65-66`→`:217-218`, `llm.py:34`→`:52`, `ai/README.md:128`→`:214`.
+
+### 검증
+
+- 임시 PostgreSQL 19(저장소 밖, 127.0.0.1 trust, 포트 55940): database/tests 9개 — `004` 111, `008` 44, `009` 50, `010` 49, `011` 50, `012` 52, `app_manuals` 26, `remove_employee` 26, `roster` 30, **합계 438개 통과, 실패 0**. 백엔드 사본(`c1aa9a0`) `store.prepare` 두 번 + `check_db.py after` 통과.
+- 자동 백업(포트 55941·55942, `local_db.py`와 같은 scram 자료 폴더, 사본 코드를 그대로 부르고 포트만 고정, 가짜 데이터): `backup.make()` → `wisync.dump`·`files`·`info.json`. `backup.py` 직접 실행(`start.py`는 패키지 설치가 필요해 실행 안 함) — Enter → `그만뒀어요. 바뀐 것은 없어요.`(1), `1` → `되살렸어요. …`(0), 서버 잠금 중·`DATABASE_URL` 있음 → 문서의 문구(1). 되살린 뒤 서버 켜기·앱 계정 접속(사원 12). 남은 DB 목록·`DROP DATABASE` 두 줄·`Remove-Item`·`pg_ctl stop`을 PowerShell에서 문서 그대로 실행. `robocopy … /XD "$data\backups"`(결과 코드 1, 복사본에 `backups` 없음).
+- 같은 PC·새 클러스터 되살리기의 구조 비교(1715줄 차이 0), 깨진 백업에서 지금 DB 보존, `files-to-delete.txt` 재현은 11차 검토(같은 날)에서 시험.
+
+### 남은 것
+
+- 백엔드 `backup.py`의 세 가지(위 주의)와 새 CSV 미리보기 문구의 화면 말투(`auth.py` WORDING)는 다른 팀원 담당, 확인 필요(owner 결정 대기).
+- 더 높은 주 버전의 PostgreSQL로 옮기는 되살리기, `start.py restore`의 가상 환경 준비 부분은 미검증.
+
 ## 2026-12-30 — 10차 검토 반영: 내장 서버 백업·복구(D7), 예상 결과(D8), 001·002 되돌리기(D9), 사원 CSV 미리보기 검사(L2·L3)
 
 상태: **DB 브랜치 커밋·푸시 승인**(owner 항목 74). 시작 때 로컬 DB `b9fc0e3` → `git merge --ff-only origin/DB`로 `aacc31d`(PR #118). 근거는 10차 검토 보고와 origin/develop `4a0a0d1`의 `back-end/local_db.py`, `back-end/store.py`, `back-end/main.py`, `front-end/pages/prototype/screens/admin.js`. 마이그레이션·권한 파일·`drafts/`는 그대로.
