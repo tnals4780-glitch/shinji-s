@@ -647,3 +647,19 @@ video.video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; b
   .ask-ai { max-width: 100%; }
   .ask-form .btn { min-width: 72px; }
 }
+
+/* 원문 그림: 단계에 넣은 그림 목록과, 원문 쪽에서 네모로 고르는 창 */
+.picture { height: 96px; max-width: 100%; object-fit: contain; background: #fff; border: 1px solid var(--hairline); }
+.pictures { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.pictures p { margin: 0; }
+.picture-list { list-style: none; width: 100%; margin: 0; padding: 0; border-top: 1px solid var(--hairline); }
+.picture-list li { display: grid; grid-template-columns: 144px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--hairline); overflow-wrap: anywhere; }
+.modal.picker { max-width: 720px; }
+.pick-page { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; }
+.pick-page input { width: 72px; }
+.pick-stage { position: relative; align-self: center; max-width: 100%; line-height: 0; border: 1px solid var(--hairline); background: #fff; cursor: crosshair; touch-action: none; user-select: none; }
+.pick-stage img { display: block; max-width: 100%; max-height: max(280px, calc(100vh - 410px)); }
+.pick-box { position: absolute; border: 2px solid #0f62fe; background: rgba(15, 98, 254, .16); pointer-events: none; }
+.pick-known { position: absolute; padding: 0; border: 2px dashed #0f62fe; background: transparent; cursor: pointer; }
+.pick-known:hover { background: rgba(15, 98, 254, .1); }
+@media (max-width: 767px) { .picture-list li { grid-template-columns: 1fr; } }

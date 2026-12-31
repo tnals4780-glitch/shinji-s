@@ -25,7 +25,8 @@ const IMAGE_NOTE = '아래 글은 AI가 원문 그림에서 읽은 것이라 틀
 function stepFacts(step) {
   const rows = [['detail', '작업 설명'], ...STEP_FIELDS].filter(([key]) => step[key])
   return `<dl class="facts">${rows.map(([key, label]) => `<dt>${label}</dt><dd>${esc(step[key])}${key === 'caution' && cautionDiffers(step)
-    ? ` <span class="badge orange" title="${CAUTION_NOTE}">원문과 다름</span>` : ''}</dd>`).join('')}</dl>`
+    ? ` <span class="badge orange" title="${CAUTION_NOTE}">원문과 다름</span>` : ''}</dd>`).join('')}${LIVE && step.pictures?.length
+    ? `<dt>원문 그림</dt><dd>${step.pictures.map((id) => pictureImage(reviewState.doc, id)).join(' ')}</dd>` : ''}</dl>`
 }
 
 // 원문과 다른 값 확정 칸 (내용 확인·직접 수정에서 같이 쓴다). list = 서버가 알려 준 [{ step, title, value, message }]
