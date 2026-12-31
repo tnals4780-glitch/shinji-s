@@ -75,9 +75,30 @@ def page_image(source, number):
             image = page.render(scale=1800 / max(*page.get_size(), 1)).to_pil().convert('RGB')
         finally:
             document.close()
+    return jpeg(image)
+
+
+def jpeg(image):
     out = io.BytesIO()
     image.save(out, 'JPEG', quality=85)
     return out.getvalue()
+
+
+def crop_image(source, number, box):
+    """원문 한 쪽에서 box(왼쪽 위에서 잰 x0, y0, x1, y1, pt)만 JPEG로. 긴 쪽이 1200픽셀을 넘지 않는다."""
+    x0, y0, x1, y1 = box
+    scale = min(1200 / max(x1 - x0, y1 - y0), 6)
+    with pdfium_lock:
+        document = pypdfium2.PdfDocument(source)
+        try:
+            page = document[number - 1]
+            width, height = page.get_size()
+            edge = 1 / scale  # 아주 가는 자리도 1픽셀은 되게 한다
+            crop = [max(side - edge, 0) for side in (x0, height - y1, width - x1, y0)]
+            image = page.render(scale=scale, crop=crop).to_pil().convert('RGB')
+        finally:
+            document.close()
+    return jpeg(image)
 
 
 def one_line(text):

@@ -10,11 +10,11 @@ import json
 import os
 import re
 import secrets
-from typing import Literal
+from typing import Annotated, Literal
 
 import psycopg
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 import store
 from auth import admin_user, forget_tries, worded
@@ -42,14 +42,19 @@ NUMBER = re.compile(r'[0-9A-Za-z가-힣][0-9A-Za-z가-힣._-]*')
 BAD_NUMBER = '사원 번호는 한글, 영문, 숫자와 . _ - 만 쓸 수 있어요. 띄어쓰기는 빼 주세요.'
 
 
+def trimmed(most):
+    """앞뒤 공백을 빼고 글자 수를 센다. CSV로 등록할 때와 같다."""
+    return Annotated[str, StringConstraints(strip_whitespace=True, max_length=most)]
+
+
 class Person(BaseModel):
-    number: str = Field(max_length=64)
-    name: str = Field(max_length=120)
-    department: str = Field(max_length=64)
+    number: trimmed(64)
+    name: trimmed(120)
+    department: trimmed(64)
 
 
 class Edit(Person):
-    new_number: str = Field(max_length=64)
+    new_number: trimmed(64)
 
 
 class NewAdmin(BaseModel):
