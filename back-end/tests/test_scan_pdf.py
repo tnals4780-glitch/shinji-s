@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import httpx
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'back-end'), str(ROOT / 'ai'), str(ROOT / 'ai' / 'tests'), str(Path(__file__).parent)]
@@ -122,6 +123,150 @@ INSIDE = {
 
 def two_lines(image):
     return [*lines(40, *SHORT[:2]), ('그림', 60, 150, 535, 750, image)]
+
+
+WARNED = ['- 보호 장갑과 보안경을 착용한다.', '- 필터를 물로 씻지 않는다.', '- 에어건을 사람에게 향하지 않는다.', '- 커버에 손이 끼이지 않게 주의한다.', '- 볼트를 규정 토크보다 세게 조이지 않는다.', '- 젖은 손으로 만지지 않는다.',
+          '- 이상이 있으면 작업을 멈추고 관리자에게 알린다.', '- 교육을 받은 사람만 작업한다.', '- 흘린 기름은 바로 닦는다.', '- 작업이 끝나면 공구 수량을 확인한다.', '- 회전체에 손을 대지 않는다.', '- 필터를 떨어뜨리지 않게 주의한다.']
+
+
+def warned(count, top=30):
+    """글자로 된 주의사항."""
+    return lines(top, '※ 주의사항', *WARNED[:count], gap=16)
+
+
+def pictured(rows, left, top, widths=(30, 190, 80), height=18, clean=lambda image: image):
+    """작업표를 그림으로 만들어 (left, top)에 붙인다. 3배로 그린다."""
+    image = Image.new('L', (sum(widths) * 3 + 3, len(rows) * height * 3 + 3), 255)
+    pen = ImageDraw.Draw(image)
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            x, y = sum(widths[:c]) * 3, r * height * 3
+            pen.rectangle((x, y, x + widths[c] * 3, y + height * 3), outline=0, width=2)
+            pen.text((x + 9, y + 12), text, font=ImageFont.load_default(26), fill=0)
+    return ('그림', left, top, left + sum(widths[:len(rows[0])]), top + len(rows) * height, clean(image))
+
+
+DOWN = [['No', 'Work', 'Tool'], ['1', 'Turn the main switch off.', 'Lock'], ['2', 'Loosen the four cover bolts.', 'Wrench'], ['3', 'Lift the cover and remove it.', 'Gloves'], ['4', 'Blow the dust off the filter.', 'Air gun']]
+ACROSS = [['No', '1', '2', '3'], ['Work', 'Turn the switch off.', 'Loosen four bolts.', 'Lift the cover off.'], ['Tool', 'Lock', 'Wrench', 'Gloves']]
+FOUR = [('그림', 40 + at * 130, 640, 160 + at * 130, 730, draw.photo(40, 220)) for at in range(4)]
+
+
+def strips(count, top=260):
+    """단계마다 따로 붙인, 글 한 줄짜리 그림과 사진."""
+    return [one for at in range(count) for one in (pictured([[DOWN[at + 1][1]]], 60, top + at * 100, (240,)), ('그림', 60, top + 22 + at * 100, 180, top + 90 + at * 100, draw.photo(40, 220)))]
+
+
+# 주의사항만 글자인 쪽: 이름 → (쪽, 읽어야 하는가)
+ONLY_WARNED = {
+    **{f'주의사항 {count}줄과 표': ([*warned(count), pictured(DOWN, 60, 260)], True) for count in (1, 2, 3, 6, 12)},
+    '표 아래의 주의사항': ([pictured(DOWN, 60, 40), *warned(6, 200)], True),
+    '표 옆의 주의사항': ([pictured(DOWN, 20, 40), *[('글', 330, 40 + at * 16, text[:18]) for at, text in enumerate(WARNED[:6])]], True),
+    '제목 없는 주의사항': ([*lines(30, *WARNED[:6]), pictured(DOWN, 60, 260)], True),
+    '가로로 읽는 표': ([*warned(8), pictured(ACROSS, 60, 260, (40, 120, 120, 120))], True),
+    '표 둘': ([*warned(8), pictured(DOWN[:3], 60, 260), pictured(DOWN[:1] + DOWN[3:], 60, 400)], True),
+    '두 단계뿐인 표': ([*warned(8), pictured(DOWN[:3], 60, 260)], True),
+    '한 단계뿐인 표': ([*warned(3), pictured(DOWN[:2], 60, 260)], True),
+    '흐린 표': ([*warned(8), pictured(DOWN, 60, 260, clean=lambda image: draw.blurred(image, 1.5))], True),
+    '기운 표': ([*warned(8), pictured(DOWN, 60, 260, clean=lambda image: draw.tilted(image, 1))], True),
+    '회색 종이 표': ([*warned(8), pictured(DOWN, 60, 260, clean=lambda image: image.point(lambda value: 45 + value * 6 // 10))], True),
+    '사진 넷과 작은 표': ([*warned(8), pictured(DOWN, 60, 260), *FOUR], True),
+    '단계마다 따로인 그림': ([*warned(8), *strips(3)], True),
+    '순번은 글자이고 작업 칸만 그림인 표': ([*warned(8), *table(40, 260, [['순번', '작업 내용', '공구'], ['1', '', '렌치'], ['2', '', '니퍼'], ['3', '', '천']]),
+                                *(pictured([[DOWN[at][1]]], 215, 262 + at * 20, (168,), 16) for at in (1, 2, 3))], True),
+    '사진 넷': ([*warned(8), *FOUR], False),
+    **{f'주의사항과 {name}': ([*warned(8), ('그림', 60, 200, 535, 780, make())], False) for name, (make, wanted) in INSIDE.items() if not wanted},
+}
+
+
+def cells(top, widths, *rows):
+    """너비가 다른 칸으로 된 표."""
+    return [one for r, row in enumerate(rows) for c, text in enumerate(row) for x in [40 + sum(widths[:c])]
+            for one in (('칸', x, top + r * 20, x + widths[c], top + r * 20 + 20), ('글', x + 3, top + r * 20 + 4, text))]
+
+
+def form(number, filled=True):
+    """공정 이름, 자재, 규격, 수량, 토크, 공구를 칸에 적는 양식. 작업 문장은 없다."""
+    def value(text):
+        return text if filled else ''
+    return [*header_table(number), *cells(100, (70, 445), ('공정명', f'{number}호 전원부 커버')),
+            *cells(120, (215, 150, 150), ('자재', '규격', '수량'), *((value(name), value(size), value(f'{number + at} EA')) for at, (name, size) in enumerate((('육각 볼트', 'M8 x 20'), ('평와셔', 'M8'))))),
+            *cells(180, (215, 150, 150), ('공구', '토크', '작업 시간'), *((value(name), value(f'{number * 3 + at}.5 N·m'), value(f'{number}분')) for at, name in enumerate(('토크 렌치', '소켓 렌치 13 mm')))),
+            *cells(240, (515,), ('작업 사진',)), footer(number),
+            *cells(620, (515,), *((value(f'확인 {number}-{at}: 육각 볼트와 평와셔의 상태, 절연 캡의 위치'),) for at in range(4)))]
+
+
+RAILS = [('그림', 45, 270, 295, 460, draw.rails()), ('그림', 300, 270, 550, 460, draw.rails(2))]
+SMALL, LARGE = pictured(DOWN[:2], 60, 480), pictured(DOWN, 60, 480)
+PAINTED = pictured([DOWN[0], DOWN[1], DOWN[3]], 60, 480, clean=lambda image: Image.composite(image, image.point(lambda value: value * 4 // 5), Image.linear_gradient('L').resize(image.size).point(lambda value: 255 * (value > 85))))
+
+
+def plate(text, left, top, width, height, paper=255, ink=0, line=0):
+    """이름만 적힌 그림: 로고, 이름표, 스티커. line은 테두리의 두께다."""
+    image = Image.new('L', (width * 3, height * 3), 255)
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((3, 3, width * 3 - 4, height * 3 - 4), fill=paper, outline=0 if line else paper, width=line)
+    pen.text((width * 3 // 2, height * 3 // 2), text, font=ImageFont.load_default(32), fill=ink, anchor='mm')
+    return ('그림', left, top, left + width, top + height, image)
+
+
+def black_header(image):
+    """머리줄이 검은 바탕에 흰 글인 표."""
+    image.paste(image.crop((0, 0, image.width, 55)).point(lambda value: 255 - value), (0, 0))
+    return image
+
+
+def with_photos(count, left, top, widths=(30, 180, 170, 70), height=100):
+    """순서, 사진, 작업 내용, 공구 칸이 있는 작업표를 통째로 그림 한 장으로 만든 것. 사진이 커서 종이로 보이지 않는다."""
+    pick = random.Random(count)
+    image = Image.new('L', (sum(widths) * 3 + 3, (18 + count * height) * 3 + 3), 255)
+    pen = ImageDraw.Draw(image)
+    for r, row in enumerate([['No', 'Photo', 'Work', 'Tool'], *([no, None, work, tool] for no, work, tool in DOWN[1:count + 1])]):
+        y, high = (18 + (r - 1) * height, height) if r else (0, 18)
+        for c, text in enumerate(row):
+            x = sum(widths[:c])
+            pen.rectangle((x * 3, y * 3, (x + widths[c]) * 3, (y + high) * 3), outline=0, width=2)
+            if text is None:
+                shot = pick.randrange(300)
+                image.paste(draw.photo(40, 220).crop((shot, shot, shot + widths[1] * 3 - 30, shot + height * 3 - 30)), (x * 3 + 15, y * 3 + 15))
+            else:
+                pen.text((x * 3 + 9, (y + high / 2) * 3), text, font=ImageFont.load_default(26), fill=0, anchor='lm')
+    return ('그림', left, top, left + sum(widths), top + 18 + count * height, image)
+
+
+TITLE = lines(400, '시험용 받침 조립 작업지침서', '시험 생산 기술 담당 부서')
+VALUES = cells(560, (215, 150, 150), ('자재', '규격', '수량'), *((f'육각 볼트와 평와셔 {at}번', 'M8 x 20', '4 EA') for at in range(1, 6)))
+# 쪽에 글자로 있는 것과 그림: 이름 → (쪽, 읽어야 하는가)
+TYPED = {
+    '양식과 사진 두 장': ([*form(1), *RAILS], False),
+    '양식과 한 단계뿐인 표 그림': ([*form(1), SMALL], False),
+    '양식과 표 그림': ([*form(1), *RAILS, LARGE], True),
+    '값이 빈 양식과 표 그림': ([*form(1, filled=False), SMALL], True),
+    '자재표와 사진 두 장': ([*VALUES, *RAILS], False),
+    '자재표와 한 단계뿐인 표 그림': ([*VALUES, SMALL], False),
+    '글로 적은 값과 한 단계뿐인 표 그림': ([*lines(40, '토크: 12 N·m', '공구: 토크 렌치'), SMALL], False),
+    '왼쪽에 이름이 있는 값과 한 단계뿐인 표 그림': ([*cells(300, (100, 158, 100, 157), ('규격', 'M8 x 20', '토크', '12 N·m')), SMALL], False),
+    '보호구 표와 한 단계뿐인 표 그림': ([*cells(300, (215, 300), ('보호구', '주의사항'), ('안전모', '작업 구역에서 꼭 쓴다.')), SMALL], True),
+    '제목과 작은 로고뿐인 표지': ([*TITLE, plate('ACME Co.', 260, 780, 80, 37)], False),
+    '제목과 큰 로고뿐인 표지': ([*TITLE, plate('ACME MACHINERY', 180, 600, 240, 105)], False),
+    '주의사항과 이름표 그림': ([*warned(8), plate('MODEL AX-200', 60, 300, 150, 40)], False),
+    '주의사항과 큰 이름표 그림': ([*warned(8), plate('MODEL AX-200', 60, 300, 300, 100)], False),
+    '제목과 상자 로고뿐인 표지': ([*TITLE, plate('ACME MACHINERY', 180, 600, 240, 40, line=9)], False),
+    '주의사항과 검은 바탕 로고': ([*warned(8), plate('ACME MACHINERY', 60, 300, 240, 40, paper=30, ink=250)], False),
+    '주의사항과 머리줄이 검은 한 단계 표': ([*warned(8), pictured(DOWN[:2], 60, 480, clean=black_header)], True),
+    '작업 칸만 그림인 한 단계 표': ([*warned(8), *table(40, 260, [['순번', '작업 내용', '공구'], ['1', '', '렌치']]), pictured([[DOWN[1][1]]], 215, 282, (168,), 16)], True),
+    '공구 칸이 없고 작업 칸만 그림인 한 단계 표': ([*warned(8), *table(40, 260, [['순번', '작업 내용'], ['1', '']]), pictured([[DOWN[1][1]]], 300, 282, (168,), 16)], True),
+    '머리글 표의 로고': ([*table(40, 20, [['', '제목', '문서번호'], ['', '받침 조립 작업지침서', 'WI-1']]), plate('ACME Co.', 60, 22, 120, 16), *warned(8, 100)], False),
+    '주의사항과 사진 칸이 있는 표': ([*warned(8), with_photos(3, 60, 300)], True),
+    '주의사항과 사진 칸이 작은 표': ([*warned(8), with_photos(3, 60, 300, (30, 120, 190, 80), 80)], True),
+    '작업 문장과 사진 칸이 작은 표': ([*lines(40, *LONG, *SHORT), with_photos(3, 60, 300, (30, 120, 190, 80), 80)], False),
+    '작업 문장과 사진 칸이 있는 표': ([*lines(40, *LONG, *SHORT), with_photos(3, 60, 300)], False),
+    '주의사항과 사진 두 장': ([*warned(8), *RAILS], False),
+    '주의사항과 한 단계뿐인 표 그림': ([*warned(8), SMALL], True),
+    '주의사항과 색칠한 표 그림': ([*warned(8), PAINTED], True),
+    '문서 정보와 한 단계뿐인 표 그림': ([*header_table(1), SMALL], True),
+    '제품 이름이 있는 문서 정보와 표 그림': ([*cells(20, (100, 158, 100, 157), ('문서번호', 'WI-1', '개정일', '2026-01-05'), ('품명', '시험용 펌프', '품번', 'P-100')), SMALL], True),
+    '공정 이름뿐인 양식과 표 그림': ([*cells(40, (70, 445), ('공정명', '전원부 커버')), SMALL], True),
+}
 
 
 def setUpModule():
@@ -285,11 +430,60 @@ class ChooseTest(unittest.TestCase):
                 pdf.mark_scans(found)
                 self.assertEqual(found[0]['scan'], wanted)
 
-    def test_other_pages_are_not_looked_into(self):
-        """작업 문장이 하나뿐이거나 본문이 충분한 쪽의 결과는 그림 안을 보지 않고 정한다."""
+    def test_reads_work_in_a_picture_when_only_cautions_are_text(self):
+        for name, (page, wanted) in ONLY_WARNED.items():
+            with self.subTest(name):
+                found = list(pdf.read_pages(write_pdf([page])))
+                pdf.mark_scans(found)
+                self.assertEqual(found[0]['scan'], wanted)
+                self.assertEqual(found[0]['work'], [])
+
+    def test_text_work_with_a_picture(self):
+        """작업 내용이 글자로 있어도 그림에 글줄이 셋 넘게 나란하면 읽고, 한 줄짜리 이름이나 사진은 읽지 않는다."""
+        native = lines(40, *LONG, *SHORT)
+        for name, picture, wanted in (('표', [pictured(DOWN, 60, 300)], True), ('표와 사진 넷', [pictured(DOWN, 60, 300), *FOUR], True), ('본문', [('그림', 60, 300, 535, 780, draw.scanned_text())], True),
+                                      ('이름이 적힌 큰 그림', [('그림', 60, 300, 535, 780, draw.few_lines('ACME MACHINERY CO.'))], False), ('사진 넷', FOUR, False),
+                                      *((name, [('그림', 60, 300, 535, 780, make())], False) for name, (make, read) in INSIDE.items() if not read)):
+            with self.subTest(name):
+                found = list(pdf.read_pages(write_pdf([[*native, *picture]])))
+                pdf.mark_scans(found)
+                self.assertEqual(found[0]['scan'], wanted)
+                self.assertTrue(found[0]['work'])
+
+    def test_values_in_cells_are_work(self):
+        """규격, 토크, 공구 칸에 값이 있으면 작업 문장이 없어도 글자로 된 작업 내용이다. 문서 정보와 이름뿐이면 아니다."""
+        for name, (page, wanted) in TYPED.items():
+            with self.subTest(name):
+                found = list(pdf.read_pages(write_pdf([page])))
+                pdf.mark_scans(found)
+                self.assertEqual(found[0]['scan'], wanted)
+
+    def test_cabinet_photos_are_not_tables(self):
+        """배전반 사진은 레일과 덕트가 표의 줄처럼 지나도 표가 아니다. 사진이 밝거나 흐려도 같다."""
+        for name, tone in (('그대로', lambda value: value), ('1.15배 밝게', lambda value: min(255, int(value * 1.15))),
+                           ('대비 0.75배', lambda value: int(128 + (value - 128) * 0.75)), ('감마 0.7', lambda value: int(255 * (value / 255) ** 0.7))):
+            photos = [('그림', 45 + at * 255, 270, 295 + at * 255, 460, draw.cabinet(at + 1).point(tone)) for at in range(2)]
+            for typed, page in (('양식', form(1)), ('주의사항', warned(8))):
+                with self.subTest(f'{typed}, {name}'):
+                    found = list(pdf.read_pages(write_pdf([[*page, *photos]])))
+                    pdf.mark_scans(found)
+                    self.assertFalse(found[0]['scan'])
+
+    def test_many_forms_with_photos_are_not_read(self):
+        found = list(pdf.read_pages(write_pdf([[*form(number), *RAILS] for number in range(1, 7)])))
+        pdf.mark_scans(found)
+        self.assertEqual([page['page'] for page in found if page['scan']], [])
+
+    def test_small_logo_on_every_page_is_not_read(self):
+        logo = pictured([['ACME MACHINERY']], 440, 10, (110,), 20)
+        found = list(pdf.read_pages(write_pdf([[logo, *warned(count)] for count in (6, 7, 8)] + [[logo, *lines(60, *STEPS)]])))
+        pdf.mark_scans(found)
+        self.assertEqual([page['scan'] for page in found], [False] * 4)
+
+    def test_pages_without_text_or_pictures_are_not_looked_into(self):
+        """글자가 전혀 없는 쪽과 그림이 없는 쪽은 그림 안을 보지 않고 정한다."""
         image = draw.scanned_text()
-        for wanted, page in ((True, [*lines(40, SHORT[0]), ('그림', 60, 150, 535, 750, image)]), (True, [('그림', 0, 0, W, 842, image)]),
-                             (False, [*lines(300, *(LONG * 2)), ('그림', 60, 500, 535, 800, image)]), (False, lines(60, *STEPS))):
+        for wanted, page in ((True, [('그림', 0, 0, W, 842, image)]), (False, lines(60, *STEPS))):
             with mock.patch.object(pdf, 'written_picture', side_effect=AssertionError) as looked:
                 found = list(pdf.read_pages(write_pdf([page])))
             pdf.mark_scans(found)
@@ -298,12 +492,12 @@ class ChooseTest(unittest.TestCase):
     def test_text_layer_over_the_picture_is_not_counted(self):
         """글자층의 글은 이미 꺼냈으므로 그림의 글줄로 세지 않는다."""
         source = write_pdf([two_lines(draw.scanned_text())])
-        with pdf.pdfplumber.open(io.BytesIO(source)) as document:
+        with pdf.pdfplumber.open(io.BytesIO(source)) as document, pdf.drawn_from(source) as drawing:
             page = document.pages[0]
-            self.assertTrue(pdf.written_picture(source, page))
+            self.assertTrue(pdf.written_picture(drawing(), page))
             cover = [{'x0': 60, 'x1': 535, 'top': 150, 'bottom': 750}]
             with mock.patch.object(type(page), 'chars', cover):
-                self.assertFalse(pdf.written_picture(source, page))
+                self.assertFalse(pdf.written_picture(drawing(), page))
 
     def test_page_that_cannot_be_drawn_is_left_as_text(self):
         with mock.patch.object(pdf, 'written_picture', side_effect=ValueError), self.assertLogs(level='ERROR'):
@@ -527,6 +721,12 @@ class ReadTest(ImageCase):
                 self.assertIn('그림이 있는 쪽: 1쪽.', doc['error'])
                 self.assertIn('그림에만 있는 값이 있는지 원문에서 확인해 주세요.', doc['error'])
 
+    def test_table_with_photos_under_text_work_is_told_not_read(self):
+        """작업 문장이 글자로 있는 쪽의 사진 든 표는 읽지 않지만, 읽지 않았다고 알린다."""
+        doc = self.upload(TYPED['작업 문장과 사진 칸이 있는 표'][:1])
+        self.assertEqual(self.ai.read, [])
+        self.assertIn('그림이 있는 쪽: 1쪽. 글자가 있는 쪽이라 그림 속 글자는 읽지 않았어요.', doc['error'])
+
     def test_scan_under_two_sentences_is_read_and_photo_is_told(self):
         self.ai.answers[1] = [SHORT[1], '3. 간격 6.5 mm를 확인한다.']
         doc = self.upload([two_lines(draw.scanned_text()), [*lines(40, *SHORT[2:4]), ('그림', 60, 150, 535, 750, draw.photo(40, 220))]])
@@ -564,6 +764,70 @@ class ReadTest(ImageCase):
         while manuals.convert_next():
             pass
         self.assertEqual(self.ai.read, [1])
+
+
+class PictureWorkTest(ImageCase):
+    """주의사항은 글자이고 작업 내용은 그림으로 붙인 표인 쪽을 올리기부터 단계까지 본다. 표의 글은 대역 AI가 답한다."""
+    ROWS = ['순번 | 작업 내용 | 공구', '1 | 스위치를 내린다. | 자물쇠', '2 | 볼트 4개를 푼다. | 렌치', '3 | 커버를 들어 올린다. | 장갑', '4 | 필터의 먼지를 턴다. | 에어건']
+    TITLES = ['스위치를 내린다.', '볼트 4개를 푼다.', '커버를 들어 올린다.', '필터의 먼지를 턴다.']
+
+    def titles(self, doc):
+        return [step['title'] for step in doc['outline'] if step['title'] != '주의사항']
+
+    def test_table_becomes_steps_and_cautions_stay_as_they_are(self):
+        across = ['순번 | 1 | 2 | 3 | 4', '작업 내용 | ' + ' | '.join(self.TITLES), '공구 | 자물쇠 | 렌치 | 장갑 | 에어건']
+        for answer in (self.ROWS, across, ['주의사항', *(text[2:] for text in WARNED[:8]), *self.ROWS], [*WARNED[:8], *self.ROWS]):
+            with self.subTest(answer[0]):
+                self.ai.answers[1] = answer
+                doc = self.upload([[*warned(8), pictured(DOWN, 60, 260)]])
+                self.assertEqual(self.titles(doc), self.TITLES)
+                self.assertEqual([step['caution'] for step in doc['outline'] if step['title'] == '주의사항'], ['\n'.join(WARNED[:8])])  # 한 번만, 원문 그대로
+                self.assertEqual([step['tool'] for step in doc['outline'][1:]], ['자물쇠', '렌치', '장갑', '에어건'])
+                self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(self.ROWS))
+                self.assertEqual(doc['error'], '')
+
+    def test_steps_follow_the_page(self):
+        """글자와 그림에 나뉜 단계는 쪽에 놓인 차례대로 나온다."""
+        native = ['1. 전원을 끈다.', '2. 문을 연다.', '3. 덮개를 뗀다.', '4. 벨트를 벗긴다.']
+        for name, page, wanted in (('그림이 아래', [*lines(40, *native), pictured(DOWN, 60, 300)], [text[3:] for text in native] + self.TITLES),
+                                   ('그림이 위', [pictured(DOWN, 60, 40), *lines(300, *native)], self.TITLES + [text[3:] for text in native])):
+            with self.subTest(name):
+                self.ai.answers[1] = self.ROWS
+                doc = self.upload([page])
+                self.assertEqual(self.titles(doc), wanted)
+                self.assertEqual(doc['error'], '')
+
+    def test_unread_work_is_told_apart_from_other_pictures(self):
+        """작업 내용이 그림에만 있는데 단계로 만들지 못한 쪽은 사진이 있는 쪽의 안내에 묻히지 않는다. 사진뿐인 쪽은 전과 같은 안내다."""
+        photo = ('그림', 60, 300, 400, 600, draw.photo(40, 220))
+        for name, picture, answer, why in (('빈 답', pictured(DOWN, 60, 260), [], '그림에 글이 보이는데 작업 내용을 읽지 못한 쪽: 1쪽. 원문에서 확인해 주세요.'),
+                                           ('주의사항만 읽음', pictured(DOWN, 60, 260), WARNED[:8], '그림에 글이 보이는데 작업 내용을 읽지 못한 쪽: 1쪽. 원문에서 확인해 주세요.'),
+                                           ('시간 초과', pictured(DOWN, 60, 260), '시간 초과', '그림에서 글자를 읽지 못한 쪽: 1쪽. 답이 너무 오래 걸려'),
+                                           ('사진', photo, None, '')):
+            with self.subTest(name):
+                self.ai = StandIn({1: answer})
+                doc = self.upload([[*warned(8), picture], [*lines(40, *LONG), photo]])
+                self.assertEqual(self.ai.read, [] if answer is None else [1])
+                self.assertIn(why, doc['error'])
+                self.assertIn(f"그림이 있는 쪽: {'1~2' if name == '사진' else '2'}쪽. 글자가 있는 쪽이라", doc['error'])
+                self.assertEqual(len(doc['error'].split('\n')), 1 if name == '사진' else 2)
+                self.assertEqual(doc['status'], 'needs_review')
+
+    def test_nothing_is_told_when_the_picture_was_read(self):
+        """작업이 문장이 아니라 이름이어도, 새 글을 읽었으면 빠졌다고 알리지 않는다."""
+        self.ai.answers[1] = ['순번 | 작업 내용', '1 | 커버 분리', '2 | 필터 청소']
+        self.assertEqual(self.upload([[*warned(8), pictured(DOWN, 60, 260)]])['error'], '')
+
+    def test_text_work_survives_when_no_picture_is_read(self):
+        self.ai.answers[1] = '시간 초과'
+        doc = self.upload([[*lines(40, *SHORT), pictured(DOWN, 60, 300)]])
+        self.assertEqual(self.titles(doc), [text[3:] for text in SHORT])
+        self.assertIn('그림에서 글자를 읽지 못한 쪽: 1쪽.', doc['error'])
+
+    def test_marks_before_a_line_are_not_new_text(self):
+        for native, seen, kept in (('- 장갑을 낀다.', '장갑을 낀다.', False), ('※ 주의사항', '주의사항', False), ('장갑을 낀다.', '• 장갑을 낀다.', False), ('-5 ℃', '5 ℃', True), ('- 5 mm', '5 mm', True)):
+            with self.subTest(seen):
+                self.assertEqual(manuals.new_rows([seen], native), [seen] if kept else [])
 
 
 class LimitTest(ImageCase):
@@ -767,6 +1031,15 @@ class HoldTest(ImageCase):
         for number in self.NUMBERS:
             with self.subTest(number):
                 self.assertEqual(self.published(self.read(f'손잡이를 {number}에 맞춘다.'), False), (True, 200))
+
+    def test_step_from_a_table_under_cautions(self):
+        """주의사항만 글자인 쪽의 표 그림에서 읽은 단계도 보류하면 막히고, 확인하면 게시된다."""
+        self.ai.answers[1] = ['순번 | 작업 내용 | 공구', '1 | 손잡이를 45 N으로 누른다. | 렌치']
+        for hold, wanted in ((True, (False, 409)), (False, (True, 200))):
+            with self.subTest(hold=hold):
+                doc = self.upload([[*warned(8), pictured(DOWN, 60, 260)]])
+                self.assertEqual([step['from_image'] for step in doc['outline']], [False, True])
+                self.assertEqual(self.published(doc, hold), wanted)
 
     def test_hold_saved_with_the_old_words_is_stopped_too(self):
         for text, wanted in (('손잡이를 45 N으로 누른다.', (False, 409)), ('손잡이를 끝까지 누른다.', (True, 200))):

@@ -6,6 +6,7 @@ import re
 import threading
 from bisect import bisect_left
 from collections import Counter
+from contextlib import contextmanager
 from itertools import zip_longest
 
 import pdfplumber
@@ -22,6 +23,14 @@ try:
     from ai.llm.pdf_grid import continuation, named_again, upright  # 이름이 왼쪽에 있는 표를 돌린다
 except ImportError:  # LLM 담당의 표 읽기가 아직 없다
     upright = None
+
+try:
+    from ai.llm.pdf_grid import MATERIAL_NAMES, named
+    from ai.llm.pdf_labels import heading_name, read_label
+    from ai.llm.pdf_parts import HINTED, LABEL_ONLY, NUMBERED_STEP, SKIP, caution_rows, is_blank, is_caution, is_caution_heading, is_plain_operation, read_layout
+    from ai.llm.pdf_tables import DOCUMENT, HOW, bare, is_beside, work_cell
+except ImportError:  # LLM 담당의 주의사항과 작업 문장 규칙이 아직 없다
+    work_cell = None
 
 MAX_PAGES = 500
 # 스캔 쪽을 가르는 기준(제안). 그림이 쪽 전체를 덮을 때 본문 글자가 이보다 적으면 스캔으로 보고, 그림이 작으면 그만큼 낮춘다.
@@ -190,6 +199,12 @@ def picture_share(page):
     return min(share, 1)
 
 
+def at_edge(page, top):
+    """머리글이나 바닥글 자리인가. 틀이 같고 수치만 다른 공정표는 본문도 되풀이되므로 쪽의 위 3분의 1과 아래 10분의 1만 그 자리로 본다."""
+    _, first, _, last = page.bbox
+    return not (last - first) / 3 < top - first < (last - first) * 0.9
+
+
 def text_rows(page):
     """{(높이, 숫자를 가린 글, 머리글이나 바닥글 자리인가, 작업 문장인가)}. 머리글과 바닥글은 여러 쪽의 같은 높이에 쪽 번호만 바뀌어 나온다."""
     rows = {}
@@ -197,39 +212,198 @@ def text_rows(page):
         if char['text'].strip():
             top = round(char['top'])
             rows[top] = rows.get(top, '') + char['text']
-    # 틀이 같고 수치만 다른 공정표는 본문도 되풀이된다. 그래서 쪽의 위 3분의 1과 아래 10분의 1만 머리글과 바닥글 자리로 본다
-    _, first, _, last = page.bbox
-    height = last - first
-    return {(top, re.sub(r'\d+', '#', text), not height / 3 < top - first < height * 0.9, bool(SENTENCE.match(text))) for top, text in rows.items()}
+    return {(top, re.sub(r'\d+', '#', text), at_edge(page, top), bool(SENTENCE.match(text))) for top, text in rows.items()}
+
+
+def is_work(text):
+    """작업을 시키는 문장이나 "1. 커버 분리" 같은 행인가. 주의사항은 아니다. 규칙은 AI 매뉴얼 도우미의 것이다."""
+    return work_cell(text) or bool(NUMBERED_STEP.match(text)) and is_plain_operation(text) and not is_caution(text)
+
+
+def only_cautions(lines):
+    """그림에서 새로 읽은 줄이 없거나 주의사항뿐인가."""
+    return not lines or bool(work_cell) and len(set().union(*caution_rows(lines))) == len(lines)
+
+
+def tells_value(name):
+    """규격, 토크, 공구, 수량, 자재처럼 작업에 쓰는 값을 적는 칸의 이름인가. 품명과 품번은 문서 머리글에도 적는 제품의 이름이라 뺀다."""
+    field = heading_name(name)
+    return field not in ('', '부품', '부품번호', '단위') or not field and bare(name) + '명' in MATERIAL_NAMES
+
+
+def is_name(text):
+    """값이 아니라 칸의 이름인가."""
+    return named(text) or is_beside(text) or bool(LABEL_ONLY.fullmatch(text))
+
+
+def named_cells(table, given):
+    """표의 줄마다 [(칸, 글, 위쪽 칸의 이름, 바로 왼쪽 칸의 이름)]."""
+    names = []  # 위쪽 이름마다 (왼쪽, 오른쪽, 이름). 나중 것이 아래에 있다
+    for line, texts in zip(table.rows, given):
+        cells = [(cell, text or '') for cell, text in zip(line.cells, texts) if cell]
+        above = [next((name for left, right, name in reversed(names) if left <= (cell[0] + cell[2]) / 2 <= right), '') for cell, _ in cells]
+        own = [text if text and is_name(text) else '' for _, text in cells]
+        yield [(*cell, *near) for cell, *near in zip(cells, above, ['', *own])]
+        names += [(cell[0], cell[2], name) for (cell, _), name in zip(cells, own) if name]
+
+
+def cell_values(table, given):
+    """표에서 작업에 쓰는 값이 적힌 (칸, 글)."""
+    header = any(DOCUMENT.fullmatch(bare(text)) for texts in given for text in texts if text)
+    for cells in named_cells(table, given):
+        if any(not text and HOW.search(bare(above)) for _, text, above, _ in cells):
+            continue  # 작업 내용 칸이 비었으면 작업은 그림에 있다
+        for cell, text, above, beside in cells:
+            if text and not is_name(text) and not is_blank(text) and text not in SKIP and (tells_value(above) or not header and tells_value(beside)):
+                yield cell, text
+
+
+def fills_work(boxes, places):
+    """글이 있는 그림이 글자로 된 표의 빈 작업 내용 칸에 들었는가. 머리글 표의 로고 칸에는 그런 이름이 없다."""
+    empty = [cell for table, given in places for cells in named_cells(table, given)
+             for cell, text, above, beside in cells if not text and any(HOW.search(bare(name)) for name in (above, beside))]
+    return any(cell[0] <= (box[0] + box[2]) / 2 <= cell[2] and cell[1] <= (box[1] + box[3]) / 2 <= cell[3] for box in boxes for cell in empty)
+
+
+def table_steps(table, given):
+    """AI를 부르지 않고 표의 글만으로 만드는 단계마다 (첫 칸, 내용). 주의사항뿐인 단계는 뺀다."""
+    full = [(line, texts) for line, texts in zip(table.rows, given) if any(texts)]
+    layout = read_layout({'locator': '1번 표', 'text': '\n'.join(' | '.join(filter(None, texts)) for _, texts in full), 'grid': grid_of(table, given)})
+    found = [(block.first, block.parts.detail) for block in layout.blocks if block.parts.detail]
+    for one in layout.tables:
+        rows = [(numbers[0], ' | '.join(filter(None, full[numbers[0] - 1][1]))) for numbers in one.steps]
+        found += [(number, row) for number, row in rows if any(kind == 'work' and not is_caution_heading(name) for name, kind, _ in one.read(row))]
+    return [(next(filter(None, full[first - 1][0].cells)), text) for first, text in found if not only_cautions([text])]
+
+
+def work_rows(lines, places, rows, page):
+    """글자로 된 작업 내용마다 (높이, 숫자를 가린 글, 머리글이나 바닥글 자리인가). 주의사항과 제목, 이름은 넣지 않는다.
+
+    작업 문장이 없어도 규격, 토크, 공구 칸에 값이 있거나 표의 글만으로 단계가 되면 작업 내용이다. 틀이 같은 양식은 값만 다르므로 이때는 숫자를 가리지 않는다.
+    """
+    if not work_cell:
+        return {row[:3] for row in rows if row[3]}
+
+    def hidden(text):
+        return re.sub(r'\d+', '#', ''.join(text.split()))
+
+    found, warned = set(), set().union(*caution_rows(lines))
+    for number, line in enumerate(lines, 1):
+        # 제목 없이 적은 "보호 장갑을 착용한다."는 주의사항일 수 있어, 번호가 없으면 글자로 된 작업 내용으로 믿지 않는다
+        if number not in warned and is_work(line) and (NUMBERED_STEP.match(line) or not HINTED.search(line)):
+            name = hidden(line)
+            found.add(next((row[:3] for row in sorted(rows) if name in row[1]), (0, name, False)))
+        elif number not in warned and (label := read_label(line)) and tells_value(label[1]) and label[2] and not is_blank(label[2]):
+            name = hidden(line)
+            top, edge = next(((row[0], row[2]) for row in sorted(rows) if name in row[1]), (0, False))
+            found.add((top, line, edge))
+    for table, given in places:
+        for line, texts in zip(table.rows, given):
+            for column, (cell, text) in enumerate(zip(line.cells, texts)):
+                # 주의사항 칸의 "장갑을 착용한다."는 작업이 아니다
+                if cell and text and is_work(text) and not DOCUMENT.fullmatch(bare(re.split('[:：]', text)[0])) and not any(is_caution_heading(name) for name in (given[0][column], texts[0]) if name):
+                    found.add((round(cell[1]), hidden(text), at_edge(page, cell[1])))
+        found.update((round(cell[1]), text, at_edge(page, cell[1])) for cell, text in cell_values(table, given))
+    if (page.images or page.curves) and all(row[2] for row in found):  # 표의 단계는 그림이 있는데 다른 것으로 정하지 못한 쪽에서만 본다
+        found.update((round(cell[1]), text, at_edge(page, cell[1])) for table, given in places for cell, text in table_steps(table, given))
+    return found
+
+
+def typed_work(lines, places, rows, page):
+    try:
+        return work_rows(lines, places, rows, page)
+    except Exception:  # 규칙이 실패해도 꺼낸 글은 남긴다
+        logging.exception('%s쪽의 작업 내용을 가려 보지 못함', page.page_number)
+        return {row[:3] for row in rows if row[3]}
 
 
 def mark_scans(pages):
-    """쪽마다 body(머리글을 뺀 글자 수)와 scan(그림으로 읽어야 하는가)을 적는다.
+    """쪽마다 body(머리글을 뺀 글자 수), work(글자로 된 작업 내용), scan(그림으로 읽어야 하는가)을 적는다.
 
     머리글 자리의 글은 그 쪽에만 있고 작업 문장일 때만 본문으로 센다. 표지처럼 긴 머리글이 한 쪽에만 있는 스캔을 놓치지 않으려는 것이다.
     그런 작업 문장이 둘 이상이면 짧더라도 본문이 글자로 있는 쪽이다. 그림 안에 글줄이 보일 때(written)만 읽고, 사진이나 도면이면 원문을 보라고 알린다.
     위쪽에 이름뿐인 표가 있고 아래가 사진인 쪽도 스캔으로 보지만, 읽어서 늦어지는 것이 그림 속 글이 빠지는 것보다 낫다.
+    글자가 많은 쪽도 그림 안에 글줄이 셋 넘게 나란하면 읽는다. 주의사항만 글자이고 작업표는 그림일 수 있다. 한두 줄은 표의 칸(그림 속 표나 글자로 된 표의 빈 작업 내용 칸)에 들었고 글자로 된 작업 내용이 없을 때만 읽는다. 선이 없는 한두 줄은 로고나 이름표다.
+    작업 문장이 없어도 규격, 토크, 공구 칸에 값이 있는 양식은 글자로 된 작업 내용이 있는 쪽이다(work_rows).
+    여러 쪽의 머리글 자리에 되풀이되는 작은 그림은 이름이 적힌 로고라서 세지 않는다.
+    above는 그림 속 글이 글자로 된 작업 내용보다 위에 있는가이다. 단계의 차례를 정하는 데 쓴다.
     """
     seen = Counter(row for page in pages for row in page['rows'])
+    again = Counter(row for page in pages for row in page['work'])
+    logos = Counter(box for page in pages if page['written'] for box in page['written'][2])
     for page in pages:
         page['body'] = sum(len(row[1]) for row in page['rows'] if not row[2] or (row[3] and seen[row] == 1))
         typed = sum(row[3] for row in page['rows'] if seen[row] == 1) > 1
-        page['scan'] = page['picture'] >= PICTURE and (not typed or page['written']) and page['body'] < SCAN_CHARS * page['picture']
+        page['work'] = [row for row in page['work'] if not row[2] or again[row] == 1]
+        many, top, boxes, lined = page['written'] or (False, 0, (), False)
+        if boxes and page['picture'] < PICTURE and all(box[4] and logos[box] > 1 for box in boxes):
+            page['written'] = None
+        page['scan'] = (page['picture'] >= PICTURE and (not typed or bool(page['written'])) and page['body'] < SCAN_CHARS * page['picture']
+                        or many or lined and bool(page['written']) and not page['work'])
+        page['above'] = bool(page['written'] and page['work']) and top < min(row[0] for row in page['work'])
 
 
-def written_picture(source, page):
-    """쪽에서 글자층의 글을 뺀 그림에 스캔한 본문이나 표가 있는가. AI를 부르지 않는다."""
+@contextmanager
+def drawn_from(source):
+    """그림 안을 볼 쪽이 있을 때 문서를 한 번만 열어 돌려주는 함수."""
+    opened = []
+
+    def drawing():
+        if not opened:
+            with pdfium_lock:
+                opened.append(pypdfium2.PdfDocument(source))
+        return opened[0]
+
+    try:
+        yield drawing
+    finally:
+        with pdfium_lock:
+            for document in opened:
+                document.close()
+
+
+def written_picture(document, page):
+    """쪽에서 글자층의 글을 뺀 그림에 스캔한 본문이나 표가 있으면 (글줄이 셋 넘게 나란한가, 첫 글줄의 높이, 글이 있는 그림의 자리들, 한두 줄이 표의 칸에 들었는가), 없으면 None. AI를 부르지 않는다.
+
+    그림마다 따로 보고, 종이처럼 바탕이 고른 그림이나 도형이 있으면 사진을 가린 쪽 전체도 본다. 작업표가 여러 그림으로 나뉘어 있을 수 있다.
+    사진의 무늬는 한두 줄짜리 글과 닮아서, 사진에서는 셋 넘게 나란한 글줄만 찾는다.
+    """
     left, top, right, bottom = page.cropbox
     with pdfium_lock:
-        document = pypdfium2.PdfDocument(source)
+        sheet = document[page.page_number - 1]
         try:
-            image = document[page.page_number - 1].render(scale=text_lines.LONG / max(right - left, bottom - top, 1), grayscale=True).to_pil().convert('L')
+            image = sheet.render(scale=text_lines.LONG / max(right - left, bottom - top, 1), grayscale=True).to_pil().convert('L')
         finally:
-            document.close()
+            sheet.close()
     x, y = image.width / (right - left), image.height / (bottom - top)
     hidden = [(int((char['x0'] - left - 2) * x), int((char['top'] - top - 2) * y), int((char['x1'] - left + 2) * x), int((char['bottom'] - top + 2) * y))
               for char in page.chars]
-    return text_lines.has_text(image, hidden)
+    long, height = max(right - left, bottom - top), page.bbox[1]
+    papers, photos, boxes, tops, many, lined = [], [], [], [], False, False
+    for box in sorted({tuple(round(one[name]) for name in ('x0', 'top', 'x1', 'bottom')) for one in page.images}):
+        x0, y0, x1, y1 = (int(max(0, at)) for at in ((box[0] - left) * x, (box[1] - top) * y, min((box[2] - left) * x, image.width), min((box[3] - top) * y, image.height)))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        crop = image.crop((x0, y0, x1, y1))
+        paper = text_lines.is_paper(crop)
+        (papers if paper else photos).append((x0, y0, x1, y1))
+        if x1 - x0 < text_lines.LONGEST * text_lines.POINT:  # 글줄이 들어갈 수 없는 그림
+            continue
+        part = text_lines.find_text(crop, [(a - x0, b - y0, c - x0, d - y0) for a, b, c, d in hidden if a < x1 and c > x0 and b < y1 and d > y0], paper)
+        if part:
+            many, lined = many or part[0], lined or part[2]
+            boxes.append((*box, at_edge(page, box[1])))
+            tops.append(height + (y0 / text_lines.LONG + part[1]) * long)
+    if many or not papers and not page.curves:
+        return (many, min(tops), () if many else tuple(boxes), lined) if tops else None
+    found = text_lines.find_text(image, hidden + photos)
+    if found:
+        tops.append(height + found[1] * long)
+        if found[0] or page.curves:  # 도형으로 바꾼 글은 자리를 모른다
+            boxes = []
+        elif not boxes:
+            boxes = [(*(round(at) for at in (x0 / x + left, y0 / y + top, x1 / x + left, y1 / y + top)), at_edge(page, y0 / y + top)) for x0, y0, x1, y1 in papers]
+    return (bool(found and found[0]), min(tops), tuple(boxes), lined or bool(found and found[2])) if tops else None
 
 
 def own_tables(page, other):
@@ -317,25 +491,27 @@ def upright_page(page):
 
 
 def read_pages(source):
-    """쪽마다 {page, lines, tables, grids, picture, rows, written}을 차례로 내보낸다."""
+    """쪽마다 {page, lines, tables, grids, picture, rows, work, written}을 차례로 내보낸다."""
     held = []  # 다음 쪽으로 이어질 수 있어 아직 내보내지 않은 쪽들
-    with pdfplumber.open(io.BytesIO(source)) as document:
+    with pdfplumber.open(io.BytesIO(source)) as document, drawn_from(source) as drawing:
         for page in document.pages:
             grids, places = [], []
             try:
                 lines, tables = read_page(page, grids, places)
                 picture, rows = picture_share(page), text_rows(page)
+                drawn, work = bool(page.images or page.curves), typed_work(lines, places, rows, page)
             except Exception:  # 한 쪽이 깨져도 나머지는 읽는다. 글을 못 꺼낸 쪽은 그림으로 읽어 보고, 그래도 안 되면 화면에 알린다
-                lines, tables, grids, places, picture, rows = [], [], [], [], 1, set()
-            # 작업 문장이 둘 이상이고 본문은 짧은 쪽만 그림 안을 본다. 다른 쪽은 mark_scans가 이 값을 쓰지 않는다
-            written = False
-            if picture >= PICTURE and sum(row[3] for row in rows) > 1 and sum(len(row[1]) for row in rows if not row[2]) < SCAN_CHARS * picture:
+                lines, tables, grids, places, picture, rows, drawn, work = [], [], [], [], 1, set(), True, set()
+            written = None
+            if drawn and rows:  # 글자가 전혀 없는 쪽은 그림 안을 보지 않고 정한다
                 try:
-                    written = written_picture(source, page)
+                    written = written_picture(drawing(), page)
+                    if written and work_cell and fills_work(written[2], places):  # 한 단계뿐이면 그림에는 한 칸의 글만 있다
+                        written = (*written[:3], True)
                 except Exception:  # 그리지 못하면 전처럼 읽지 않고 원문을 보라고 알린다
                     logging.exception('%s쪽의 그림을 살펴보지 못함', page.page_number)
             current = {'page': page.page_number, 'lines': lines, 'tables': tables, 'grids': grids, 'picture': picture,
-                       'rows': rows, 'written': written, 'table_notes': {}, 'places': places, 'moved': {}}
+                       'rows': rows, 'work': work, 'written': written, 'table_notes': {}, 'places': places, 'moved': {}}
             page.close()
             if held and not goes_on(held[-1], current):
                 yield from map(upright_page, held)

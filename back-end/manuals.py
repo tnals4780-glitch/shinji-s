@@ -281,12 +281,16 @@ def read_source(row):
 
 
 UNREAD = '그림에서 글자를 읽지 못한 쪽'
+MISSED = '그림에 글이 보이는데 작업 내용을 읽지 못한 쪽'
 MARK = re.compile(r'\[(?:판독불가|병합)\]')  # ai/ai/prompts/pdf_image_text.md가 읽지 못한 칸과 이어진 칸에 적게 하는 표시
 
 
+BULLET = re.compile(r'^\s*(?:※|[-–—•·*■□●○▶]\s)\s*(?![\s\d])')  # AI는 줄 앞의 기호를 빼고 읽기도 한다. "- 5 mm"는 음수일 수 있어 그대로 둔다
+
+
 def row_key(*rows):
-    """같은 행인지 견줄 (글, 숫자, 칸 경계, 줄 경계). 띄어쓰기와 빈칸, 쌍점은 무시한다. 숫자는 따로 견줘 12.5와 2.5를 다른 행으로 본다."""
-    rows = [MARK.sub('', row) for row in rows]
+    """같은 행인지 견줄 (글, 숫자, 칸 경계, 줄 경계). 띄어쓰기와 빈칸, 쌍점, 줄 앞의 기호는 무시한다. 숫자는 따로 견줘 12.5와 2.5를 다른 행으로 본다."""
+    rows = [BULLET.sub('', MARK.sub('', row)) for row in rows]
     text, cells, seams = '', set(), set()
     for row in rows:
         seams.add(len(text))
@@ -319,7 +323,7 @@ def new_rows(lines, text):
 
 def read_images(key, source, pages):
     """스캔 쪽의 글 {쪽 번호: 글}과 알릴 것 목록, 읽지 못한 까닭 {까닭: 쪽 번호들}. 그사이 매뉴얼을 지웠으면 None."""
-    found, unread, notes = {}, {}, {'그림에서 새로 읽은 글이 없는 쪽': [], '일부 글자를 알아보지 못한 쪽': [], '한 줄이 너무 길어 뺀 글이 있는 쪽': []}
+    found, unread, notes = {}, {}, {MISSED: [], '그림에서 새로 읽은 글이 없는 쪽': [], '일부 글자를 알아보지 못한 쪽': [], '한 줄이 너무 길어 뺀 글이 있는 쪽': []}
     try:
         from ai.llm.pdf_scan_tables import turn_page
     except ImportError:  # 표 방향 판정이 없는 AI 설치
@@ -344,12 +348,16 @@ def read_images(key, source, pages):
             notes['한 줄이 너무 길어 뺀 글이 있는 쪽'].append(number)
         if any('[판독불가]' in line for line in kept):
             notes['일부 글자를 알아보지 못한 쪽'].append(number)
-        if not any(row_key(line)[0] for line in kept):  # 빈 답
+        rows = new_rows(kept, text)
+        empty = not any(row_key(line)[0] for line in kept)
+        if page.get('written') and not page['work'] and (page['body'] or not empty) and pdf.only_cautions(rows):  # 글자로 있는 주의사항만 다시 읽었다
+            notes[MISSED].append(number)
+        elif empty:
             if page['body']:
                 notes['그림에서 새로 읽은 글이 없는 쪽'].append(number)
             else:
                 unread.setdefault('AI가 글자를 찾지 못했어요. 글자가 없거나 알아보기 어려운 그림이에요.', []).append(number)
-        elif rows := new_rows(kept, text):
+        if rows:
             if turn_page:
                 try:
                     rows, checks, previous_table = turn_page(rows, previous_table if previous_number == number - 1 else None)
@@ -373,8 +381,8 @@ def read_text(key, source, images=False):
         if not (read := read_images(key, source, scans)):
             return None
         found, notes, unread = read
-        # 스캔 쪽뿐인데 하나도 못 읽었으면 머리글만 남는다. 정리할 것이 없으므로 까닭을 알린다
-        if unread and not found and len({page['page'] for page in scans} | set(blank)) == len(pages):
+        # 스캔 쪽뿐인데 하나도 못 읽었으면 머리글이나 주의사항만 남는다. 정리할 것이 없으므로 까닭을 알린다
+        if unread and not found and not any(page['work'] for page in pages) and len({page['page'] for page in scans} | set(blank)) == len(pages):
             raise pdf.UnreadablePdf(f"스캔한 쪽에서 글자를 읽지 못했어요. {' '.join(unread)} 다시 시도하거나, 더 또렷한 PDF나 텍스트형 PDF로 올려 주세요.")
     elif scans:
         unread = {'스캔한 쪽인데 그림을 읽는 기능을 쓰지 못했어요.': [page['page'] for page in scans]}
@@ -382,9 +390,10 @@ def read_text(key, source, images=False):
         raise pdf.UnreadablePdf('글자를 읽을 수 없는 스캔본이에요. 텍스트형 PDF로 다시 올려 주세요.')
     sections = []
     for page in pages:
-        sections += pdf.sections(page)
+        typed, seen = pdf.sections(page), []
         if page['page'] in found:
-            sections.append({'locator': f"PDF {page['page']}쪽{llm.IMAGE_SUFFIX}", 'text': found[page['page']]})
+            seen = [{'locator': f"PDF {page['page']}쪽{llm.IMAGE_SUFFIX}", 'text': found[page['page']]}]
+        sections += seen + typed if page['above'] else typed + seen  # 단계의 차례는 쪽에 놓인 차례다
     sections = store.clean(sections)
     check = '빠진 작업이 있는지 원문에서 확인해 주세요.'
     notes = [f'{UNREAD}: {page_ranges(numbers)}. {reason} {check}' for reason, numbers in unread.items()] + notes

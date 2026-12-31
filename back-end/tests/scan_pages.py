@@ -204,6 +204,40 @@ def photo(low, high):
     return Image.blend(draw, grain, 0.1)
 
 
+def rails(rows=1):
+    """배전반 사진: 밝기가 조금씩 다른 벽에 가로 레일이 있고 그 사이에 납작한 부품이 있다. 글이 한두 줄 적힌 표와 닮았다."""
+    pick, image = random.Random(rows), Image.linear_gradient('L').resize((1000, 760)).point(lambda value: 120 + value * 90 // 255)
+    draw = ImageDraw.Draw(image)
+    for at in range(rows):
+        y = 200 + at * 260
+        for edge in (y, y + 74):
+            draw.rectangle((40, edge, 960, edge + 5), fill=45)
+        for part in range(70, 860, 270):
+            for x in range(part, part + 220, 13):
+                draw.rectangle((x, y + 24 + pick.randrange(6), x + pick.randrange(4, 9), y + 50 - pick.randrange(6)), fill=60)
+    return blurred(image, 1)
+
+
+def cabinet(seed=1):
+    """배전반 사진: 가로 레일과 세로 덕트가 엇갈리고 둘레에 표의 칸 줄이 걸려 있다. 단자대와 이름표는 칸에 적힌 글과 닮았다."""
+    pick, image = random.Random(seed), Image.linear_gradient('L').rotate(90 * seed).resize((1000, 760)).point(lambda value: 125 + value * 70 // 255)
+    draw = ImageDraw.Draw(image)
+    for x in (250, 520, 790):
+        draw.rectangle((x, 0, x + 5, 760), fill=55)
+    for y in (60, 230, 400, 570, 720):
+        draw.rectangle((0, y, 1000, y + 5), fill=45)
+    for y in (60, 230, 400, 570):
+        for x in (20, 275, 545, 815):
+            for pin in range(x, x + 160, 13):
+                draw.rectangle((pin, y + 60 + pick.randrange(6), pin + pick.randrange(4, 9), y + 86 - pick.randrange(6)), fill=60)
+        x = pick.choice((20, 275, 545, 815))
+        draw.rectangle((x, y + 105, x + 130, y + 145), fill=235)
+        draw.text((x + 8, y + 108), pick.choice(('TB1-04', 'MC-3', 'RY-12')), font=ImageFont.load_default(28), fill=20)
+    image = blurred(image, 1)
+    ImageDraw.Draw(image).rectangle((0, 0, 999, 759), outline=0, width=3)
+    return image
+
+
 def drawing(marks):
     """상자와 원으로 된 도면. marks만큼 부품 번호와 치수를 흩어 적는다."""
     pick, (image, draw) = random.Random(marks), sheet()
