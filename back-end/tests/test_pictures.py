@@ -3,6 +3,7 @@
 실행: python -B -m unittest discover -s back-end/tests
 """
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_waiting_and_cautions as base  # noqa: E402
-from scan_pages import lines  # noqa: E402
+from scan_pages import lines, write_pdf  # noqa: E402
 
 scan, setUpModule = base.scan, base.setUpModule
 BOX = (36, 72.5, 300.25, 400)
@@ -98,11 +99,43 @@ class PictureTest(base.Case):
         self.assertEqual(len(self.given), 4)
         self.assertEqual(self.saved(doc, self.steps(doc, image='사진 이름'))['outline'][0]['image'], '사진 이름')
 
-    def test_deleted_step_leaves_its_numbers_in_the_log(self):
+    def test_numbers_return_with_a_deleted_step(self):
+        """지운 단계를 다음 저장에서 같은 원문으로 다시 넣으면 그림 번호도 돌아온다. 그 뒤에 뺀 번호는 다시 돌아오지 않는다."""
+        one, two, new = (add(self.key, 1, BOX, name) for name in ('하나', '둘', '새것'))
+        doc = self.saved(self.doc, self.steps(pictures=[two, one]))
+        gone = {key: value for key, value in self.steps(doc)[0].items() if key not in ('id', 'pictures')}
+        doc = self.saved(doc, self.steps(doc)[1:], removed=[{'id': 1, 'reason': '필요 없음'}])
+        self.assertIn(('지운 단계의 그림 번호', f'{two}, {one}', ''), [(row['항목'], row['전 값'], row['새 값']) for row in self.log()])
+        self.assertEqual([step['pictures'] for step in doc['outline']], [[], [], []])
+        back = self.fixed(doc, [gone, *self.steps(doc)])
+        self.assertEqual([step['pictures'] for step in back['outline']], [[two, one], [], [], []])
+        self.assertEqual((self.log()[-1]['항목'], self.log()[-1]['새 값']), ('그림 번호', f'{two}, {one}'))
+        doc = self.saved(back, self.steps(back, pictures=[one]))
+        self.assertEqual(self.saved(doc, self.steps(doc, detail='1) 전원을 끈다. '))['outline'][0]['pictures'], [one])
+        doc = self.saved(doc, self.steps(doc)[1:], removed=[{'id': 1, 'reason': '또 지움'}])  # 마지막에 지운 때의 번호만 돌아온다
+        doc = self.fixed(doc, [{**gone, 'pictures': [new]}, *self.steps(doc)])
+        self.assertEqual(doc['outline'][0]['pictures'], [new, one])
+
+    def test_other_steps_do_not_get_returned_numbers(self):
         one = add(self.key, 1, BOX)
         doc = self.saved(self.doc, self.steps(pictures=[one]))
-        self.saved(doc, self.steps(doc)[1:], removed=[{'id': 1, 'reason': '필요 없음'}])
-        self.assertIn(('그림 번호', str(one), ''), [(row['항목'], row['전 값'], row['새 값']) for row in self.log()])
+        doc = self.saved(doc, self.steps(doc)[1:], removed=[{'id': 1, 'reason': '필요 없음'}])
+        doc = self.fixed(doc, self.steps(doc, detail='2) 볼트를 천천히 푼다.'))
+        self.assertEqual([step['pictures'] for step in doc['outline']], [[], [], []])
+
+    def test_add_says_what_is_wrong(self):
+        error = sys.modules['pictures'].PictureError
+        for why, args in {'200자까지': (1, BOX, '가' * 201), '2쪽이 없어요': (2, BOX), '0쪽이 없어요': (0, BOX), '1.5쪽이 없어요': (1.5, BOX),
+                          '자리가 1쪽을 벗어났어요': (1, (0, 0, 595.4, 100)), '1쪽을 벗어났어요': (1, (0, 0, 100, 9999)),
+                          **{f'자리가 잘못됐어요.*{re.escape(str(box))}': (1, box) for box in (
+                              (10, 10, 10, 20), (20, 10, 10, 20), (10, 20, 20, 10), (-1, 0, 5, 5), (5.001, 0, 5.004, 9), (0, 0, float('nan'), 5),
+                              (float('nan'), 0, 5, 5), (0, 0, float('inf'), 5), (1, 2, 3), ('가', 0, 5, 5), (None, 0, 5, 5), None)}}.items():
+            with self.subTest(why), self.assertRaisesRegex(error, why):
+                add(self.key, *args)
+        with self.assertRaisesRegex(error, '매뉴얼을 찾지'):
+            add(99999, 1, BOX)
+        self.assertEqual(scan.store.one('SELECT count(*) AS n FROM wisync.manual_pictures WHERE manual_id=%s', (self.key,))['n'], 0)
+        add(self.key, 1, (0, 0, *scan.pdf.page_sizes(write_pdf([[]]))[0]), '가' * 200)  # 쪽 전체와 200자는 된다
 
     def test_wrong_number_from_the_ai(self):
         make = scan.llm.module.make_steps
@@ -110,7 +143,7 @@ class PictureTest(base.Case):
         def with_picture(number):
             def steps(*args):
                 result = make(*args)
-                result['steps'][0]['pictures'] = [number]
+                result['steps'][0]['pictures'] = [number, number]
                 return result
             return mock.patch.object(scan.llm.module, 'make_steps', steps)
 
