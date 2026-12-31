@@ -10,6 +10,7 @@ ROWS = ["배선 작업", "1. 전원을 내린다.", "주의: 젖은 손으로 �
         "3. 단자를 전선 끝까지", "밀어 넣는다.", "규격: R5.5", "4. 덮개를 닫는다."]
 QUOTES = ["\n".join(ROWS[1:3]), "\n".join(ROWS[3:5]), "\n".join(ROWS[5:8]), ROWS[8]]
 LEFT = "번호가 있는 원문이 단계에서 누락됐습니다."
+TITLE = "쪽 제목으로 보고 단계에 넣지 않은 글이 있는 쪽: 1쪽. 작업이 적혀 있는지 원문에서 확인해 주세요."
 
 
 def quotes(steps):
@@ -33,7 +34,7 @@ class DivideTest(unittest.TestCase):
                 self.assertEqual([(step["tool"], step["spec"], step["caution"]) for step in steps],
                                  [("", "", ROWS[2]), ("스트리퍼", "", ""), ("", "R5.5", ""), ("", "", "")])
                 self.assertEqual([step["issues"] for step in steps], [[]] * 4)
-                self.assertEqual(notes, ["PDF 1쪽 1행: 어느 단계에도 포함되지 않은 원문을 확인하세요."])
+                self.assertEqual(notes, [TITLE])
 
     def test_text_after_a_number_starts_with_a_digit(self):
         for rows in (["4.1 전원을 올린다.", "4.2 10분 동안 돌린다.", "4.3 15분 뒤에 온도를 다시 잰다."], ["2-1 줄을 건다.", "2-2 2인 1조로 든다."]):
@@ -199,7 +200,7 @@ class SequenceTest(unittest.TestCase):
                 self.assertEqual(quotes(steps), [rows[1], "\n".join(rows[2:4]), rows[4]])
                 self.assertEqual([step["tool"] for step in steps], ["", "풀러", ""])
                 # 첫 번호 위의 쪽 제목은 단계가 아니다. 모델이 따로 골라도 같다.
-                self.assertEqual(notes, ["PDF 1쪽 1행: 어느 단계에도 포함되지 않은 원문을 확인하세요."])
+                self.assertEqual(notes, [TITLE])
                 self.assertEqual(quotes(read(answer((1, 1, None), (2, 5, None)), *rows)[0]), quotes(steps))
                 # 빠뜨린 번호는 한 번 더 묻고, 그래도 없으면 알린다.
                 model = answer((2, 2, None))

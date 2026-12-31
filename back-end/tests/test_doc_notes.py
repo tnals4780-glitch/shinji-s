@@ -23,6 +23,7 @@ UNREAD = '그림에서 글자를 읽지 못한 쪽: 1~2쪽. 답이 너무 오래
 MISSED = 'PDF 2쪽 3행: 번호가 있는 원문이 단계에서 누락됐습니다.'
 PHOTOS = '그림이 있는 쪽: 1~3, 7쪽 외 12쪽. 글자가 있는 쪽이라 그림 속 글자는 읽지 않았어요. 그림에만 있는 값이 있는지 원문에서 확인해 주세요.'
 NO_PICTURE = '단계에 넣을 그림을 찾지 못했어요. 필요한 그림은 "전체 내용 보기·수정"에서 넣어 주세요.'
+TITLES = '쪽 제목으로 보고 단계에 넣지 않은 글이 있는 쪽: 1~6, 9쪽. 작업이 적혀 있는지 원문에서 확인해 주세요.'
 MANY = '3단계는 찾은 그림이 60개라 앞의 50개만 넣었어요.'
 STEPS = '1. 받침대를 올린다.', '2. 덮개를 닫는다.'
 
@@ -81,7 +82,7 @@ class NoteCase(Case):
 
 class KindTest(unittest.TestCase):
     def test_only_whole_known_sentences_are_general(self):
-        for text in (PHOTOS, PHOTOS.replace(' 외 12쪽', ''), NO_PICTURE, MANY):
+        for text in (PHOTOS, PHOTOS.replace(' 외 12쪽', ''), TITLES, NO_PICTURE, MANY):
             self.assertTrue(notes.is_general(text), text)
             for changed in (text + ' ' + COLUMN, text + ' ', ' ' + text, text[:-1], text.replace('요', '오', 1), text + '\r' + COLUMN, text + '\u2028' + MISSED, text + '\n'):
                 self.assertFalse(notes.is_general(changed), changed)

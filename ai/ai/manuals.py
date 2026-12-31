@@ -22,7 +22,7 @@ from ai.llm.local import LocalModelError
 from ai.llm.pdf_fields import JUDGES, fastener_size, is_label_row, labeled_values, owns_label, part_code, trim, used_tools, without_torque, without_unused
 from ai.llm.pdf_labels import WORK_NAME, heading_name, is_labeled, read_label
 from ai.llm.pdf_parts import (
-    DEPTH, SENTENCE, Block, _column_kind, _mark, _said, _wraps, carried_tables, contents_rows, heading_text, in_letters, is_blank, is_caution, item_rows, listed_things, parts_of, read_layout, mixed_spec, sentence_starts, split_rows, table_facts,
+    DEPTH, GENERIC_TITLE, SENTENCE, Block, _column_kind, _mark, _said, _wraps, carried_tables, contents_rows, heading_text, in_letters, is_blank, is_caution, item_rows, listed_things, parts_of, read_layout, mixed_spec, sentence_starts, split_rows, table_facts,
     table_header, title_rows, told_sections, unknown_columns,
 )
 from ai.llm.pdf_review import review_pdf
@@ -31,7 +31,7 @@ from ai.llm.pdf_retrieval import (
     _compact, _query_plan, is_plain_operation, listed_rows, tells_work, _contents_rows,
     answer_pdf_question_pages, describe_citation, prepare_pdf_step_input, read_page_text, tells_doing,
 )
-from ai.llm.pdf_tables import NOT_WORK, rows_over_tables, work_cell
+from ai.llm.pdf_tables import NOT_WORK, rows_at_top, rows_over_tables, work_cell
 from ai.llm.pdf_vision import IMAGE_LOCATOR_SUFFIX, IMAGE_REVIEW_ISSUE, has_artwork, read_image_section
 
 # 모델 문맥(num_ctx 4096)에 지시문과 함께 들어가도록 한 번에 보내는 원문을 제한한다.
@@ -53,6 +53,9 @@ DIVIDED = "번호를 보고 나눈 단계입니다. 작업이 맞는지 원문�
 SPLIT = "문장을 보고 나눈 단계입니다. 앞 단계와 한 작업인지 원문에서 확인하세요."
 # 쪽마다 한 줄로 알린다.
 UNKNOWN_COLUMN = "열은 규격이나 공구로 읽지 않았습니다. 원문을 확인하세요."
+LEFT_NUMBERED = "번호가 있는 원문이 단계에서 누락됐습니다."
+LEFT = "어느 단계에도 포함되지 않은 원문을 확인하세요."
+NO_STEPS = "작업 단계를 확인할 수 없습니다."
 CONTENTS = "목차로 보고 단계로 만들지 않았습니다. 작업이 들어 있는지 원문에서 확인하세요."
 # 내용 확인·직접 수정 화면(front-end review.js, edit.js)이 읽고 되돌려 보내는 칸의 길이
 TITLE_LIMIT = 180
@@ -487,13 +490,13 @@ def _uncovered(prepared, used, locator, unread, skip=()):
         if row["id"] in used:
             continue
         if row["id"] in prepared["numbered_line_ids"]:
-            warnings.append(f"{locator} {row['id']}행: 번호가 있는 원문이 단계에서 누락됐습니다.")
+            warnings.append(f"{locator} {row['id']}행: {LEFT_NUMBERED}")
         elif row["id"] in prepared["attribute_line_ids"]:
             warnings.append(f"{locator} {row['id']}행: {UNLINKED}")
         else:
-            warnings.append(f"{locator} {row['id']}행: 어느 단계에도 포함되지 않은 원문을 확인하세요.")
+            warnings.append(f"{locator} {row['id']}행: {LEFT}")
     if lines and not used.intersection(row["id"] for row in prepared["lines"]):
-        warnings.append(f"{locator} {lines[0]['id']}행부터 작업 단계를 확인할 수 없습니다.")
+        warnings.append(f"{locator} {lines[0]['id']}행부터 {NO_STEPS}")
     return warnings
 
 
@@ -745,7 +748,7 @@ def _section_steps(section, reader, numbers, contents=(), carried=None):
     layout = replace(layout, rows=rows,
                      **{name: {row: title for row, title in getattr(layout, name).items() if row not in skip} for name in ("headings", "titles")})
     for row in sorted(skip.difference(contents)):
-        warnings.append(f"{locator} {row}행: " + ("번호가 있는 원문이 단계에서 누락됐습니다." if _mark(texts[row])[1] else "어느 단계에도 포함되지 않은 원문을 확인하세요."
+        warnings.append(f"{locator} {row}행: " + (LEFT_NUMBERED if _mark(texts[row])[1] else LEFT
                                                  if row in told else UNLINKED))
     items, notes, unread, titles = _work_spans(layout, header, locator, reader, skip)
     layout.headings.update(titles)
@@ -758,7 +761,7 @@ def _section_steps(section, reader, numbers, contents=(), carried=None):
         warnings.append(f"{locator}: {', '.join(unknown)} {UNKNOWN_COLUMN}")
     for table in layout.tables:
         items += [_Span(list(rows), table=table) for rows in table.steps]
-        warnings += [f"{locator} {row}행: 어느 단계에도 포함되지 않은 원문을 확인하세요." for row in table.left]
+        warnings += [f"{locator} {row}행: {LEFT}" for row in table.left]
         place = locator if locator.endswith("표") else f"{locator} {table.rows[0]}~{table.rows[-1]}행"
         if table.said and not table.steps:
             warnings.append(f"{place}: {NOT_WORK}")
@@ -863,8 +866,64 @@ def _section_steps(section, reader, numbers, contents=(), carried=None):
             if row not in covered and row not in layout.headings and any(
                     tells_doing(cell.strip()) and not is_caution(cell.strip()) or work_cell(cell) and
                     re.search(r"[가-힣][을를]\s+.+(?:것|함)[.。]?\s*$", cell) for cell in source.split("|")):
-                warnings.append(f"{locator} {row}행: 어느 단계에도 포함되지 않은 원문을 확인하세요.")
+                warnings.append(f"{locator} {row}행: {LEFT}")
     return result, warnings, unread
+
+
+def _is_generic(text):
+    """ "2. 작업 순서"처럼 아래에 작업이 있다는 것만 알리는 행."""
+    return bool(GENERIC_TITLE.fullmatch(_mark(text)[2].strip(" :：[]<>")))
+
+
+def _without_titles(sections, owners, warnings, pdf):
+    """쪽 제목과 "2. 작업 순서"를 빠진 작업으로 알린 줄을 정리한 경고. 단계는 바꾸지 않는다. 쪽의 글에만 쓰고 표와 이미지 판독에는 쓰지 않는다.
+
+    - 쪽 제목: 쪽의 첫 행이고 번호나 숫자가 없는 이름이다. 글의 모양은 "커버 분리"와 같을 수 있어 자리로 가린다. 그 쪽에서 작업을 찾았고 "2. 작업 순서" 아래도 찾았을 때만 어느 쪽인지 한 줄로 모아 알린다.
+    - "2. 작업 순서": 바로 아래에서나 같은 쪽의 이미지 판독에서 작업을 찾았을 때만 뺀다. 못 찾았으면 그 아래가 빠진 것이다.
+    pdf: 원본의 바이트. 위에 표나 큰 그림이 있는 행은 쪽 제목으로 보지 않는다. 없으면 글의 차례만 본다.
+    """
+    works = {place for place, step in owners.items() if step["detail"] and not all(map(_is_generic, step["quote"].splitlines()))}
+    pictured = {locator.removesuffix(IMAGE_LOCATOR_SUFFIX) for locator, _ in works if locator.endswith(IMAGE_LOCATOR_SUFFIX)}
+    worked = {locator.partition("쪽")[0] + "쪽" for locator, _ in works}
+    mixed = {locator.partition("쪽")[0] + "쪽" for locator in (section["locator"] for section in sections) if not locator.endswith("쪽")}  # 표나 이미지 판독도 있는 쪽
+    pages = {section["locator"]: section["text"].splitlines() for section in sections if section["locator"].endswith("쪽")}
+    number_of = lambda locator: int(re.search(r"\d+", locator)[0])
+    tops, gone, empty, told = {}, set(), set(), set(warnings)
+    for locator, lines in pages.items():
+        for row, text in enumerate(lines, 1):
+            if not _is_generic(text):
+                continue
+            below = next((place for place in range(row + 1, len(lines) + 1) if (step := owners.get((locator, place))) is None or step["detail"]), 0)
+            if locator in pictured or (locator, below) in works:
+                gone |= {f"{locator} {row}행: {LEFT}", f"{locator} {row}행: {LEFT_NUMBERED}"}
+            else:
+                empty.add(locator)  # 모델이 이 행을 단계로 골라 따로 알리지 않는 때도 있으므로 쪽 제목도 그대로 알린다.
+        # 문서번호처럼 전부터 알리지 않는 행은 세지 않는다.
+        shown = prepare_pdf_step_input({"lines": [{"id": row, "text": text} for row, text in enumerate(lines, 1)]})[0]["lines"]
+        if locator in worked - empty and shown and f"{locator} {shown[0]['id']}행: {LEFT}" in told:
+            top = shown[0]["text"]
+            if heading_text(top) and not re.search(r"\d", top) and not _mark(top)[1] and not _is_generic(top):
+                tops[locator] = shown[0]["id"]
+    if pdf and (unsure := tops.keys() & mixed):
+        clear = rows_at_top(pdf, {number_of(locator): [line.strip() for line in pages[locator]] for locator in unsure})
+        tops = {locator: row for locator, row in tops.items() if locator not in unsure or row in clear.get(number_of(locator), ())}
+    gone |= {f"{locator} {row}행: {LEFT}" for locator, row in tops.items()}
+    kept = [note for note in warnings if note not in gone]
+    # 남은 줄이 제목뿐이었고 그림에서 작업을 찾았으면 글에 작업이 없는 것이 맞다.
+    left = {found[1] for note in kept if (found := re.match(r"(PDF \d+쪽) \d+(?:~\d+)?행: ", note))}
+    kept = [note for note in kept if not ((found := re.fullmatch(rf"(PDF \d+쪽) \d+행부터 {NO_STEPS}", note)) and found[1] in pictured - left)]
+    return kept + ([f"쪽 제목으로 보고 단계에 넣지 않은 글이 있는 쪽: {_page_ranges(map(number_of, tops))}. 작업이 적혀 있는지 원문에서 확인해 주세요."] if tops else [])
+
+
+def _page_ranges(numbers):
+    """1, 2, 3, 7 → "1~3, 7쪽". 서버의 page_ranges와 같은 모양이다."""
+    groups = []
+    for number in sorted(numbers):
+        if groups and groups[-1][1] == number - 1:
+            groups[-1][1] = number
+        else:
+            groups.append([number, number])
+    return ", ".join(str(first) if first == last else f"{first}~{last}" for first, last in groups) + "쪽"
 
 
 _NAMED_NUMBER = re.compile(r"\W*[^|:：]{1,40}?\s*[:：]\s*(?=[^|:：]*\d)[^|:：]{1,40}")
@@ -941,6 +1000,7 @@ def analyze_sections(sections, client, pdf=None):
         gone = set(map(id, lists))
         outline = [step for step in outline if id(step) not in gone]
         owners = {place: step for place, step in owners.items() if id(step) not in gone}
+    warnings = _without_titles(sections, owners, warnings, pdf)
     if outline:
         try:
             warnings.extend(review_pdf(sections, owners, client))

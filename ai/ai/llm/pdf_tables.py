@@ -13,7 +13,7 @@ from ai.llm.pdf_labels import WORK_NAME, heading_name
 from ai.llm.pdf_parts import (
     SENTENCE, _column_kind, _is_label, _name_row, _names_work, _process_title, _said, column_values, is_blank, is_caution, is_caution_heading, marker, names_columns, table_header,
 )
-from ai.llm.pdf_retrieval import ADDED, TOLD, WORK_COLUMNS, prepare_pdf_step_input, tells_doing
+from ai.llm.pdf_retrieval import ADDED, TOLD, WORK_COLUMNS, large_images, prepare_pdf_step_input, tells_doing
 
 INDEX = re.compile(r"(?:단계|step)?\s*\d{1,3}[.)]?|[A-Z][.)]?|[가나다라마바사아자차카타파하][.)]?|[①-⑳⑴-⒇]|[(（]\d{1,2}[)）]|[가-힣A-Z]-?\d{1,2}|\d{1,2}-\d{1,2}", re.I)
 WORK_LIKE = re.compile(r"(?:할\s*일|요령|방법|동작|절차|조치|지시|내용|행동)(?:\s*(?:사항|내용))?$|^작업")
@@ -267,7 +267,7 @@ def read_tables(section, taken=(), carried=None):
 
 
 def _places(pdf, numbers):
-    """쪽마다 (쪽 번호, 표 밖의 글 줄, 글이 든 표의 자리). 서버(back-end/pdf.py의 read_page)와 같은 방법으로 읽는다."""
+    """쪽마다 (쪽 번호, 표 밖의 글 줄, 글이 든 표의 자리, 큰 그림의 자리). 서버(back-end/pdf.py의 read_page)와 같은 방법으로 읽는다."""
     import pdfplumber  # 자리를 볼 쪽이 있을 때만 불러온다.
 
     try:
@@ -280,10 +280,17 @@ def _places(pdf, numbers):
                     left <= (item["x0"] + item["x1"]) / 2 <= right and top <= (item["top"] + item["bottom"]) / 2 <= bottom
                     for left, top, right, bottom in boxes))
                 yield (number, [line for line in outside.extract_text_lines() if line["text"].strip()],
-                       [box for box, table in zip(boxes, tables) if any(cell and cell.strip() for row in table.extract() for cell in row)])
+                       [box for box, table in zip(boxes, tables) if any(cell and cell.strip() for row in table.extract() for cell in row)],
+                       large_images(page))
                 page.close()
     except Exception:  # 손상된 PDF는 pdfminer 안에서 여러 종류의 오류를 낸다. 자리를 모르면 제목을 가리지 못할 뿐이므로 분석은 이어 간다.
         return
+
+
+def rows_at_top(pdf, texts):
+    """{쪽: 그 위에 표나 큰 그림이 없는 글의 행 번호}. texts는 {쪽: 글의 행}. 원본에서 읽은 글이 다르면 자리를 알 수 없으므로 넣지 않는다."""
+    return {number: {row for row, line in enumerate(lines, 1) if not any(box[3] <= (line["top"] + line["bottom"]) / 2 for box in [*tables, *images])}
+            for number, lines, tables, images in (_places(pdf, texts) if texts else ()) if [line["text"].strip() for line in lines] == texts[number]}
 
 
 def rows_over_tables(pdf, sections):
@@ -297,7 +304,7 @@ def rows_over_tables(pdf, sections):
             else:
                 texts[int(place[1])] = lines
     pages = [number for number, works in tables.items() if any(_name_row(text) and (any(works.values()) or not _names_work(marker(text)[2])) for text in texts.get(number, ()))]
-    for number, lines, boxes in _places(pdf, pages) if pages else ():
+    for number, lines, boxes, _ in _places(pdf, pages) if pages else ():
         if [line["text"].strip() for line in lines] != texts[number]:
             continue  # 원본에서 읽은 글이 넘어온 글과 다르면 행 번호를 믿을 수 없다.
         for index, (left, top, right, _) in enumerate(boxes, 1):

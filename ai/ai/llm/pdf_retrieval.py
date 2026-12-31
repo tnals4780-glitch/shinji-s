@@ -687,6 +687,14 @@ def _page_rows(page):
     return [line for line in lines if line]
 
 
+def large_images(page):
+    """보이는 쪽 넓이의 3%가 넘는 그림의 자리. 로고처럼 작은 그림은 뺀다."""
+    left, top, right, bottom = page.cropbox
+    area = (right - left) * (bottom - top) * 0.03
+    return [(image["x0"], image["top"], image["x1"], image["bottom"]) for image in page.images
+            if max(0, min(image["x1"], right) - max(image["x0"], left)) * max(0, min(image["bottom"], bottom) - max(image["top"], top)) >= area]
+
+
 def read_page_text(page, number):
     """Keep the pdfplumber page in the source list even when its text layer is empty."""
     locator = f"PDF {number}쪽"
@@ -703,9 +711,7 @@ def read_page_text(page, number):
             warnings.append(f"{locator}: 텍스트의 판독 불가 문자를 원문에서 확인하세요.")
         if any(not char["upright"] and char["text"].strip() for char in page.chars):
             warnings.append(f"{locator}: 옆으로 누운 글은 순서가 섞일 수 있습니다. 원문에서 확인하세요.")
-        area = (right - left) * (bottom - top) * 0.03
-        if any(max(0, min(image["x1"], right) - max(image["x0"], left))
-               * max(0, min(image["bottom"], bottom) - max(image["top"], top)) >= area for image in page.images):
+        if large_images(page):
             warnings.append(f"{locator}: 이미지 안의 텍스트는 미판독 상태입니다. 원본을 확인하세요.")
     return {"locator": locator, "text": "\n".join(lines)}, warnings
 
