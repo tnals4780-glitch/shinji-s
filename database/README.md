@@ -31,7 +31,7 @@ database/
 │     ├─ postgres.py           PostgreSQL 접속, 마이그레이션 적용(SHA-256 고정)
 │     ├─ cli.py                운영 명령 (migrate, import, exchange, create-admin, reset-password, disable, enable, terminate)
 │     ├─ accounts.py           관리자 ID 생성, 비밀번호 초기화, 이용 정지·해제, 퇴사 처리
-│     └─ roster.py, exchange.py 사원 명단 CSV·기업별 파일 반입
+│     └─ roster.py, exchange.py 사원 명단 CSV·기업별 파일 반입(미리보기 검사, 매뉴얼 4.3절)
 ├─ migrations/
 │  ├─ postgresql/
 │  │  ├─ 001_employee_directory.sql, 002_directory_exchange.sql, 003_key_names.sql
@@ -47,7 +47,7 @@ database/
 │  │  └─ grants/ app.sql, directory_004.sql, exchange.sql (004 이후) / directory.sql (004 이전 전용)
 │  └─ sqlite/ 001~012 (현재 쓰지 않음, 보존)
 ├─ rollback/  postgresql_012_down.sql, postgresql_011_down.sql, postgresql_010_down.sql, postgresql_009_down.sql, postgresql_008_down.sql, postgresql_007_down.sql, postgresql_006_down.sql, postgresql_005_down.sql, postgresql_004_down.sql, postgresql_003_down.sql, sqlite_012_down.sql
-├─ tests/check_postgres_004.py (003~007 시험), check_postgres_008.py (008 시험), check_postgres_009.py (009 시험), check_postgres_010.py (010 시험, 백엔드 시청 SQL 포함), check_postgres_011.py (011 시험, 앱 계정 직접 접속, 백엔드 사본 켜기), check_postgres_012.py (012 시험, 두 연결 동시 등록 재현·차단, 백엔드 사본 켜기), check_postgres_remove_employee.py (운영자 역할의 미가입 사원 지우기 권한, 백엔드 사본 켜기) — 테스트용 PostgreSQL 전용
+├─ tests/check_postgres_004.py (003~007 시험), check_postgres_008.py (008 시험), check_postgres_009.py (009 시험), check_postgres_010.py (010 시험, 백엔드 시청 SQL 포함), check_postgres_011.py (011 시험, 앱 계정 직접 접속, 백엔드 사본 켜기), check_postgres_012.py (012 시험, 두 연결 동시 등록 재현·차단, 백엔드 사본 켜기), check_postgres_remove_employee.py (운영자 역할의 미가입 사원 지우기 권한, 백엔드 사본 켜기), check_postgres_roster.py (사원 CSV 미리보기의 관리자 ID 겹침·이상한 번호 검사) — 테스트용 PostgreSQL 전용
 ├─ drafts/   pgvector 시절 단계 임베딩 초안·옮기기 SQL·옛 시험·패치(MSVC 설치 보류로 보류 중, 커밋 대상 아님)
 └─ docs/ manual/README.md, changelog.md, design-draft.md, EMPLOYEE_DIRECTORY.md
 ~~~

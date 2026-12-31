@@ -390,6 +390,26 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
 
 9. 데이터까지 되돌리려면 11장의 복구 절차로 004 적용 전 백업을 복원합니다.
 
+**001·002 되돌리기(파일 없음).** `database/rollback/`에는 003~012의 되돌리기 파일만 있고 001·002 파일은 없습니다. 001·002는 빈 DB에 `wisync` 스키마와 사원 명단 표(001: 부서·사원·계정·세션·반입 기록, 002: 기업별 반입 설정·대응표·수신 기록)를 처음 만드는 번호라, 그 아래 상태는 "`wisync`가 없는 DB"이기 때문입니다. 001 파일 머리의 안내대로 스키마째 지웁니다. **사원 명단과 계정을 포함한 `wisync`의 모든 표와 행이 사라지므로** 11장대로 백업하고 별도 승인을 받은 뒤에만 합니다.
+
+1. 위 2~8번으로 003까지 되돌립니다(`SELECT name FROM wisync.schema_migrations;` 결과가 `001_employee_directory.sql`, `002_directory_exchange.sql` 두 줄).
+2. 백엔드 표(`wisync_server`)가 있으면 먼저 처리합니다. 004 되돌리기는 다른 스키마가 `wisync`를 참조하면 멈추므로, 보통 이 단계까지 왔다면 `wisync_server`가 없거나 이미 정리된 DB입니다(백엔드 표의 처리는 다른 팀원 담당, 확인 필요).
+3. 스키마 소유자로 실행합니다.
+
+   ```sql
+   BEGIN;
+   DROP SCHEMA wisync CASCADE;
+   COMMIT;
+   ```
+
+   예상 결과: `BEGIN`, `NOTICE:  drop cascades to 12 other objects`(표 수만큼, 001·002만 남은 DB), `DROP SCHEMA`, `COMMIT`. 적용 기록 `schema_migrations`도 `wisync` 안에 있어 함께 지워집니다.
+
+4. 다시 쓰려면 3.1절의 `migrate`를 실행합니다. 001부터 012까지 모두 새로 적용됩니다(예상 결과 `처리 완료`, 적용 기록 12줄).
+
+DB 전체를 처음 상태로 돌리는 더 단순한 방법은 PostgreSQL 관리자가 DB를 지우고 2.2절 5번부터 새로 만드는 것입니다(`DROP DATABASE`, 백업과 승인 필수).
+
+2026-12-30 임시 PostgreSQL 19(저장소 밖)에서 확인: 001~012 적용 → 012~003 되돌리기 각각 종료 코드 0 → 적용 기록 `001_employee_directory.sql,002_directory_exchange.sql` → 위 3번 → `drop cascades to 12 other objects`, `wisync` 스키마 0개 → `migrate` `처리 완료`, 적용 기록 12줄. 같은 날 자료가 있는 DB(부서 1, 사원 3, 계정 3, 매뉴얼 1)에서 012~003 되돌리기 뒤 `migrate`로 다시 올린 구조(칼럼·제약·인덱스·함수·트리거·권한)가 새로 만든 DB와 같음(차이 0줄, 10차 검토).
+
 ### 3.3 시험 (테스트용 PostgreSQL)
 
 1. 시험 전용 클러스터를 만듭니다. **클러스터**는 PostgreSQL 데이터 폴더 하나와 그 서버 프로세스입니다. 저장소 밖의 임시 폴더에 만들고, 운영 서버와 겹치지 않는 포트(예: 55433)에서 `127.0.0.1`로만 받게 합니다. trust(비밀번호 없이 접속)는 시험 전용입니다.
@@ -413,9 +433,10 @@ $env:DATABASE_URL = 'host=127.0.0.1 port=5432 dbname=wisync user=wisync_operator
    .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_012
    .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_remove_employee
    .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_app_manuals
+   .\.venv\Scripts\python.exe -B -m database.tests.check_postgres_roster
    ```
 
-   예상 결과: 항목마다 `[통과]`가 나오고 마지막 줄에 각각 `모두 통과: 111개`, `모두 통과: 44개`, `모두 통과: 50개`, `모두 통과: 49개`, `모두 통과: 50개`, `모두 통과: 52개`, `모두 통과: 26개`, `모두 통과: 26개`가 나옵니다(2026-12-29 PostgreSQL 19, 백엔드 사본 시험 포함). `check_postgres_app_manuals`(앱 역할의 매뉴얼·콘텐츠 표 DELETE 회수)는 예전 권한(`manuals`와 콘텐츠 표 여섯의 DELETE)을 다시 줘서 앱이 매뉴얼을 지우면 딸린 기록 7줄이 함께 사라지는 것을 재현한 뒤, `grants/app.sql`을 두 번 실행해 없어진 권한이 그 7개 DELETE뿐인지, 앱이 DELETE할 수 있는 표가 `account_sessions`·`generations`뿐인지, 콘텐츠 표 여섯의 SELECT·INSERT·UPDATE가 남는지, 앱 계정의 매뉴얼 DELETE·TRUNCATE와 콘텐츠 표 여섯의 DELETE가 42501(권한 없음)로 막히는지, 매뉴얼 추가·수정, 영상 정보 수정, 세션 지우기(`auth.py`와 같은 SQL), 생성 삭제(CASCADE로 콘텐츠·결과·시청 기록 함께)는 그대로 되는지, 스키마 소유자는 지울 수 있는지, 백엔드 사본(선택)이 두 번 켜지고 `check_db.py after`가 통과하는지 봅니다. `check_postgres_remove_employee`(4.2절 미가입 사원 지우기 권한)는 001~012를 모두 적용하고 권한 파일 세 개를 실행한 뒤, 앱 계정 `wisync_app`(운영자 역할을 `WITH INHERIT FALSE, SET TRUE`로 받음)으로 직접 접속해 DELETE 권한 한 줄을 회수한 상태(바꾸기 전, `42501`)와 다시 준 상태(미가입 사원 지우기 성공, 가입한 사원 `23001`, 반입한 사원 `23503`, 역할을 바꾸지 않은 앱 계정 `42501`, 다른 표 DELETE 없음)를 봅니다. 같은 세 역할이 없는 클러스터여야 하고, 백엔드 사본 시험이 없으면 21개입니다. `check_postgres_011`·`check_postgres_012`는 `WISYNC_TEST_BACKEND_PYTHON`(아래)이 없으면 백엔드 사본 시험을 `[미검증]`으로 건너뛰어 각각 45개·47개입니다. `check_postgres_012`는 012 전 상태에서 동시 등록 문제를 재현할 때 잠금 대기를 10초 동안 지켜보므로 그만큼 더 걸립니다. `check_postgres_008`, `check_postgres_009`, `check_postgres_010`, `check_postgres_011`, `check_postgres_012`는 "앱 역할을 나중에 만들기"(012는 앱·운영자 역할로 등록)를 시험하므로 `wisync_app_runtime` 역할이 없는 시험 클러스터에서 실행합니다(있으면 시작 전에 멈춤). `check_postgres_004`는 007까지, `check_postgres_008`은 008까지 적용해 시험하고, `check_postgres_009`는 시험용 스키마 소유자 역할로 CLI `migrate`를 실행해 있는 번호를 모두 적용한 뒤, 009 다음 번호(지금은 010·011·012)를 높은 번호부터 되돌려 001~009 상태에서 시험합니다. `check_postgres_010`은 001~009를 적용한 DB(팀원 DB와 같은 상태)에서 서버가 켤 때 쓰는 `postgres.migrate`로 010을 적용하고, 010 다음 번호(지금은 011·012)는 높은 번호부터 되돌려 010 상태에서 시험합니다. `check_postgres_011`은 001~010을 적용한 DB에서 `postgres.migrate`로 011을 적용하고(011 다음 번호, 지금은 012는 높은 번호부터 되돌려 011 상태에서 시험), 앱 계정 `wisync_app`(LOGIN, `wisync_app_runtime`의 구성원)으로 **직접 접속**해 시험합니다. 그래서 `wisync_app_runtime`, `wisync_app`, `wisync_directory_operator` 역할이 없는 클러스터여야 하고(있으면 시작 전에 멈춤), 접속은 `127.0.0.1` trust여야 합니다. `check_postgres_012`도 같은 세 역할이 없는 클러스터에서 실행합니다.
+   예상 결과: 항목마다 `[통과]`가 나오고 마지막 줄에 각각 `모두 통과: 111개`, `모두 통과: 44개`, `모두 통과: 50개`, `모두 통과: 49개`, `모두 통과: 50개`, `모두 통과: 52개`, `모두 통과: 26개`, `모두 통과: 26개`, `모두 통과: 30개`가 나옵니다(2026-12-29 PostgreSQL 19, 백엔드 사본 시험 포함. 마지막 `check_postgres_roster`는 2026-12-30에 더함, 합계 438개). `check_postgres_roster`(4.3절 사원 CSV 미리보기 검사)는 앱·운영자 역할 세 개(`wisync_app_runtime`, `wisync_app`, `wisync_directory_operator`)와 운영자 로그인 `wisync_testop_<임의>`를 만들었다가 지우므로, 다른 시험처럼 세 역할이 없는 클러스터에서 실행합니다. `check_postgres_app_manuals`(앱 역할의 매뉴얼·콘텐츠 표 DELETE 회수)는 예전 권한(`manuals`와 콘텐츠 표 여섯의 DELETE)을 다시 줘서 앱이 매뉴얼을 지우면 딸린 기록 7줄이 함께 사라지는 것을 재현한 뒤, `grants/app.sql`을 두 번 실행해 없어진 권한이 그 7개 DELETE뿐인지, 앱이 DELETE할 수 있는 표가 `account_sessions`·`generations`뿐인지, 콘텐츠 표 여섯의 SELECT·INSERT·UPDATE가 남는지, 앱 계정의 매뉴얼 DELETE·TRUNCATE와 콘텐츠 표 여섯의 DELETE가 42501(권한 없음)로 막히는지, 매뉴얼 추가·수정, 영상 정보 수정, 세션 지우기(`auth.py`와 같은 SQL), 생성 삭제(CASCADE로 콘텐츠·결과·시청 기록 함께)는 그대로 되는지, 스키마 소유자는 지울 수 있는지, 백엔드 사본(선택)이 두 번 켜지고 `check_db.py after`가 통과하는지 봅니다. `check_postgres_remove_employee`(4.2절 미가입 사원 지우기 권한)는 001~012를 모두 적용하고 권한 파일 세 개를 실행한 뒤, 앱 계정 `wisync_app`(운영자 역할을 `WITH INHERIT FALSE, SET TRUE`로 받음)으로 직접 접속해 DELETE 권한 한 줄을 회수한 상태(바꾸기 전, `42501`)와 다시 준 상태(미가입 사원 지우기 성공, 가입한 사원 `23001`, 반입한 사원 `23503`, 역할을 바꾸지 않은 앱 계정 `42501`, 다른 표 DELETE 없음)를 봅니다. 같은 세 역할이 없는 클러스터여야 하고, 백엔드 사본 시험이 없으면 21개입니다. `check_postgres_011`·`check_postgres_012`는 `WISYNC_TEST_BACKEND_PYTHON`(아래)이 없으면 백엔드 사본 시험을 `[미검증]`으로 건너뛰어 각각 45개·47개입니다. `check_postgres_012`는 012 전 상태에서 동시 등록 문제를 재현할 때 잠금 대기를 10초 동안 지켜보므로 그만큼 더 걸립니다. `check_postgres_008`, `check_postgres_009`, `check_postgres_010`, `check_postgres_011`, `check_postgres_012`는 "앱 역할을 나중에 만들기"(012는 앱·운영자 역할로 등록)를 시험하므로 `wisync_app_runtime` 역할이 없는 시험 클러스터에서 실행합니다(있으면 시작 전에 멈춤). `check_postgres_004`는 007까지, `check_postgres_008`은 008까지 적용해 시험하고, `check_postgres_009`는 시험용 스키마 소유자 역할로 CLI `migrate`를 실행해 있는 번호를 모두 적용한 뒤, 009 다음 번호(지금은 010·011·012)를 높은 번호부터 되돌려 001~009 상태에서 시험합니다. `check_postgres_010`은 001~009를 적용한 DB(팀원 DB와 같은 상태)에서 서버가 켤 때 쓰는 `postgres.migrate`로 010을 적용하고, 010 다음 번호(지금은 011·012)는 높은 번호부터 되돌려 010 상태에서 시험합니다. `check_postgres_011`은 001~010을 적용한 DB에서 `postgres.migrate`로 011을 적용하고(011 다음 번호, 지금은 012는 높은 번호부터 되돌려 011 상태에서 시험), 앱 계정 `wisync_app`(LOGIN, `wisync_app_runtime`의 구성원)으로 **직접 접속**해 시험합니다. 그래서 `wisync_app_runtime`, `wisync_app`, `wisync_directory_operator` 역할이 없는 클러스터여야 하고(있으면 시작 전에 멈춤), 접속은 `127.0.0.1` trust여야 합니다. `check_postgres_012`도 같은 세 역할이 없는 클러스터에서 실행합니다.
 
    `check_postgres_011`·`check_postgres_012`의 백엔드 사본 시험(선택): `$env:WISYNC_TEST_BACKEND_PYTHON`에 `psycopg`와 `psycopg_pool`이 있는 파이썬 경로를 넣으면, origin/develop의 `back-end/`를 운영체제 임시 폴더에 꺼내고(`git archive`, 작업 폴더의 백엔드는 켜지 않음) 이 저장소의 `database/`를 옆에 복사한 뒤 010 상태 DB(012 시험은 011 상태 DB)로 `store.prepare`(켤 때 준비)를 두 번, `check_db.py after`를 한 번 실행합니다. 자료 폴더(`WISYNC_DATA_DIR`)도 임시 폴더로 바꾸고 끝나면 지웁니다. 먼저 `git fetch`로 origin/develop을 최신으로 받습니다.
 
@@ -708,6 +729,57 @@ DB 작업 실패. 접속 설정·스키마·입력 제약을 확인하세요 (SQ
 백엔드처럼 앱 계정을 쓸 때는 한 묶음 안에서 `BEGIN; SET LOCAL ROLE wisync_directory_operator;` 뒤에 2번을 실행하고 `COMMIT;` 합니다. 앱 계정이 역할을 바꾸지 않고 실행하면 `42501`(`permission denied for table employees`)입니다.
 
 시험: `check_postgres_remove_employee`(3.3절)와 운영자 로그인(`IN ROLE wisync_directory_operator`)으로 2번 직접 실행(임시 PostgreSQL 19, 2026-12-29, `[('가짜 사원',)]`).
+
+### 4.3 사원 CSV 미리보기의 검사 (2026-12-30 더함)
+
+`import`(표준 CSV)와 `exchange`(기업별 파일), 직원 관리 화면의 명단 올리기(백엔드 `members.py`가 같은 `roster.make_plan`을 씀, 다른 팀원 담당)는 **승인 전에 미리보기**로 줄마다 검사하고, 오류가 하나라도 있으면 승인해도 아무 행도 바꾸지 않고 `rejected` 반입 기록만 남깁니다(`database/db/directory/roster.py`). 값을 몰래 고치지(정규화하지) 않고 오류로 알립니다. 2026-12-30부터 아래 두 검사를 더했습니다.
+
+| 사유(미리보기 `errors`의 `reason`) | 언제 | 왜 |
+| --- | --- | --- |
+| `사원 번호가 관리자 ID와 같습니다(대소문자 무시). 다른 번호를 쓰세요.` | 사원 번호를 소문자로 바꾼 값이 이미 있는 관리자 ID와 같을 때(예: 관리자 ID `site-admin`이 있는데 `Site-Admin`) | 004 트리거·012 잠금이 승인 때 23505로 막는 값입니다. 전에는 미리보기는 통과하고 승인에서 파일 전체가 취소되며 반입 기록도 남지 않았습니다 |
+| `사원 번호에 가운데 공백이나 전각 숫자·영문 같은 글자가 있습니다. 반각 글자로 고쳐 주세요.` | **새로 넣는** 사원 번호에 공백 문자가 있거나(가운데 공백 `00 19`, 줄바꿈 없는 공백 등), NFKC 정규화로 모양이 바뀌는 글자가 있을 때(전각 숫자·영문 `００２０`·`AB１`, 원 숫자 `①`) | 가입·로그인은 사원 번호를 글자 그대로 비교하므로(앞자리 0 보존 규칙), 엑셀 변환 등으로 섞인 이런 글자가 있으면 사원이 반각으로 쳐서는 가입할 수 없습니다 |
+
+- **그대로 받는 것**: 앞자리 0(`00012`), 영문 대소문자·숫자·`-` 같은 문자(`A-0013`), 한글(`가-0014`). 앞뒤 공백은 전처럼 읽을 때 뺍니다. 64자 제한, 제어 문자 거절도 전과 같습니다.
+- **이미 DB에 있는 번호의 줄**(이름·부서 수정, 변경 없음)에는 두 번째 검사를 하지 않습니다. 예전에 들어간 번호(예: `00 99`) 때문에 반입이 막히지 않게 하려는 것입니다. 그 번호를 고치려면 직원 관리 화면의 "고치기"를 씁니다.
+- 관리자 ID 검사는 운영자 역할이 이미 가진 `user_accounts.admin_login_id` 칼럼 SELECT 권한(`grants/directory_004.sql`)으로 읽습니다. 마이그레이션·권한 변경은 없습니다.
+- 화면 문구: 백엔드는 `back-end/auth.py`의 `WORDING`에 없는 문구를 그대로 보여 줍니다. 새 두 문구를 화면 말투로 바꿀지는 다른 팀원 담당, 확인 필요입니다.
+
+예시(가짜 값, 관리자 ID `site-admin`이 있는 DB):
+
+```powershell
+.\.venv\Scripts\python.exe -m database.db.directory.cli import E:\fake\staff.csv
+```
+
+`staff.csv`가 `00012`, `00 19`, `Site-Admin` 세 줄이면 예상 결과(2026-12-30 임시 PostgreSQL 19에서 그대로 실행, `approval` 값은 매번 다름):
+
+```text
+{
+  "status": "preview",
+  "approval": "8c62…2427",
+  "errors": [
+    {
+      "line": 3,
+      "reason": "사원 번호에 가운데 공백이나 전각 숫자·영문 같은 글자가 있습니다. 반각 글자로 고쳐 주세요."
+    },
+    {
+      "line": 4,
+      "reason": "사원 번호가 관리자 ID와 같습니다(대소문자 무시). 다른 번호를 쓰세요."
+    }
+  ],
+  "changes": [
+    {
+      "line": 2,
+      "action": "insert",
+      "fields": []
+    }
+  ],
+  "insert": 1,
+  "update": 0,
+  "unchanged": 0
+}
+```
+
+결과 코드는 `2`입니다. 오류 줄을 고친 파일로 미리보기를 다시 하고, 그 `approval` 값으로 승인합니다. 시험: `check_postgres_roster`(3.3절, 30개).
 
 ## 5. 테이블 트리와 식별키
 
@@ -1207,7 +1279,14 @@ UPDATE wisync.video_scenes SET caution = '장갑을 낀다.' WHERE content_id = 
    FROM wisync.user_accounts WHERE role_code = 'server_admin';
    ```
 
-   예상 결과: `site-admin | server_admin | t` 한 줄
+   예상 결과: 한 줄. `account_id`는 DB마다 다른 번호입니다(2026-12-30 임시 PostgreSQL 19, 가짜 관리자 ID로 확인한 psql 출력).
+
+   ```text
+    account_id | admin_login_id |  role_code   | must_change_password
+   ------------+----------------+--------------+----------------------
+             1 | site-admin     | server_admin | t
+   (1개 행)
+   ```
 
 4. 첫 로그인 때 비밀번호를 바꿉니다(`must_change_password = true`).
 
@@ -1308,7 +1387,16 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
    pg_dumpall -h 127.0.0.1 -p 5432 -U postgres --roles-only --no-role-passwords -f E:\backup\20261224\roles.sql
    ```
 
-   예상 결과: `roles.sql`에 `CREATE ROLE wisync_owner;`, `GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE, SET TRUE …` 같은 줄이 있고 `PASSWORD`는 없습니다. 이 PC의 다른 역할도 함께 들어갑니다.
+   예상 결과: `roles.sql`에 아래 같은 줄이 있고 `PASSWORD`는 없습니다. 이 PC의 다른 역할도 함께 들어갑니다(2026-12-30 임시 PostgreSQL 19에서 2.2절 역할로 확인한 실제 줄).
+
+   ```text
+   CREATE ROLE wisync_owner;
+   GRANT wisync_app_runtime TO wisync_app WITH INHERIT TRUE GRANTED BY postgres;
+   GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE GRANTED BY postgres;
+   GRANT wisync_directory_operator TO wisync_operator WITH INHERIT TRUE GRANTED BY postgres;
+   ```
+
+   2.2절에서 준 `WITH INHERIT FALSE, SET TRUE`의 `SET TRUE`는 기본값이라 줄에 적히지 않습니다. 이 파일로 새 서버에 역할을 만들면 `wisync_app`의 운영자 역할은 `inherit=false`, `set=true` 그대로입니다(`pg_auth_members`로 확인).
 
 7. 콘텐츠 폴더를 복사합니다. 원본은 `WISYNC_CONTENT_DIR`입니다(비어 있으면 백엔드는 자료 폴더의 `files`, 기본 `%USERPROFILE%\WI-Sync\files`를 씁니다. 다른 팀원 담당, 확인 필요).
 
@@ -1341,6 +1429,8 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
    REVOKE CONNECT ON DATABASE wisync_restore FROM PUBLIC;
    GRANT CONNECT ON DATABASE wisync_restore TO wisync_app, wisync_operator;
    ```
+
+   예상 결과: `CREATE DATABASE`, `REVOKE`, `GRANT`. **한 PC 내장 서버**에는 운영자 로그인 `wisync_operator`가 없어 마지막 줄이 `ERROR:  role "wisync_operator" does not exist`로 실패합니다(앞의 두 줄은 이미 실행됨). 내장 서버는 11.3절의 3번처럼 `TO wisync_app`만 씁니다. 회사 PostgreSQL에서도 운영자 로그인 이름을 다르게 만들었다면 그 이름으로 바꿉니다.
 
 4. 새 DB에 복원합니다. 스키마 소유자로 실행합니다. 오류가 하나라도 나면 전체를 취소합니다.
 
@@ -1403,6 +1493,126 @@ DB에는 파일 경로만 있으므로 **DB와 콘텐츠 폴더를 같은 시점
 2026-12-28(4차 검토 뒤) 표 8개로 늘린 행 수 비교를 임시 PostgreSQL 19(저장소 밖, trust)에서 이 문서의 명령을 그대로(포트와 폴더만 바꿔) 시험했습니다(001~010과 `tables.sql`, 가짜 데이터: 사원 3, 계정 2, 매뉴얼 1, `manual_work` 1, 생성 1, 퀴즈 문항 2, 퀴즈 응답 1, 시청 기록 1). 백업 때 `psql 종료 코드: 0`, 줄 수 `8` → 새 DB에 복원 뒤 같은 여덟 줄, `Compare-Object` 출력 없음. `--schema-only` 복원은 열여섯 줄(`=>` 0 여덟, `<=` 원본 여덟)로 잡아냄. `wisync_server`가 없는 DB는 `psql 종료 코드: 1`, 빈 파일, `Compare-Object`의 `DifferenceObject … null` 오류. 옛 010 DB는 `relation "wisync.video_watches" does not exist`(rc 1)이고 `schema_migrations` 확인에서 `010_drop_watches_and_embeddings.sql`이 보임.
 
 2026-12-28 행 수 비교(11.1의 3번, 11.2의 5번, 그때는 표 3개)를 임시 PostgreSQL 19(저장소 밖, `127.0.0.1`, trust)에서 이 문서의 명령 그대로 시험했습니다(001~010과 `back-end/tables.sql`, 가짜 데이터: 매뉴얼 3, `manual_work` 3, 시청 기록 5). `pg_dump` → 새 DB에 `pg_restore` 뒤 두 파일이 같아 `Compare-Object` 출력 없음. 표만 복원하고 행은 빈 DB(`pg_restore --schema-only`)는 5번의 표 수가 원본과 같았지만(`wisync|23`, `wisync_server|3`) 행 수 비교에서 여섯 줄(`=>` 0, `<=` 원본 값)이 나와 잡아냈습니다. `wisync_server` 스키마가 없는 DB에서는 `relation "wisync_server.manual_work" does not exist`가 나오고, 그 부분을 뺀 명령은 두 줄을 출력했습니다.
+
+### 11.3 한 PC 내장 서버일 때 (`back-end/local_db.py`)
+
+**내장 서버**는 회사 PostgreSQL 없이, 서버(앱)가 자료 폴더 안의 PostgreSQL을 직접 켜고 끄는 방식입니다. 자료 폴더의 `.env`나 서버를 켜는 창에 `DATABASE_URL`이 없으면 이 방식이 됩니다(`back-end/local_db.py:3`, `:98`). 서버 상태 화면에 "이 서버 PC에 저장해요"라고 나오면 내장 서버입니다(`front-end/pages/prototype/screens/admin.js:347`). 11.1·11.2절은 2.2절 역할(회사 PostgreSQL)을 기준으로 썼으므로, 내장 서버는 아래 차이를 보고 이 절대로 합니다.
+
+origin/develop `4a0a0d1` 코드로 확인한 내장 서버의 구성(백엔드 파일, 다른 팀원 담당):
+
+| 항목 | 내장 서버 | 근거 |
+| --- | --- | --- |
+| 자료 폴더 | `WISYNC_DATA_DIR`, 없으면 `%USERPROFILE%\WI-Sync`. 서버를 켤 때 창에 나옴 | `local_db.py:17`, `front-end/README.md` |
+| PostgreSQL 프로그램 | `<자료 폴더>\postgres\bin` (사용자가 넣은 zip의 `pgsql` 폴더) | `local_db.py:18` |
+| DB 파일(클러스터) | `<자료 폴더>\postgres-data` | `local_db.py:19` |
+| 비밀번호 | `<자료 폴더>\postgres-password.txt` 한 파일. `postgres`, `wisync_owner`, `wisync_app`이 모두 이 값을 씀(`scram-sha-256`). **파일 내용을 문서·화면 기록에 옮기지 마세요** | `local_db.py:20`, `:39`, `:62-67` |
+| 접속 | `127.0.0.1`만. 포트는 55432, 쓰고 있으면 빈 포트. 켜져 있는 동안은 `postgres-data\postmaster.pid`의 넷째 줄이 포트 | `local_db.py:45`, `:107`, `:110` |
+| 역할 | `wisync_owner`(로그인), `wisync_app_runtime`, `wisync_directory_operator`, `wisync_app`(로그인, 운영자 역할을 `INHERIT FALSE, SET TRUE`로 받음). **운영자 로그인 `wisync_operator`는 없음** | `local_db.py:64-68` |
+| DB 접속 권한 | `wisync`의 CONNECT는 `wisync_app`에만. 서버를 켤 때마다 다시 줌 | `local_db.py:71-73` |
+| 콘텐츠 폴더 | `WISYNC_CONTENT_DIR`, 없으면 `<자료 폴더>\files` | `back-end/store.py:24` |
+| 켜고 끄기 | 서버와 함께 켜고, 서버 창에서 Ctrl+C로 끄면 DB도 끔. 창을 그냥 닫으면 DB만 켜진 채 남을 수 있음 | `back-end/main.py:166-168`, `local_db.py:109-110` |
+| 마이그레이션 | 소유자 접속을 스스로 넣어 켤 때마다 `migrate`·권한 파일·`tables.sql`을 실행(2.3절 "개발·시험 DB"와 같음) | `local_db.py:112-113`, `back-end/store.py:54-55` |
+
+방법은 두 가지입니다. 서버 상태 화면의 안내("자동 백업은 아직 없으니, 서버를 끈 뒤 자료 폴더를 통째로 복사해 두세요", `admin.js:347`)는 **가 방법**이고, 11.1·11.2와 같은 백업 파일(`wisync.dump`)이 필요하면(회사 PostgreSQL로 옮길 때, 서버를 끄지 않고 표 단위로 확인하고 싶을 때) **나 방법**을 씁니다. 둘 다 DB와 콘텐츠를 같은 시점에 함께 백업합니다.
+
+아래 예시의 자료 폴더(`%USERPROFILE%\WI-Sync`), 백업 폴더(`E:\backup\20261230`)는 가짜 값입니다. PowerShell에서 실행합니다.
+
+#### 가. 자료 폴더 통째 복사 (화면 안내와 같음)
+
+자료 폴더에는 DB 파일, PostgreSQL 프로그램, 콘텐츠(`files`), 비밀번호 파일, `.env`, 가상 환경(`venv`)이 함께 있습니다. 서버와 DB를 모두 끈 뒤 폴더째 복사하면 같은 PC에서 그대로 되돌릴 수 있습니다.
+
+1. 서버 창에서 Ctrl+C로 서버를 끕니다.
+2. DB가 꺼졌는지 확인합니다.
+
+   ```powershell
+   $data = "$env:USERPROFILE\WI-Sync"
+   $bin = "$data\postgres\bin"
+   & "$bin\pg_ctl.exe" status -D "$data\postgres-data"
+   "pg_ctl status 종료 코드: $LASTEXITCODE"
+   ```
+
+   예상 결과: `pg_ctl: 가동 중인 서버가 없음`(영문 `no server running`), 종료 코드 `3`. `서버가 실행 중임`이 나오면(창을 그냥 닫은 경우) 먼저 끕니다: `& "$bin\pg_ctl.exe" stop -m fast -w -D "$data\postgres-data"` → `서버 멈추었음`.
+
+3. 폴더를 복사합니다. 이미 있는 백업 폴더를 덮어쓰지 마세요.
+
+   ```powershell
+   robocopy $data E:\backup\20261230\WI-Sync /E /COPY:DAT /R:1 /W:1
+   "robocopy 결과 코드: $LASTEXITCODE"
+   ```
+
+   예상 결과: 요약의 `실패`(Failed)가 0이고 결과 코드가 0~7(새로 복사하면 보통 1). 백업 폴더에는 비밀번호 파일과 `.env`가 들어 있으므로 권한이 제한된 저장 장치에 둡니다.
+
+4. 되돌릴 때: 서버와 DB를 끈 상태(1~2번)에서, 지금 폴더는 이름만 바꿔 남기고 백업을 원래 위치로 복사한 뒤 서버를 켭니다.
+
+   ```powershell
+   Rename-Item $data "${data}_before_restore"
+   robocopy E:\backup\20261230\WI-Sync $data /E /COPY:DAT /R:1 /W:1
+   "robocopy 결과 코드: $LASTEXITCODE"
+   ```
+
+   예상 결과: 결과 코드 0~7. 서버를 켜면 백업 때의 DB와 파일로 돌아갑니다. 백업 뒤에 나온 새 코드로 켜면 켤 때 새 마이그레이션이 적용됩니다(위 표 "마이그레이션"). 확인한 뒤 `_before_restore` 폴더를 지우기 전에 승인을 받습니다.
+
+- 같은 PC·같은 자료 폴더 위치로 되돌리는 것만 시험했습니다. **다른 PC나 다른 위치로 옮기는 것은 미검증**입니다(가상 환경 `venv`는 만든 위치를 기억하므로, 옮긴 뒤 서버가 다시 만드는지는 백엔드 `start.py` 동작이라 다른 팀원 담당, 확인 필요).
+
+#### 나. `pg_dump`로 백업 파일 만들기
+
+1. 서버 창에서 Ctrl+C로 서버를 끄고(1번 이유는 11.1의 1번과 같음), DB만 켭니다. 포트 55432를 다른 프로그램이 쓰고 있으면 다른 빈 포트를 넣습니다.
+
+   ```powershell
+   $data = "$env:USERPROFILE\WI-Sync"
+   $bin = "$data\postgres\bin"
+   & "$bin\pg_ctl.exe" start -w -D "$data\postgres-data" -l "$data\postgres-server.log" -o "-p 55432 -c listen_addresses=127.0.0.1"
+   $port = (Get-Content "$data\postgres-data\postmaster.pid")[3]
+   $env:PGPASSWORD = Get-Content "$data\postgres-password.txt"
+   ```
+
+   예상 결과: `서버 시작됨`. `$port`는 넣은 포트. `PGPASSWORD`는 이 창에서만 쓰고 5번에서 지웁니다(`front-end/README.md`의 "관리자가 비밀번호를 잊었을 때"와 같은 방법).
+
+2. 11.1의 3~7번을 그대로 하되 명령을 `& "$bin\psql.exe"`, `& "$bin\pg_dump.exe"`, `& "$bin\pg_dumpall.exe"`로, `-p 5432`를 `-p $port`로 바꿉니다. 콘텐츠 폴더는 `"$data\files"`입니다(`WISYNC_CONTENT_DIR`을 따로 정하지 않았을 때).
+
+   ```powershell
+   & "$bin\pg_dump.exe" -Fc -h 127.0.0.1 -p $port -U wisync_owner -d wisync -f E:\backup\20261230\wisync.dump
+   & "$bin\pg_dumpall.exe" -h 127.0.0.1 -p $port -U postgres --roles-only --no-role-passwords -f E:\backup\20261230\roles.sql
+   robocopy "$data\files" E:\backup\20261230\content /E /COPY:DAT /R:1 /W:1
+   ```
+
+   예상 결과: 행 수 파일 8줄(`psql 종료 코드: 0`), `pg_dump`·`pg_dumpall` 출력 없음(종료 코드 0). `roles.sql`의 역할 줄은 아래처럼 `wisync_operator`가 없습니다.
+
+   ```text
+   CREATE ROLE postgres;
+   CREATE ROLE wisync_app;
+   CREATE ROLE wisync_app_runtime;
+   CREATE ROLE wisync_directory_operator;
+   CREATE ROLE wisync_owner;
+   GRANT wisync_app_runtime TO wisync_app WITH INHERIT TRUE GRANTED BY postgres;
+   GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE GRANTED BY postgres;
+   ```
+
+3. 같은 PC에서 복구할 때는 11.2의 3~6번을 하되, **3번의 접속 권한은 `wisync_app`에만** 줍니다(내장 서버에는 `wisync_operator`가 없음). 2번(역할 만들기)은 같은 서버라 건너뜁니다. psql은 `& "$bin\psql.exe" -h 127.0.0.1 -p $port -U postgres -d postgres`로 엽니다.
+
+   ```sql
+   CREATE DATABASE wisync_restore OWNER wisync_owner;
+   REVOKE CONNECT ON DATABASE wisync_restore FROM PUBLIC;
+   GRANT CONNECT ON DATABASE wisync_restore TO wisync_app;
+   ```
+
+   예상 결과: `CREATE DATABASE`, `REVOKE`, `GRANT`. 11.2의 3번을 그대로 실행해 `role "wisync_operator" does not exist`가 났다면, 이 `GRANT` 한 줄만 다시 실행하면 됩니다(앞의 두 줄은 이미 됨). 6번에서 이름을 `wisync`로 바꾼 뒤에는 서버가 켤 때마다 `wisync`의 CONNECT를 `wisync_app`에 다시 주므로(`local_db.py:72-73`) 접속 권한이 빠진 채로 남지는 않습니다.
+
+4. 11.2의 4~6번(복원, 행 수 비교, 이름 바꿔 넘기기)과 7번(콘텐츠 폴더를 `"$data\files"`로 되돌리기)을 `-p $port`로 합니다.
+5. DB를 끄고 비밀번호 변수를 지운 뒤 서버를 켭니다.
+
+   ```powershell
+   & "$bin\pg_ctl.exe" stop -m fast -w -D "$data\postgres-data"
+   Remove-Item Env:PGPASSWORD
+   ```
+
+   예상 결과: `서버 멈추었음`.
+
+- 다른 PC의 새 내장 서버로 옮길 때는 그 PC에서 서버를 한 번 켜서 역할과 빈 `wisync`를 만들게 한 뒤(`local_db.py:58-73`), 서버를 끄고 위 1번부터 합니다. 역할은 이미 있으므로 `roles.sql`은 실행하지 않습니다. 이 경우는 같은 역할 구성의 새 클러스터에 `pg_restore`까지만 시험했고(2026-12-30, 종료 코드 0, 행 수 같음), 새 PC에서 서버를 켜는 전체 과정은 **미검증**입니다.
+
+2026-12-30 임시 PostgreSQL 19(저장소 밖, 포트 55922)에서 `local_db.py`와 같게 만든 자료 폴더(`initdb -U postgres -A scram-sha-256 --pwfile=<비밀번호 파일>`, 위 표의 역할 네 개와 DB, 001~012·권한 파일·`tables.sql`, 가짜 데이터: 사원 12, 계정 10, 매뉴얼 1, 퀴즈 문항 3, 응답 1, 시청 5)로 이 절의 명령을 그대로(자료·백업 폴더, 프로그램 폴더를 설치된 19의 `bin`으로, 포트만 바꿔) 실행했습니다.
+- 가: `pg_ctl status` → `pg_ctl: 가동 중인 서버가 없음`(종료 코드 3), `robocopy` 결과 코드 1(복사·되돌리기 두 번), 되돌린 폴더로 DB를 켜니 `postmaster.pid` 넷째 줄이 포트, `wisync_app`으로 매뉴얼 1개 읽음.
+- 나: 행 수 8줄(`psql 종료 코드: 0`), `pg_dump`·`pg_dumpall` 종료 코드 0, 위 역할 줄, 3번 SQL → `CREATE DATABASE`·`REVOKE`·`GRANT`, (참고로 11.2의 3번 그대로 → `ERROR:  role "wisync_operator" does not exist`), `pg_restore` 종료 코드 0, 행 수 `Compare-Object` 출력 없음, `ALTER DATABASE` 두 줄, 넘긴 `wisync`에 `wisync_app`으로 접속해 시청 기록 5줄 읽음.
 
 ## 12. 오류 해결
 
