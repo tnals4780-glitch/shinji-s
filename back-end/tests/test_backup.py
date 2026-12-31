@@ -160,6 +160,7 @@ class BackupTest(unittest.TestCase):
             backup.make()
             self.add('셋')
             self.assertIn('그만뒀어요', answer('1', ''))
+            self.assertNotIn('wisync_restore', self.databases())
             self.assertEqual(self.departments(), {'하나', '둘', '셋'})
             told = answer('1', '빠진 채로')
             self.assertIn('파일이 빠진 백업', told)
@@ -182,6 +183,39 @@ class BackupTest(unittest.TestCase):
             self.assertEqual({path.name for path in self.folder.iterdir()}, {whole.name, *(one.name for one in made[-2:])})
             self.assertEqual(backup.state()['whole'], 1_800_000_000 + backup.DAY)
             self.assertFalse(old.exists())
+
+    def test_stopped_restore_leaves_nothing_behind(self):
+        """어디에서 그만두어도 그 되살리기가 만든 데이터베이스와 파일 사본은 지우고, 다른 데이터베이스와 지금 자료는 그대로 둔다."""
+        made = backup.make()
+        self.add('둘')
+        folder, info = backup.backups()[0]
+        wrong = {**info, 'rows': {}}
+        with psycopg.connect(self.server_url('postgres'), autocommit=True) as db:
+            db.execute('CREATE DATABASE wisync_restore_mine')
+            before = self.databases()
+        copy, tool = backup.shutil.copytree, backup.tool
+
+        def stopped(function):
+            def run(*args, **more):
+                function(*args, **more)
+                raise KeyboardInterrupt
+            return run
+        for name, change, given in (('줄 수가 다름', mock.patch.object(backup, 'KEEP', 14), wrong),
+                                    ('되살리는 중 Ctrl+C', mock.patch.object(backup, 'tool', stopped(tool)), info),
+                                    ('파일을 옮기는 중 Ctrl+C', mock.patch.object(backup.shutil, 'copytree', stopped(copy)), info)):
+            with self.subTest(name), change, self.assertRaises((backup.BackupError, KeyboardInterrupt)):
+                backup.restore(folder, given)
+            self.assertEqual(self.databases(), before)
+        with self.subTest('이름을 바꾸지 못함'), psycopg.connect(self.owner), self.assertRaises(psycopg.Error):
+            backup.restore(folder, info)
+        self.assertEqual(self.databases(), before)
+        self.assertEqual({path.name for path in self.files.parent.iterdir()}, {'files', '백업'})
+        self.assertEqual((self.departments(), self.names(self.files)), ({'하나', '둘'}, {'하나', '둘'}))
+        self.assertTrue(made.is_dir())
+
+    def databases(self):
+        with psycopg.connect(self.server_url('postgres')) as db:
+            return {name for name, in db.execute('SELECT datname FROM pg_database')}
 
     # ---- 되살린 뒤 ----
     def test_restored_database_is_closed_to_other_roles(self):
