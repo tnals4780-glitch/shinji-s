@@ -107,15 +107,17 @@ def not_ready(db, role=None):
                          {'role': role, 'needs': list(needs), 'changes': changes, 'schema': schema, 'table': table}).fetchone()
         if not row['inside'] or row['lacks']:
             result.append(f"{schema}.{table} 표를 쓸 권한이 없어요. ({', '.join(row['lacks']) or 'USAGE'})")
-    # 이 권한은 로그인 계정에 바로 준다. role(권한 묶음)을 볼 때는 그 묶음으로 접속하는 계정 가운데 하나라도 있는지 본다
-    row = db.execute('''SELECT EXISTS (
-                            SELECT 1 FROM pg_catalog.pg_roles login, pg_catalog.pg_roles directory
-                            WHERE directory.rolname = %(directory)s AND pg_has_role(login.oid, directory.oid, 'SET')
-                              AND CASE WHEN %(role)s::text IS NULL THEN login.rolname = current_user
-                                       ELSE login.rolcanlogin AND NOT login.rolsuper AND pg_has_role(login.oid, %(role)s::text, 'MEMBER') END) AS able''',
-                     {'directory': DIRECTORY_ROLE, 'role': role}).fetchone()
-    if not row['able']:
-        result.append(f'앱 서버 계정에 직원 관리 권한({DIRECTORY_ROLE})이 없어요. (front-end/README.md의 "회사의 PostgreSQL 쓰기"에 있는 GRANT 한 줄)')
+    # 이 권한은 로그인 계정에 바로 준다. role(권한 묶음)을 볼 때는 그 묶음으로 접속하는 계정을 모두 본다
+    logins = db.execute('''SELECT login.rolname AS name, EXISTS (SELECT 1 FROM pg_catalog.pg_roles directory
+                                      WHERE directory.rolname = %(directory)s AND pg_has_role(login.oid, directory.oid, 'SET')) AS able
+                           FROM pg_catalog.pg_roles login
+                           WHERE CASE WHEN %(role)s::text IS NULL THEN login.rolname = current_user
+                                      ELSE login.rolcanlogin AND NOT login.rolsuper AND pg_has_role(login.oid, %(role)s::text, 'MEMBER') END
+                           ORDER BY 1''', {'directory': DIRECTORY_ROLE, 'role': role}).fetchall()
+    if not logins:
+        result.append(f'{role}로 접속하는 앱 서버 계정이 없어요. (database/docs/manual 2.2절)')
+    result += [f"앱 서버 계정 {row['name']}에 직원 관리 권한({DIRECTORY_ROLE})이 없어요. (front-end/README.md의 \"회사의 PostgreSQL 쓰기\"에 있는 GRANT 한 줄)"
+               for row in logins if not row['able']]
     return result
 
 

@@ -149,6 +149,27 @@ class DatabaseTest(unittest.TestCase):
         self.assertTrue(self.start(own=True)[0])
         self.assertEqual(len(self.made()), 1)
 
+    def test_backup_before_new_tables(self):
+        self.installed()
+        tables = self.code / 'back-end' / 'tables.sql'
+        old = tables.read_text(encoding='utf-8')
+        tables.write_text(old + '\nCREATE TABLE wisync_server.later (id int);\n', encoding='utf-8')
+        self.backups.write_text('폴더가 아님', encoding='utf-8')
+        good, text = self.start(own=True)
+        self.assertFalse(good)
+        self.assertIn('백업하지 못했어요', text)
+        self.assertFalse(self.owner("SELECT to_regclass('wisync_server.later') IS NOT NULL")[0][0])
+        self.backups.unlink()
+        self.assertTrue(self.start(own=True)[0])
+        self.assertEqual(len(self.made()), 1)
+        self.assertNotIn('wisync_server.later', json.loads((self.made()[0] / 'info.json').read_text(encoding='utf-8'))['rows'])
+        tables.write_text(old, encoding='utf-8', newline='\r\n')
+        self.assertTrue(self.start(own=True)[0])
+        tables.write_text(old, encoding='utf-8', newline='\n')  # 줄바꿈만 다르면 같은 파일로 본다
+        for _ in range(2):
+            self.assertTrue(self.start(own=True)[0])
+        self.assertEqual(len(self.made()), 2)
+
     def test_old_code_does_not_start(self):
         self.installed()
         self.owner('GRANT SELECT (name) ON wisync.schema_migrations TO wisync_app_runtime')
@@ -175,8 +196,7 @@ class DatabaseTest(unittest.TestCase):
     def test_unreadable_record_is_told(self):
         """앱 계정에 기록을 읽을 권한이 없으면 견줄 수 없다. 켜기는 하고 창에 알린다."""
         self.installed()
-        if self.owner("SELECT has_column_privilege('wisync_app_runtime', 'wisync.schema_migrations', 'name', 'SELECT')")[0][0]:
-            self.skipTest('권한 파일이 이미 읽기 권한을 준다')
+        self.owner('REVOKE ALL ON wisync.schema_migrations FROM wisync_app_runtime')
         good, text = self.start(owner=False)
         self.assertTrue(good and '확인하지 못했어요' in text, text)
         self.assertNotIn('확인하지 못했어요', self.start()[1])
@@ -191,7 +211,17 @@ class DatabaseTest(unittest.TestCase):
             self.assertFalse(good, lost)
             self.assertIn('직원 관리 권한', text)
             good, text = self.python('check_db.py', 'after')
-            self.assertTrue(not good and '직원 관리 권한' in text, text)
+            self.assertTrue(not good and '앱 서버 계정 wisync_app에 직원 관리 권한' in text, text)
+        with psycopg.connect(self.url('postgres', 'postgres'), autocommit=True) as db:  # 한 계정에만 권한이 있다
+            db.execute('GRANT wisync_directory_operator TO wisync_app WITH INHERIT FALSE, SET TRUE')
+            db.execute('CREATE ROLE wisync_app_2 LOGIN IN ROLE wisync_app_runtime')
+            try:
+                good, text = self.python('check_db.py', 'after')
+            finally:
+                db.execute('DROP ROLE wisync_app_2')
+        self.assertFalse(good)
+        self.assertIn('앱 서버 계정 wisync_app_2에 직원 관리 권한', text)
+        self.assertNotIn('wisync_app에 직원', text)
 
 
 if __name__ == '__main__':
