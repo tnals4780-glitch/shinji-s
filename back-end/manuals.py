@@ -7,7 +7,7 @@ import threading
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 import courses
 import llm
@@ -216,9 +216,9 @@ def picture(key: Key, number: Key, admin=Depends(admin_user)):
 
 
 class NewPicture(BaseModel):
-    page: int
+    page: StrictInt  # true나 "2"를 쪽 번호로 바꿔 받지 않는다
     box: tuple[float, float, float, float]
-    label: str = Field('', max_length=1000)
+    label: str = Field('', max_length=pictures.MAX_LABEL)
 
 
 @router.post('/{key}/pictures')

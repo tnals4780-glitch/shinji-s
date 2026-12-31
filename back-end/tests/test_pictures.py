@@ -280,7 +280,7 @@ class PictureTest(base.Case):
             with self.subTest(box=box):
                 number = scan.web.post(f'{path}/pictures', json={'page': 1, 'box': box}).json()['id']
                 self.assertEqual(scan.web.get(f'{path}/pictures/{number}').status_code, 200)
-        for wrong in ({'page': 2}, {'box': [0, 0, 9999, 10]}, {'box': [1, 2, 3]}, {'label': '가' * 201}, {'page': 'x'}):
+        for wrong in ({'page': 2}, {'box': [0, 0, 9999, 10]}, {'box': [1, 2, 3]}, {'label': '가' * 201}, {'page': 'x'}, {'page': '1'}, {'page': True}, {'page': 1.0}):
             self.assertEqual(scan.web.post(f'{path}/pictures', json={'page': 1, 'box': [0, 0, 9, 9], **wrong}).status_code, 400, wrong)
         for missing in (f"/api/manuals/{self.other}/pictures/{new['id']}", f'{path}/pictures/999999', '/api/manuals/99999/pages'):
             self.assertEqual(scan.web.get(missing).status_code, 404, missing)
