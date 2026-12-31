@@ -2,11 +2,12 @@
 
 그림마다 색을 달리 칠하고, 영상에 넣을 그림을 실제로 그려 그 색으로 어느 그림인지 알아본다."""
 import unittest
+from unittest import mock
 
 import pypdfium2
 from PIL import Image, ImageDraw
 
-from ai import pictures
+from ai import connect, pictures
 from pdf_maker import placed_pdf
 
 COLORS = {"파랑": (20, 60, 200), "초록": (0, 140, 60), "노랑": (225, 190, 0), "보라": (130, 0, 150), "갈색": (120, 70, 20), "하늘": (90, 190, 230)}
@@ -349,6 +350,161 @@ class ScanTest(unittest.TestCase):
         letters = [("글", 50, 104 + 130 * at, f"{no}. {name}", "숨김") for at, (no, name) in enumerate(((1, MatchTest.NAMES[0]), (2, MatchTest.NAMES[1]), (3, MatchTest.NAMES[2])))]
         steps = [step(no, f"{no}. {name}") for no, name in enumerate(MatchTest.NAMES[:3], 1)]
         self.assertEqual(shown(placed_pdf([self.page((self.PHOTOS[0], self.PHOTOS[2])), *letters]), steps), {1: [BLUE], 2: [], 3: [YELLOW]})
+
+
+class NumberTest(unittest.TestCase):
+    """"그림 1 참고"처럼 번호로 가리키는 그림."""
+    NAMES = ("커버를 연다", "필터를 뺀다", "새 필터를 끼운다", "커버를 닫는다")
+    COLORS = (BLUE, GREEN, YELLOW, PURPLE)
+
+    def steps(self, *points, page=1, first=1):
+        return [step(no, f"{no}. {name}. {point}".strip(), page=page) for no, (name, point) in enumerate(zip(self.NAMES, points), first)]
+
+    def body(self, steps, top=60):
+        return [item for at, one in enumerate(steps) for item in text(50, top + 20 * at, one["quote"])]
+
+    def gallery(self, names, top=300, colors=COLORS):
+        """그림을 한곳에 모으고 바로 아래에 이름을 적는다."""
+        return [item for at, (name, color) in enumerate(zip(names, colors)) for x, y in [(50 + at % 2 * 250, top + at // 2 * 170)] for item in (photo(color, x, y, x + 200, y + 130), *text(x, y + 134, name))]
+
+    def test_how_numbers_are_written(self):
+        one, two, three = ("그림", (1,)), ("그림", (2,)), ("그림", (3,))
+        for written, want in {"그림1 참고": [one], "(그림 1)": [one], "[그림 1]과 같이": [one], "그림 1, 2 참고": [one, two], "그림 1~3": [one, two, three], "그림 1 ∼ 그림 3을 본다": [one, two, three], "그림 1과 3을 본다": [one, three],
+                              "그림 2-1": [("그림", (2, 1))], "그림 2-1~2-3": [("그림", (2, at)) for at in (1, 2, 3)], "그림 3a": [("그림", (3, "a"))], "사진 1": [("사진", (1,))], "Fig. 1": [one], "Figure 2": [two], "그림 ①": [one], "그림 １": [one],
+                              "그림 1, 2.5 mm 렌치": [one], "그림 1, 4개를 푼다": [one], "사진 2장을 찍는다": [], "사진 12장": [], "각도 30도 2회": [], "온도 1": [], "config 1": [], "그림을 본다. 2. 다음": []}.items():
+            with self.subTest(written):
+                self.assertEqual([key for _, _, keys in pictures.mentions(pictures.plain(written)) for key in keys], want)
+        for name in ("그림 1. 커버 분리", "[그림 1] 커버", "그림 1 커버 분리", "Fig. 1 Cover", "그림 1"):
+            self.assertTrue(pictures.named(name), name)
+        for point in ("그림 1 참고", "(그림 1 참조)", "그림 1과 같이 연다.", "[그림 1]의 볼트", "1. 그림 1", "커버(그림 1)"):
+            self.assertFalse(pictures.named(point), point)
+
+    def test_pictures_go_to_the_steps_that_point_at_them(self):
+        points, names = ("(그림 3 참고)", "그림 1, 2 참고", "", "그림 3과 같이 한다"), ["그림 1. 커버", "그림 2. 필터", "그림 3. 나사", "그림 4. 전경"]
+        want = {1: [YELLOW], 2: [BLUE, GREEN], 3: [], 4: [YELLOW]}  # 아무도 가리키지 않는 네 번째 그림은 마지막 단계에 붙지 않는다
+        steps = self.steps(*points)
+        self.assertEqual(shown(placed_pdf(self.body(steps) + self.gallery(names)), steps), want)
+        steps[3]["quote"] += "\n" + "\n".join(names)  # 이름은 원문 근거에 들어 있어도 가리키는 말이 아니다
+        self.assertEqual(shown(placed_pdf(self.body(self.steps(*points)) + self.gallery(names)), steps), want)
+        other = text(50, 60, *["검사 기록표에 날짜와 이름을 적고 담당자에게 확인을 받는다."] * 5)
+        self.assertEqual(shown(placed_pdf(self.body(self.steps(*points)), other, other, self.gallery(names, 80)), self.steps(*points)), want)  # 문서 끝의 그림 모음
+
+    def test_a_broken_page_on_the_way(self):
+        steps, blank = self.steps("그림 1 참고"), text(50, 60, "검사 기록표")
+        pdf = placed_pdf(self.body(steps), blank, blank, self.gallery(["그림 1. 커버"], 80)).replace(b"/Type /Page /Parent 2 0 R", b"/Type /Junk /Parent 2 0 R", 3).replace(b"/Junk", b"/Page", 2)
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(shown(pdf, steps), {1: [BLUE]})
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual([one.page for one in pictures.chosen(pdf, [(4, (50, 80, 250, 210), ""), (3, (0, 0, 9, 9), "")])], [4])  # 깨지지 않은 쪽의 그림은 쓴다
+
+    def test_names_that_are_only_a_number(self):
+        steps, names = self.steps("그림 2 참고", "그림 1처럼", "", ""), ["그림 1", "그림 2"]
+        page = self.body(steps) + self.gallery(names)
+        steps[3]["quote"] += "\n그림 1\n그림 2"
+        self.assertEqual(shown(placed_pdf(page), steps), {1: [GREEN], 2: [BLUE], 3: [], 4: []})
+        rows = [(str(no), name, f"그림 {3 - no}") for no, name in enumerate(self.NAMES[:2], 1)]  # 표의 칸에 번호만 적었다
+        self.assertEqual(shown(placed_pdf(table(60, (30, 180, 80), *rows, high=30) + self.gallery(names)), [step(no, " | ".join(row)) for no, row in enumerate(rows, 1)]), {1: [GREEN], 2: [BLUE]})
+
+    def test_the_same_number_in_every_chapter(self):
+        for before in (False, True):  # 그림을 글의 뒤에 모은 문서와 앞에 모은 문서
+            pages, steps = [], []
+            for chapter in range(2):
+                some = self.steps("그림 2 참고", "그림 1 참고", page=2 * chapter + 1 + before, first=2 * chapter + 1)
+                both = [self.body(some), self.gallery(["그림 1. 커버", "그림 2. 필터"], 80, self.COLORS[2 * chapter:])]
+                pages += both[::-1] if before else both
+                steps += some
+            with self.subTest(before=before):
+                self.assertEqual(shown(placed_pdf(*pages), steps), {1: [GREEN], 2: [BLUE], 3: [PURPLE], 4: [YELLOW]})
+
+    def test_a_drawing_without_a_photo_is_not_replaced_by_another_chapter(self):
+        steps = [*self.steps("그림 1 참고"), *self.steps("그림 1 참고", page=2, first=2)]
+        pages = [*self.body(steps[:1]), ("동그라미", 50, 100, 250, 220), *text(50, 224, "그림 1. 회로도")], self.body(steps[1:]) + self.gallery(["그림 1. 커버"])  # 선으로만 그린 도면
+        self.assertEqual(shown(placed_pdf(*pages), steps), {1: [], 2: [BLUE]})
+
+    def test_numbered_pictures_nobody_points_at(self):
+        steps = self.steps("", "", "", "")
+        self.assertEqual(shown(placed_pdf(self.body(steps) + self.gallery(["그림 1", "그림 2", "그림 3"])), steps), {no: [] for no in range(1, 5)})
+        page = [item for at, one in enumerate(steps) for item in (*text(50, 50 + 180 * at, one["quote"]), photo(self.COLORS[at], 50, 66 + 180 * at, 250, 190 + 180 * at), *text(50, 194 + 180 * at, f"그림 {at + 1}. 모습"))]
+        self.assertEqual(shown(placed_pdf(page), steps), {no: [color] for no, color in enumerate(self.COLORS, 1)})  # 제 글 아래에 있으면 자리로 안다
+
+
+class TouchTest(unittest.TestCase):
+    """화살표가 단계의 글에 닿은 쪽."""
+
+    def test_the_text_of_a_step_is_not_cut_with_its_picture(self):
+        steps = [step(no, f"{no}. {name}.", "CN1") for no, name in enumerate(NumberTest.NAMES[:3], 1)]
+        for end in (64, 72, 80):  # 화살표가 글 위, 글 바로 아래, 조금 아래에서 끝난다
+            page = [item for at, color in enumerate((BLUE, GREEN, YELLOW)) for y in [200 * at] for item in (
+                *text(50, 60 + y, steps[at]["title"]), photo(color, 50, 110 + y, 250, 220 + y), *([("선", 230, 150 + y, 100, end + y)] if at != 1 else []), ("선", 200, 170 + y, 290, 176 + y), *text(292, 170 + y, "CN1"))]
+            with self.subTest(end):
+                found = pictures.find(placed_pdf(page), steps)
+                self.assertEqual(shown(placed_pdf(page), steps), {1: [BLUE], 2: [GREEN], 3: [YELLOW]})
+                for at, no in enumerate(found):
+                    self.assertGreaterEqual(found[no][0].box[1], 69 + 200 * at)  # 글은 들어가지 않고
+                    self.assertGreater(found[no][0].box[2], 300)  # 화살표 끝의 이름은 들어간다
+
+
+class PastedTest(unittest.TestCase):
+    """작업 내용이 글로 된 표를 그림으로 붙인 쪽. 표 그림은 그 단계의 그림이 아니다."""
+
+    def sheet(self, *photos):
+        image = Image.new("RGB", (1000, 500), "white")
+        draw = ImageDraw.Draw(image)
+        for y in range(0, 500, 100):
+            draw.rectangle((0, y, 999, y + 99), outline=(0, 0, 0), width=2)
+            for x in range(20, 600, 14):  # 글
+                draw.line((x, y + 40, x + 6, y + 60), (30, 30, 30), 2)
+        for color, box in photos:
+            draw.rectangle(box, COLORS[color])
+        return "그림", 50, 300, 550, 550, image
+
+    def test_the_pasted_table_is_not_a_picture(self):
+        seen = [step(no, f"{no}. {name}.", seen=True) for no, name in enumerate(NumberTest.NAMES[2:], 3)]
+        cautions = text(50, 60, "주의: 손이 끼이지 않게 한다.", "주의: 장갑을 낀다.")
+        both = (BLUE, (700, 10, 990, 190)), (GREEN, (700, 260, 990, 440))
+        self.assertEqual(shown(placed_pdf([*cautions, self.sheet()]), seen), {3: [], 4: []})
+        self.assertEqual(shown(placed_pdf([*cautions, self.sheet(*both)]), seen), {3: [BLUE], 4: [GREEN]})
+        written = [step(no, f"{no}. {name}.") for no, name in enumerate(NumberTest.NAMES[:2], 1)]
+        page = [*text(50, 60, written[0]["quote"]), photo(YELLOW, 50, 80, 200, 170), *text(50, 190, written[1]["quote"]), self.sheet(*both), photo(PURPLE, 50, 580, 250, 700)]
+        self.assertEqual(shown(placed_pdf(page), written + seen), {1: [YELLOW], 2: [], 3: [BLUE], 4: [GREEN]})  # 표 그림 아래의 사진은 누구의 것인지 모른다
+        self.assertEqual(shown(placed_pdf([*cautions, photo(BLUE, 50, 100, 250, 230)]), seen[:1]), {3: [BLUE]})  # 사진은 그대로 쓴다
+        spots = Image.new("RGB", (200, 130))  # 밝고 어두운 곳이 잘게 섞인 사진
+        spots.putdata([(shade,) * 3 for y in range(130) for x in range(200) for shade in [40 + (x // 5 * 37 + y // 5 * 61) % 180]])
+        gray = Image.new("RGB", (200, 130), (135,) * 3)  # 회색이 넓은 어두운 사진
+        gray.paste((60,) * 3, (20, 20, 90, 60))
+        for image in (spots, gray):
+            self.assertEqual(len(pictures.find(placed_pdf([*cautions, ("그림", 50, 100, 250, 230, image)]), seen[:1])[3]), 1)
+
+
+class PlacesTest(unittest.TestCase):
+    """서버와 주고받는 모양."""
+
+    def test_find_pictures(self):
+        steps = [{key: value for key, value in one.items() if key != "no"} for one in (step(1, "1. 커버를 연다."), step(2, "2. 필터를 뺀다."), step(3, "3. 없는 쪽", page=9))]
+        name = "그림 1. " + "가" * 300
+        pdf = placed_pdf([*text(50, 60, "1. 커버를 연다."), photo(BLUE, 50, 80, 250, 200), *text(50, 204, name), *text(50, 260, "2. 필터를 뺀다.")])
+        [[(page, box, label)], *rest] = connect.find_pictures(pdf, steps)
+        self.assertEqual((page, [round(side) for side in box], label, rest), (1, [50, 80, 250, 200], name[:200], [[], []]))
+        self.assertEqual(connect.find_pictures(pdf, []), [])
+
+    def test_nothing_stops_the_conversion(self):
+        steps = [{"title": "커버를 연다.", "quote": "커버를 연다.", "locator": "PDF 1쪽"}, {"title": None}]
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(connect.find_pictures(b"%PDF-1.7 broken", steps), [[], []])
+        with self.assertLogs(level="ERROR"), mock.patch.object(pictures, "find", side_effect=RuntimeError):
+            self.assertEqual(connect.find_pictures(b"", steps), [[], []])
+
+    def test_places_chosen_by_the_manager(self):
+        pdf = placed_pdf([photo(BLUE, 50, 80, 250, 200)])
+        good = (1, (300, 80, 400, 200), "둘째"), [1, ["50", 80, 250, 200], None]  # 차례는 준 그대로다
+        out = (1, (500, 800, 700, 900), "")
+        with self.assertLogs(level="WARNING"):
+            found = pictures.chosen(pdf, [*good, out, (2, (0, 0, 9, 9), ""), (0, (0, 0, 9, 9), ""), (1, (600, 0, 700, 50), ""), (1, (9, 9, 9, 50), ""), (1, (float("nan"),) * 4, ""), (1, None, ""), None])
+        self.assertEqual([tuple(one) for one in found], [(1, (300, 80, 400, 200), "둘째"), (1, (50, 80, 250, 200), ""), (1, (500, 800, 595, 842), "")])
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(pictures.chosen(b"", good), [])
+        for thin in ((0, 0, 1, 842), (0, 0, 595, 1)):
+            self.assertEqual(pictures.draw(pdf, *pictures.chosen(pdf, [(1, thin, "")]), 1, 1).size, (1, 1))
 
 
 if __name__ == "__main__":

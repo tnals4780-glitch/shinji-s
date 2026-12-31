@@ -303,6 +303,23 @@ class FileTest(unittest.TestCase):
             video.make({**MANUAL, "pdf": pdf, "left_out": [held]}, [shown], "")
         self.assertEqual([round(one.box[3]) for one in slides.call_args.args[1]], [260])
 
+    def test_pictures_chosen_by_the_manager(self):
+        """고른 그림은 그 차례대로, 빈 목록이면 없이, 고르지 않은 단계는 모든 단계의 글 자리를 보고 찾은 그림으로 만든다."""
+        pdf = placed_pdf([("글", 50, 80, "1. 전원 차단"), ("그림", 50, 110, 250, 260, PHOTO), ("글", 50, 300, "2. 시험"), ("그림", 50, 330, 250, 480, PHOTO), ("글", 50, 520, "3. 정리"), ("그림", 50, 550, 250, 700, PHOTO)])
+        steps = [step(no, title, "", locator="PDF 1쪽") for no, title in ((1, "전원 차단"), (2, "시험"), (3, "정리"))]
+
+        def used(*chosen):
+            some = [one if places == "없음" else {**one, "picture_places": places} for one, places in zip(steps, chosen)]
+            with mock.patch.object(video, "encode", side_effect=lambda path, images: list(images)), mock.patch.object(video, "slides_of", wraps=video.slides_of) as slides:
+                video.make({**MANUAL, "pdf": pdf}, some, "")
+            return [[round(one.box[3]) for one in call.args[1]] for call in slides.call_args_list]
+
+        self.assertEqual(used("없음", None, "없음"), [[260], [480], [700]])
+        self.assertEqual(used([(1, (50, 550, 250, 700), "나"), (1, (50, 110, 250, 200), "")], "없음", []), [[700, 200], [480], []])
+        self.assertEqual(used([], [], []), [[], [], []])
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(used([(9, (0, 0, 9, 9), "없는 쪽"), (1, (500, 800, 900, 900), "쪽을 벗어남"), (1, (0, 0, 595, 1), "")], None, "없음"), [[842, 1], [480], [700]])
+
     def test_a_missing_program_is_explained(self):
         with mock.patch.dict("sys.modules", {"av": None}), self.assertRaisesRegex(ValueError, "서버를 다시 켜 주세요"):
             self.make(PANEL)

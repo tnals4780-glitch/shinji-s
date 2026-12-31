@@ -338,7 +338,9 @@ def encode(path, images):
 def make(manual, steps, path, progress=lambda text: None):
     """path에 mp4를 만들고 (장면 시각 [{no, start, end}], 영상 길이(초))를 돌려준다."""
     progress("원문에서 그림을 찾는 중")
-    found = pictures.find(manual["pdf"], steps, manual.get("left_out", ()))
+    picked = {step["no"]: pictures.chosen(manual["pdf"], step["picture_places"]) for step in steps if step.get("picture_places") is not None}  # 관리자가 고른 그림. 빈 목록이면 모두 뺀 것이다
+    found = {} if len(picked) == len(steps) else pictures.find(manual["pdf"], steps, manual.get("left_out", ()))  # 하나라도 찾아야 하면 모든 단계의 글 자리를 본다
+    found |= picked
     slides = [(None, cover(manual, steps)), *((step["no"], slide) for step in steps for slide in slides_of(step, found[step["no"]]))]
     frames = [round(slide.seconds * FPS) for _, slide in slides]
     ends = [sum(frames[:at + 1]) for at in range(len(frames))]
