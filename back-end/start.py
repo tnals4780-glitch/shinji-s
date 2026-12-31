@@ -13,6 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('WISYNC_DATA_DIR') or Path.home() / 'WI-Sync').resolve()
+WHEELS = DATA / 'wheelhouse'  # 인터넷이 없는 서버용. 미리 받은 설치 파일이 있으면 여기서만 설치한다(front-end/README.md)
 
 
 def read_env(path):
@@ -34,7 +35,8 @@ def prepare_python():
     if not python.is_file() or not done.is_file() or done.read_text(encoding='utf-8') != wanted:
         print('처음 켜는 준비를 하고 있어요. 1~2분 걸릴 수 있어요.', flush=True)
         venv.create(folder, with_pip=True)
-        subprocess.run([python, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
+        offline = ('--no-index', '--find-links', WHEELS) if WHEELS.is_dir() else ()
+        subprocess.run([python, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', *offline,
                         *(part for path in lists for part in ('-r', path))], check=True)
         done.write_text(wanted, encoding='utf-8')
     return python
@@ -52,7 +54,12 @@ def main():
     try:
         python = prepare_python()
     except (OSError, subprocess.CalledProcessError) as err:
-        sys.exit(f'준비하지 못했어요. 인터넷 연결을 확인하고 다시 켜 주세요.\n{err}')
+        if WHEELS.is_dir():
+            sys.exit(f'준비하지 못했어요. {WHEELS} 폴더에 필요한 설치 파일이 없거나 이 PC의 Python {sys.version_info[0]}.{sys.version_info[1]}과 맞지 않아요. '
+                     '인터넷이 되는 PC에서 다시 받아 폴더를 바꿔 주세요. 이 PC에서 인터넷이 되면 폴더를 지우고 켜도 돼요. '
+                     f'받는 법: front-end/README.md의 "인터넷이 없는 서버"\n{err}')
+        sys.exit('준비하지 못했어요. 인터넷 연결을 확인하고 다시 켜 주세요. '
+                 f'인터넷이 없는 서버는 front-end/README.md의 "인터넷이 없는 서버"를 봐 주세요.\n{err}')
     try:
         sys.exit(subprocess.run([python, HERE / ('backup.py' if sys.argv[1:] == ['restore'] else 'main.py')]).returncode)
     except KeyboardInterrupt:
