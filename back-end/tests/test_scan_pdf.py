@@ -449,6 +449,16 @@ class ReadTest(ImageCase):
         self.assertEqual(self.texts(doc, 1)['이미지 판독'], '\n'.join(source))
         self.assertIn('스캔 표의 방향이나 빈칸 위치를 정하지 못해 읽은 순서를 유지한 쪽: 1쪽', doc['error'])
 
+    def test_scan_values_that_are_also_names_do_not_cut_the_table(self):
+        self.ai.answers.update({1: ['순번 | 1 | 2', '작업내용 | 나사를 푼다. | 덮개를 연다.', '사용 공구 | 측정기 | 수공구',
+                                    '확인 항목 | 온도 | 압력', '주의사항 | 손 끼임 주의 | 장갑을 착용한다.'],
+                                2: ['순번 | 1 | 2', '작업내용 | 축을 닦는다. | 볼트를 조인다.', '사용 공구 | 계측기 | 전용공구',
+                                    '측정 항목 | 온도 | 압력 | 토크', '기준값 | 60 ℃ | 0.6 MPa | 25 N·m']})  # 칸 수가 다른 줄부터는 다른 표다
+        doc = self.upload([[FULL], [FULL]])
+        self.assertEqual([(step['title'], step['tool'], step['caution']) for step in doc['outline']],
+                         [('나사를 푼다.', '측정기', '손 끼임 주의'), ('덮개를 연다.', '수공구', '장갑을 착용한다.'),
+                          ('축을 닦는다.', '계측기', ''), ('볼트를 조인다.', '전용공구', '')])
+
     def test_scan_page_stays_as_read_when_turning_fails(self):
         source = ['순번 | 작업내용 | 공구', '1 | 나사를 푼다. | 렌치', '2 | 덮개를 연다. | 니퍼']
         self.ai.answers[1] = source
